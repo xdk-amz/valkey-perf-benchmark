@@ -197,10 +197,22 @@ def window_throughput(first: Dict[str, str], second: Dict[str, str]) -> Dict[str
         for cmd, n in sorted(after.items())
         if cmd not in RUNNER_COMMANDS and n > before.get(cmd, 0)
     }
+    ops = sum(by_command.values())
+    cpu_s = None
+    if "used_cpu_user" in first and "used_cpu_user" in second:
+        cpu_s = sum(
+            float(second[k]) - float(first[k]) for k in ("used_cpu_user", "used_cpu_sys")
+        )
     return {
-        "server_ops_s": round(sum(by_command.values()), 2),
+        "server_ops_s": round(ops, 2),
         "by_command": by_command,
         "seconds": round(seconds, 3),
+        # server process CPU (all threads) in the window: seconds of CPU per
+        # second, and microseconds of CPU per operation
+        "server_cpu_s_per_s": round(cpu_s / seconds, 4) if cpu_s is not None else None,
+        "server_cpu_us_per_op": (
+            round(cpu_s * 1e6 / (ops * seconds), 4) if cpu_s is not None and ops > 0 else None
+        ),
         "errors": int(second.get("total_error_replies", 0))
         - int(first.get("total_error_replies", 0)),
     }
@@ -597,7 +609,7 @@ class Runner:
         c = self.conn()
         try:
             return parse_info(
-                c.call("INFO", "server", "clients", "stats", "commandstats")
+                c.call("INFO", "server", "clients", "stats", "cpu", "commandstats")
             )
         finally:
             c.close()
@@ -775,6 +787,8 @@ class Runner:
                     "max_ms": worst("max_ms"),
                     "window_ops_by_command": through["by_command"],
                     "window_seconds": through["seconds"],
+                    "server_cpu_s_per_s": through["server_cpu_s_per_s"],
+                    "server_cpu_us_per_op": through["server_cpu_us_per_op"],
                     "window_error_replies": through["errors"],
                     "window_connected_clients": connected,
                     "window_planned_connections": cell["connections"],
