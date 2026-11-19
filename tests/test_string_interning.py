@@ -18,23 +18,39 @@ class TestPotential:
         counts = Counter({"abcd": 3, "xy": 2, "unique": 1})
         assert datasets._repeat_bytes(counts) == 2 * 4 + 1 * 2
 
-    def test_shared_names_are_the_schema_in_every_hash(self, monkeypatch):
-        monkeypatch.setattr(datasets, "HASHES", 50)
-        header, rows, meta = datasets.hashes("t", 0.10, True)
-        names = {tuple(r.split("\t")[1::2]) for r in rows}
-        assert len(names) == 1 and len(header) == 41
+    def test_fixed_schema_names_repeat_in_every_key(self):
+        header, rows, meta = datasets.objects("t", keys=50)
+        assert header == ["key", "name", "value"]
+        names = Counter(name for _, name, _ in rows)
+        assert len(names) <= 12 and sorted(names.values())[-4:] == [50] * 4
         stats = meta["kinds"]["field names"]
-        assert stats["potential_bytes"] == 49 * sum(len(n) for n in next(iter(names)))
+        assert stats["potential_bytes"] == sum(
+            (c - 1) * len(n) for n, c in names.items()
+        )
 
-    def test_unshared_dataset_has_no_potential(self, monkeypatch):
-        monkeypatch.setattr(datasets, "SETS", 3)
-        _, rows, meta = datasets.sets("t", 0.0, False)
-        assert len(rows) == 3 * datasets.MEMBERS
+    def test_every_tag_member_is_in_two_or_more_sets(self):
+        _, rows, meta = datasets.tags("t", keys=20)
+        per_member = Counter(m for _, m in rows)
+        assert min(per_member.values()) >= 2
+        assert len(set(rows)) == len(rows)  # a member is in a set once
+        assert meta["kinds"]["set members"]["potential_bytes"] > 0
+
+    def test_intset_followers_are_left_out_of_the_potential(self):
+        _, rows, meta = datasets.followers("t", keys=200, universe=20_000)
+        sizes = Counter(k for k, _ in rows)
+        strings = sum(n for n in sizes.values() if n > datasets.SET_MAX_INTSET_ENTRIES)
+        assert meta["kinds"]["set members"]["strings"] == strings
+        assert all(m.isdigit() and int(m) <= datasets.INT64_MAX for _, m in rows)
+
+    def test_control_has_no_potential(self):
+        _, rows, meta = datasets.dedup("t", per_set=100)
+        assert len(rows) == 200
         assert meta["kinds"]["set members"]["potential_bytes"] == 0
 
-    def test_same_name_writes_the_same_rows(self, monkeypatch):
-        monkeypatch.setattr(datasets, "VALUES", 200)
-        assert datasets.values("v5", 0.05, False) == datasets.values("v5", 0.05, False)
+    def test_same_name_writes_the_same_rows(self):
+        assert datasets.cache("c", 0.10, keys=200) == datasets.cache(
+            "c", 0.10, keys=200
+        )
 
 
 def _row(scenario, ops=None, bpk=None, keys=None, **extra):
@@ -45,6 +61,10 @@ def _row(scenario, ops=None, bpk=None, keys=None, **extra):
         row.update(populate_bytes_per_key=bpk, populate_keys=keys)
     row.update(extra)
     return row
+
+
+def _sample(t, mem):
+    return {"elapsed_sec": t, "valkey_info": {"used_memory_dataset": mem}}
 
 
 class TestVerdicts:
@@ -84,48 +104,54 @@ class TestVerdicts:
         )
         assert out["verdict"] == "noise" and "capture_pct" not in out
 
-    def test_convergence_reached_in_time(self):
-        def sample(t, mem):
-            return {"elapsed_sec": t, "valkey_info": {"used_memory_dataset": mem}}
-
-        series = [sample(t, 10_000 - min(t, 4) * 2_500) for t in range(11)]
-        # 10,000 B potential, all saved by 4 s; 10k keys give a 3.6 s deadline
+    def test_convergence_reached_by_a_deadline_inside_the_run(self):
+        series = [_sample(t, 10_000 - min(t, 4) * 2_500) for t in range(11)]
+        # 10,000 B potential, all saved by 4 s; 10k strings give a 3.6 s deadline
         out = report._convergence(series, 10_000, 10_000, 5)
         assert out["seconds_to_99_pct"] == 4 and out["verdict"] == "not met"
         assert out["curve"] == [[0, 0.0], [5, 100.0], [10, 100.0]]
-        out = report._convergence(series, 10_000, 20_000, 5)
+        assert report._convergence(series, 10_000, 20_000, 5)["verdict"] == "met"
+
+    def test_convergence_past_the_run_must_be_on_pace(self):
+        # 1M strings give a 360 s deadline, so 10 s must save 99% x 10 / 360
+        series = [_sample(t, 100_000 - t * 400) for t in range(11)]
+        out = report._convergence(series, 100_000, 1_000_000, 5)
+        assert out["needed_pct_at_end"] == 2.8 and out["pct_at_end"] == 4.0
         assert out["verdict"] == "met"
+        # under the 2% floor it fails however long the deadline is
+        slow = [_sample(t, 100_000 - t * 100) for t in range(11)]
+        assert report._convergence(slow, 100_000, 10**9, 5)["verdict"] == "not met"
 
     def test_report_reads_two_result_dirs(self, tmp_path):
         potential = {
-            name: {"potential_bytes": 1000, "keys": 10}
-            for name in ["h0", "h5", "h10", "h25", "hS", "s0", "s5", "s10", "s25"]
-            + ["v0", "v1", "v5", "v10"]
+            name: {"potential_bytes": 1000, "keys": 10, "strings": 100}
+            for name in list(report.SHAPES) + ["cache0"]
         }
         for side, bpk, unsupported in (("base", 200.0, ["a"]), ("cand", 150.0, [])):
             d = tmp_path / side / "HEAD"
             d.mkdir(parents=True)
             rows = [_row(c, ops=1000, bpk=bpk, keys=10) for c in potential]
             rows += [
-                _row(f"{m}{suffix}", ops=1000, bpk=bpk, keys=10)
-                for m in ("hS", "s10", "v10")
+                _row(f"{s}{suffix}", ops=1000, bpk=bpk, keys=10)
+                for s in report.SHAPES
                 for suffix in ("-off", "-write", "-off-write", "-converge")
             ]
             rows.append(
                 _row(
-                    "hS-converge",
+                    "obj-converge",
                     ops=1000,
                     configs_unsupported=unsupported,
                     config_set_ms={"a": 0.1} if not unsupported else {},
                 )
             )
             (d / "metrics.json").write_text(json.dumps(rows))
-            (d / "timeseries.jsonl").write_text("")
         out = report.report(
             tmp_path / "base/HEAD", tmp_path / "cand/HEAD", potential, 5
         )
         assert out["knobs"] == {"a": "supported"}
         assert out["config_set_ms"] == {
-            "hS-converge a": {"ms": 0.1, "verdict": "within bar"}
+            "obj-converge a": {"ms": 0.1, "verdict": "within bar"}
         }
-        assert out["blocks"]["SET values"]["memory"]["v10"]["capture_pct"] == 50.0
+        cache = out["shapes"]["cache10"]
+        assert cache["memory"]["cache0"]["capture_pct"] == 50.0
+        assert set(out["shapes"]["dedup"]["throughput"]) == {"dedup", "dedup-write"}
