@@ -732,7 +732,7 @@
       },
       {
         "group": 7,
-        "description": "Dedup or seen sets, the 0% control: 2 sets of 500k unique 40 B hex digests or 24 B IDs",
+        "description": "Dedup or seen sets, the 0% control: 2 sets of 1M unique 40 B hex digests or 24 B IDs",
         "scenarios": [
           {
             "id": "dedup",
