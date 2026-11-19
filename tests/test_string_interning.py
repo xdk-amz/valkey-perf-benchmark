@@ -47,6 +47,12 @@ class TestPotential:
         assert len(rows) == 200
         assert meta["kinds"]["set members"]["potential_bytes"] == 0
 
+    def test_convergence_counts_set_members_and_other_keys(self):
+        _, rows, sets = datasets.permissions("t", keys=30)
+        assert sets["units"] == len(rows) > sets["keys"]
+        _, rows, hashes = datasets.objects("t", keys=30)
+        assert hashes["units"] == hashes["keys"] == 30 < len(rows)
+
     def test_same_name_writes_the_same_rows(self):
         assert datasets.cache("c", 0.10, keys=200) == datasets.cache(
             "c", 0.10, keys=200
@@ -106,14 +112,14 @@ class TestVerdicts:
 
     def test_convergence_reached_by_a_deadline_inside_the_run(self):
         series = [_sample(t, 10_000 - min(t, 4) * 2_500) for t in range(11)]
-        # 10,000 B potential, all saved by 4 s; 10k strings give a 3.6 s deadline
+        # 10,000 B potential, all saved by 4 s; 10k keys give a 3.6 s deadline
         out = report._convergence(series, 10_000, 10_000, 5)
         assert out["seconds_to_99_pct"] == 4 and out["verdict"] == "not met"
         assert out["curve"] == [[0, 0.0], [5, 100.0], [10, 100.0]]
         assert report._convergence(series, 10_000, 20_000, 5)["verdict"] == "met"
 
     def test_convergence_past_the_run_must_be_on_pace(self):
-        # 1M strings give a 360 s deadline, so 10 s must save 99% x 10 / 360
+        # 1M keys give a 360 s deadline, so 10 s must save 99% x 10 / 360
         series = [_sample(t, 100_000 - t * 400) for t in range(11)]
         out = report._convergence(series, 100_000, 1_000_000, 5)
         assert out["needed_pct_at_end"] == 2.8 and out["pct_at_end"] == 4.0
@@ -124,7 +130,7 @@ class TestVerdicts:
 
     def test_report_reads_two_result_dirs(self, tmp_path):
         potential = {
-            name: {"potential_bytes": 1000, "keys": 10, "strings": 100}
+            name: {"potential_bytes": 1000, "keys": 10, "units": 100}
             for name in list(report.SHAPES) + ["cache0"]
         }
         for side, bpk, unsupported in (("base", 200.0, ["a"]), ("cand", 150.0, [])):

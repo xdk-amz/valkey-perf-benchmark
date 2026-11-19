@@ -11,7 +11,7 @@ and writes one JSON verdict per requirement and benchmark shape:
   potential.json computes from the dataset itself (bar: 95%);
 - convergence: % of the potential saved after turning it ON over data loaded
   OFF, from the per-second used_memory_dataset. The bar is 99% within 1 hour
-  per 10M targeted strings, so a run shorter than that deadline must be on
+  per 10M keys or set members, so a run shorter than that deadline must be on
   pace: 99% x run / deadline by its end, and at least 2% so allocator jitter
   cannot pass it;
 - throughput: server-side ops/s over each scenario's window against unstable,
@@ -34,7 +34,7 @@ MEMORY_BAR = (0.02, 8.0)  # relative, bytes per key
 OFF_BAR = (0.005, 5.0)  # relative, ns per command
 ON_BAR = 0.05
 CAPTURE_BAR = 0.95
-CONVERGE_BAR, CONVERGE_SEC_PER_STRING = 0.99, 3600 / 10_000_000
+CONVERGE_BAR, CONVERGE_SEC_PER_UNIT = 0.99, 3600 / 10_000_000  # a key or set member
 CONVERGE_FLOOR = 2.0  # % of the potential a run must save before pace counts
 STALL_MS = 1.0
 CLK_TCK = 100  # /proc tick rate on Linux
@@ -147,9 +147,10 @@ def _thread_cpu(samples, window):
     }
 
 
-def _convergence(samples, potential, strings, every):
+def _convergence(samples, potential, units, every):
     """% of the potential saved since the first sample, judged against the
-    per-string deadline: reached by the deadline, or on pace by the run's end.
+    deadline for ``units`` keys or set members: reached by the deadline, or on
+    pace by the run's end.
 
     The curve keeps one point per ``every`` seconds for display.
     """
@@ -163,7 +164,7 @@ def _convergence(samples, potential, strings, every):
     t0, m0 = mem[0]
     full = [(t - t0, 100 * (m0 - m) / potential) for t, m in mem]
     curve = [[t, round(p, 1)] for t, p in full if t % every == 0]
-    deadline = strings * CONVERGE_SEC_PER_STRING
+    deadline = units * CONVERGE_SEC_PER_UNIT
     run_s, end_pct = full[-1]
     reached = next((t for t, p in full if p >= 100 * CONVERGE_BAR), None)
     if deadline <= run_s:
@@ -251,7 +252,7 @@ def report(base_dir: Path, cand_dir: Path, potential: dict, every: int) -> dict:
             conv = f"{shape}-converge"
             args = (
                 potential[shape]["potential_bytes"],
-                potential[shape]["strings"],
+                potential[shape]["units"],
                 every,
             )
             s["convergence"] = {
