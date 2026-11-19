@@ -14,8 +14,9 @@ field values, set members, SET values), the sum over repeated strings of
 (count - 1) x length. Members of intsets are integers, not strings, so they
 are left out. It counts string bytes only, no headers, allocator rounding or
 references, and comes from the dataset itself, never from a server. It also
-holds ``strings``, the number of targeted strings, for the convergence
-deadline.
+holds ``units``, what the convergence deadline counts: 1 hour per 10M keys or
+set members, so the keys of a hash or string dataset and the members of a set
+dataset.
 
 Datasets are seeded by name, so every run writes the same bytes. Existing
 files are kept when potential.json matches this script.
@@ -88,6 +89,7 @@ def _hash_meta(prefix, keys, rows, long_keys):
     return {
         "keys": keys,
         "rows": len(rows),
+        "units": keys,
         "kinds": {
             "field names": _kind_stats(names),
             "field values": _kind_stats(values),
@@ -158,6 +160,7 @@ def _set_meta(prefix, sizes, rows, string_sets, sample):
     return {
         "keys": len(sizes),
         "rows": len(rows),
+        "units": len(rows),
         "kinds": {"set members": _kind_stats(members)},
         "encodings": dict(encodings),
         "sample_keys": sample,
@@ -255,7 +258,7 @@ def permissions(name, keys=50_000, vocabulary=300, custom=0.02):
     )
 
 
-def dedup(name, per_set=500_000):
+def dedup(name, per_set=1_000_000):
     """Dedup or seen sets, the 0% control: one set of 40 B hex digests and one
     of 24 B IDs, every member unique."""
     g = Strings(name)
@@ -295,6 +298,7 @@ def cache(name, share, keys=200_000, pool=100):
     meta = {
         "keys": keys,
         "rows": keys,
+        "units": keys,
         "kinds": {"SET values": _kind_stats(counts)},
         "sample_keys": {},
     }
@@ -355,14 +359,13 @@ def main() -> None:
                 f.write("\t".join(row) + "\n")
         tmp.rename(out / f"{name}.tsv")
         meta["shape"] = shape
-        meta["strings"] = sum(k["strings"] for k in meta["kinds"].values())
         meta["potential_bytes"] = sum(
             k["potential_bytes"] for k in meta["kinds"].values()
         )
         potential["datasets"][name] = meta
         print(
             f"{name}: {meta['keys']} keys, {meta['rows']} rows, "
-            f"{meta['strings']} strings, potential {meta['potential_bytes']} B"
+            f"{meta['units']} keys or members, potential {meta['potential_bytes']} B"
         )
     potential_path.write_text(json.dumps(potential, indent=1) + "\n")
 
