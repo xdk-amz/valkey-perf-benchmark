@@ -1429,11 +1429,12 @@ after `COMMAND INFO` shows the command is missing.
 ## String interning scenarios
 
 `configs/string-interning.json` gauges a string-interning build against
-unstable in one pass of about 6 minutes per build: memory per key and how
-much of the possible saving live writes catch, how far data already in memory
-converges after the feature is turned on, and ops/s with it on and off. It
-runs against any build: a config the build lacks is skipped and recorded as
-not supported (see `configs` under scenario fields).
+unstable on the eight benchmark shapes of the string-interning requirements,
+in one pass of about 7 minutes per build: memory per key and how much of the
+possible saving live writes catch, how fast data already in memory converges
+after the feature is turned on, and ops/s with it on and off. It runs against
+any build: a config the build lacks is skipped and recorded as not supported
+(see `configs` under scenario fields).
 
 ```bash
 python scripts/string_interning_datasets.py   # once: datasets/string-interning/*.tsv and potential.json
@@ -1447,36 +1448,51 @@ python scripts/string_interning_report.py results/si/unstable/HEAD results/si/<b
 Run it for unstable too, since every number is a comparison with unstable.
 The config pins the server to CPUs 48-51 and valkey-benchmark to 52-55 on
 port 47970, so edit `server_cpu_range`, `client_cpu_range`, `port` and the
-sampler's `cpu_range` for another host.
+sampler's `cpu_range` for another host. `--groups` picks shapes by group.
 
-**Datasets.** `h*` are per-user settings: 100k hashes of 20 fields, names 4-24
-B, values mostly 4-64 B with one optional 65-500 B field, so about 10% of the
-hashes are hashtables and the rest listpacks. `s*` are large sets: 1k sets of
-1,000 members of 16-36 B, written one SADD at a time in random order. `v*` are
-SET values of 32 B-4 KB. The number is the % of strings drawn from a shared
-pool; `hS` keeps one fixed 20-name schema with values 10% shared. Strings are
-letters only, so none is stored as an integer.
+**Shapes.** One dataset per shape, with fewer keys than the requirements so a
+pass fits in under 10 minutes; element sizes and sharing follow the shapes.
+
+| Group | Dataset | Shape |
+|---|---|---|
+| 1 | `obj` | fixed-schema objects: 100k hashes of 4-12 fields from one 12-name schema, values 1-64 B |
+| 2 | `wide` | wide settings hashes: 50k hashes of 20-50 fields over 100 field sets, ~13 B names and values, one value over 64 B in 20% of keys |
+| 3 | `feat` | hashed-name feature store: 50k hashes of 20-50 fields over 100 field sets, 4 B names, 1-16 B values |
+| 4 | `tag` | tag index sets: 1k sets of 100-10k members of 20-40 B IDs, every member in 2 or more sets |
+| 5 | `fol` | follower sets: 10k skewed sets of 25 to 100k members, ~100 on average, 8-19 digit IDs with Zipf popularity |
+| 6 | `perm` | permission sets: 50k sets of 5-50 members of 8-30 B names from a 300-name vocabulary |
+| 7 | `dedup` | dedup sets, the 0% control: 2 sets of 500k unique 40 B hex digests or 24 B IDs |
+| 8 | `cache0`, `cache10` | cache strings: 200k keys, 32 B-4 KB values around a 230 B median, 0% and 10% repeated |
+
+Each dataset is a TSV written one command per row (`HSET key name value`,
+`SADD key member` or `SET key value`), so hashes and sets grow one field or
+member at a time. Strings are letters only, and follower IDs are digits, so
+follower sets of up to 512 members are intsets as they would be in production.
 
 **Full potential.** `potential.json` holds, per dataset, the bytes saved by
 keeping one copy of every repeated hash field name, hash field value, set
-member and SET value: the sum of (count - 1) x length, string bytes only. It
-comes from the dataset file, never from a server.
+member and SET value: the sum of (count - 1) x length, string bytes only.
+Intset members are integers, not strings, so they are left out. It comes from
+the dataset file, never from a server, along with `strings`, the number of
+targeted strings.
 
 **Cells.** Each live load flushes with `FLUSHALL SYNC`, sets the switch, writes
-the dataset once over the network with `populate_dataset` and records
-`populate_bytes_per_key`. `hS`, `s10` and `v10` also run a 15 s read and a 15
-s overwrite (`-write`) with the switch on and off (`-off`, `-off-write`),
-turn it off over loaded data (`-flip-off`), and turn it on with the ramp and
-convergence knobs over data loaded off (`-converge`), reading for 40 s while
-the per-second sampler records `used_memory_dataset` and server CPU. Nothing
-restarts the server, and no RDB or AOF is written or loaded.
+the dataset once over the network with `populate_dataset`, records
+`populate_bytes_per_key`, then reads for 8 s. Every shape also overwrites its
+keys with their own rows for 8 s (`-write`). All but the control also turn it
+off over the loaded data (`-flip-off`), load, read and overwrite with it off
+(`-off`, `-off-write`), and turn it on with the ramp and convergence knobs over
+data loaded off (`-converge`), reading for 15 s while the per-second sampler
+records `used_memory_dataset` and server CPU. Nothing restarts the server, and
+no RDB or AOF is written or loaded.
 
 **Verdicts.** `string_interning_report.py` compares the two result dirs:
-bytes per key (bar 2% or 8 B per key), capture = the saving against unstable
-over the full potential (bar 95%), convergence (bar 99% within 0.36 ms per key,
-the requirement's 1 hour per 10M keys), server ops/s over each window (ON bar
-5%, OFF bar 0.5% or 5 ns per command), unstable's own on and off cells as an
-A/A reference, CONFIG SET round trips (bar 1 ms) and which knobs the build
+bytes per key (a change under 2% or 8 B per key passes), capture = the saving
+against unstable over the full potential (bar 95%), convergence (bar 99%
+within 1 hour per 10M targeted strings, so a 15 s run must be on pace: 99% x
+15 s over the deadline, and at least 2%), server ops/s over each window (ON
+bar 5%, OFF bar 0.5% or 5 ns per command), unstable's own on and off cells as
+an A/A reference, CONFIG SET round trips (bar 1 ms) and which knobs the build
 lacks. `string-interning-ramp-speed` and `string-interning-converge` are
 placeholder names for knobs no build has yet. The fast set runs io-threads 1;
 `"io-threads": [1, 4]` runs both and doubles the time.
