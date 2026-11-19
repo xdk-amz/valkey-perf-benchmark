@@ -2,6 +2,7 @@
   {
     "test_name": "perf matrix",
     "port": 7000,
+  "server_args": ["--tcp-backlog", "65535", "--maxclients", "60000"],
     "gates": {
       "require_all_clients": true,
       "max_generator_busy_pct": 90,
