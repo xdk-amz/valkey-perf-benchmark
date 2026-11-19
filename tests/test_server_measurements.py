@@ -333,3 +333,134 @@ class TestExpiredRunChecks:
             "SEXPIRE",
             "SPEXPIRE",
         )
+
+
+class TestScenarioConfigs:
+    def _client(self, runner, known):
+        client = MagicMock()
+        client.config_get.side_effect = lambda name: (
+            {name: "x"} if name in known else {}
+        )
+        runner._create_client = MagicMock(return_value=client)
+        return client
+
+    def test_sets_known_configs_and_lists_unknown_ones(self, minimal_client_runner):
+        client = self._client(minimal_client_runner, {"feature-enabled"})
+        with patch("valkey_benchmark.time.perf_counter", side_effect=[1.0, 1.0025]):
+            recorded = minimal_client_runner._apply_scenario_configs(
+                {"feature-enabled": "yes", "feature-ramp": 10}
+            )
+
+        client.config_set.assert_called_once_with("feature-enabled", "yes")
+        assert recorded == {
+            "configs_unsupported": ["feature-ramp"],
+            "config_set_ms": {"feature-enabled": 2.5},
+        }
+
+    def test_no_configs_opens_no_connection(self, minimal_client_runner):
+        minimal_client_runner._create_client = MagicMock()
+        assert minimal_client_runner._apply_scenario_configs(None) == {}
+        minimal_client_runner._create_client.assert_not_called()
+
+    def test_configs_follow_setup_commands(self, minimal_client_runner):
+        runner = minimal_client_runner
+        calls = []
+        with (
+            patch.object(
+                runner,
+                "_execute_setup_command",
+                side_effect=lambda c: calls.append(("setup", c)),
+            ),
+            patch.object(
+                runner,
+                "_apply_scenario_configs",
+                side_effect=lambda c: calls.append(("configs", c)) or {"x": 1},
+            ),
+        ):
+            recorded = runner._setup_scenario(
+                {"setup_commands": ["FLUSHALL SYNC"], "configs": {"a": "b"}}
+            )
+        assert calls == [("setup", "FLUSHALL SYNC"), ("configs", {"a": "b"})]
+        assert recorded == {"x": 1}
+
+
+class TestPopulateDataset:
+    def test_every_dataset_row_is_written_once_and_rps_recorded(
+        self, minimal_client_runner, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "d.tsv").write_text("key\tvalue\nk1\ta\nk2\tb\n\nk3\tc\n")
+        runner = minimal_client_runner
+        captured = []
+
+        def fake_run(command=None, *args, **kwargs):
+            captured.append(command)
+            proc = MagicMock()
+            proc.stdout = '"test","rps"\n"SET","1234.50"\n'
+            return proc
+
+        with patch.object(runner, "_run", side_effect=fake_run):
+            rps = runner._run_populate_with(
+                {
+                    "id": "s",
+                    "requests": 99,
+                    "keyspacelen": 3,
+                    "populate_dataset": "d.tsv",
+                },
+                "SET __field:key__ __field:value__",
+                None,
+            )
+
+        argv = captured[0]
+        assert argv[argv.index("--dataset") + 1] == str(tmp_path / "d.tsv")
+        assert argv[argv.index("-n") + 1] == "3"
+        assert rps == 1234.5
+
+    def test_rps_rides_on_the_populate_memory_fields(self, minimal_client_runner):
+        runner = minimal_client_runner
+        readings = iter([(0, 1_000), (10, 2_000)])
+        with (
+            patch.object(runner, "_keys_and_used_memory", lambda: next(readings)),
+            patch.object(runner, "_run_populate_with", return_value=500.0),
+        ):
+            loaded = runner._populate_scenario_keyspace(
+                {"populate_with": "SET k v"}, None
+            )
+        assert loaded["populate_rps"] == 500.0
+        assert loaded["populate_bytes_per_key"] == 100.0
+
+
+class TestConfigsAndPopulateDatasetValidation:
+    base = {"id": "s", "command": "GET k", "duration": 10}
+
+    def test_valid(self):
+        validate_config(
+            _cfg(
+                {
+                    **self.base,
+                    "configs": {"feature-enabled": "yes", "feature-ramp": 10},
+                    "populate_with": "SET __field:key__ __field:value__",
+                    "populate_dataset": "datasets/d.tsv",
+                }
+            )
+        )
+
+    @pytest.mark.parametrize(
+        "change, message",
+        [
+            ({"configs": ["feature-enabled"]}, "'configs' must map"),
+            ({"configs": {"feature-enabled": True}}, "'configs' must map"),
+            ({"populate_dataset": "d.tsv"}, "requires populate_with"),
+            (
+                {"populate_with": "SET", "populate_dataset": "d.tsv"},
+                "needs a command populate_with",
+            ),
+            (
+                {"populate_with": "SET k v", "populate_dataset": ""},
+                "non-empty path",
+            ),
+        ],
+    )
+    def test_invalid(self, change, message):
+        with pytest.raises(ValueError, match=message):
+            validate_config(_cfg({**self.base, **change}))

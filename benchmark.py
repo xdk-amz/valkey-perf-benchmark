@@ -117,6 +117,7 @@ POPULATE_OPTION_KEYS = (
     "populate_clients",
     "populate_benchmark_args",
     "populate_retries",
+    "populate_dataset",
 )
 
 
@@ -748,6 +749,16 @@ def _validate_populate_options(scenario: dict, location: str) -> None:
         _validate_non_negative_int(
             scenario["populate_retries"], f"{location}.populate_retries"
         )
+    if "populate_dataset" in scenario:
+        dataset = scenario["populate_dataset"]
+        if not isinstance(dataset, str) or not dataset:
+            raise ValueError(f"{location} 'populate_dataset' must be a non-empty path")
+        populate_with = scenario["populate_with"]
+        if not isinstance(populate_with, str) or len(populate_with.split()) < 2:
+            raise ValueError(
+                f"{location} 'populate_dataset' needs a command populate_with, "
+                "since a predefined test has no __field:<column>__ placeholders"
+            )
     _validate_benchmark_args(scenario, location, key="populate_benchmark_args")
 
 
@@ -796,11 +807,21 @@ def _sampling_reads_info(cfg: dict) -> bool:
 
 
 def _validate_server_measurement_keys(scenario: dict, location: str, cfg: dict) -> None:
-    """Validate requires_commands, preload, window and check_after_run."""
+    """Validate requires_commands, configs, preload, window and check_after_run."""
     if "requires_commands" in scenario:
         _validate_string_list(
             scenario["requires_commands"], f"{location}.requires_commands"
         )
+    if "configs" in scenario:
+        configs = scenario["configs"]
+        if not isinstance(configs, dict) or not all(
+            isinstance(k, str) and isinstance(v, (str, int)) and not isinstance(v, bool)
+            for k, v in configs.items()
+        ):
+            raise ValueError(
+                f"{location} 'configs' must map config names to string or "
+                "integer values"
+            )
     if "preload" in scenario:
         preload.validate(scenario["preload"], f"{location}.preload")
     if "check_after_run" in scenario and not isinstance(
