@@ -277,10 +277,17 @@ class ServerLauncher:
 
         # Bind IP: the given address for multi-node clusters, else loopback
         # and the client address
-        if bind_ip:
-            cmd += ["--bind", bind_ip]
-        else:
-            cmd += ["--bind", *self._default_bind()]
+        bind = [bind_ip] if bind_ip else self._default_bind()
+        cmd += ["--bind", *bind]
+        exposed = [a for a in bind if a not in LOOPBACK_ADDRESSES]
+        if exposed:
+            # shortcut: no password is set, so this only says who can connect;
+            # set requirepass and authenticate every client to close it.
+            logging.warning(
+                f"valkey-server on port {port} also listens on {', '.join(exposed)} "
+                "with protected mode off and no password: any host that can "
+                "reach that address can connect"
+            )
 
         # custom-server-configs: user settings the framework does not manage,
         # plus the flags in OVERRIDABLE_SERVER_FLAGS. Validation has already

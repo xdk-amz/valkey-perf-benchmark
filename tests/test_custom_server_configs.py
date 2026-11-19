@@ -167,12 +167,14 @@ class TestBuildServerCommandBind:
             out.append(tok)
         return out
 
-    def test_loopback_target_binds_loopback_only(self, launcher):
+    def test_loopback_target_binds_loopback_only(self, launcher, caplog):
         assert self._bind_args(_call_build(launcher)) == ["127.0.0.1"]
+        assert "no password" not in caplog.text
 
-    def test_remote_target_adds_its_address(self, launcher):
+    def test_remote_target_adds_its_address(self, launcher, caplog):
         launcher.target_ip = "10.0.0.5"
         assert self._bind_args(_call_build(launcher)) == ["127.0.0.1", "10.0.0.5"]
+        assert "also listens on 10.0.0.5" in caplog.text
 
     def test_cluster_node_bind_ip_is_kept(self, launcher):
         cmd = launcher._build_server_command(
