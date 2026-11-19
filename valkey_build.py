@@ -4,7 +4,6 @@ import logging
 import os
 import shutil
 import subprocess
-import time
 from pathlib import Path
 from typing import Iterable, List, Optional
 
@@ -164,24 +163,12 @@ class ServerBuilder:
             if stamp and stamp_file:
                 stamp_file.write_text(stamp)
 
-    def terminate_valkey(self) -> None:
-        """Terminate all valkey processes."""
-        logging.info("Terminating any running Valkey server processes...")
-        try:
-            subprocess.run(["pkill", "-f", "valkey-server"], check=True)
-            logging.info("Valkey processes terminated.")
-        except subprocess.CalledProcessError as e:
-            if e.returncode == 1:
-                logging.info("No Valkey processes found to terminate.")
-            else:
-                logging.warning(f"pkill failed with exit code {e.returncode}")
-        except Exception as e:
-            logging.warning(f"Failed to terminate Valkey processes: {e}")
-        time.sleep(2)
+    def clean_valkey(self) -> None:
+        """Delete the cloned Valkey directory.
 
-    def terminate_and_clean_valkey(self) -> None:
-        """Terminate all valkey processes and delete the cloned Valkey directory."""
-        self.terminate_valkey()
+        Servers are not stopped here: each launcher stops the ones it started,
+        and a server another user or run started on the host is left alone.
+        """
         if self.valkey_dir.exists():
             logging.info(f"Removing Valkey directory {self.valkey_dir}")
             shutil.rmtree(self.valkey_dir)

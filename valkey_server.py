@@ -2,6 +2,8 @@
 
 import logging
 import os
+import re
+import signal
 import subprocess
 import time
 from contextlib import contextmanager
@@ -33,7 +35,28 @@ FRAMEWORK_SERVER_FLAGS: Dict[str, str] = {
     "save": "required for process management",
     "appendonly": "required for process management",
     "protected-mode": "required for process management",
+    "pidfile": "required for process management",
 }
+
+LOOPBACK_ADDRESSES = {"127.0.0.1", "localhost", "::1"}
+
+
+def _is_running_server(pid: int) -> bool:
+    """Return whether ``pid`` is a live valkey-server process.
+
+    A zombie or a reused PID has no valkey-server command line, so it does
+    not count. Without /proc (macOS) a live PID from the pid file is enough.
+    """
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return b"valkey-server" in f.read()
+    except OSError:
+        return True
+
 
 # Flags the framework emits that "custom-server-configs" may override.
 OVERRIDABLE_SERVER_FLAGS = {"io-threads", "maxmemory-policy"}
@@ -100,14 +123,44 @@ class ServerLauncher:
         self.target_ip = target_ip
         self.module_path = None  # Will be set during launch
         self.cluster_nodes = []  # Track multiple node processes
+        # Ports this launcher started a server on; their pid files are the
+        # only processes shutdown waits for or signals.
+        self.started_ports: set = set()
+
+    def _port(self) -> int:
+        """Return the single-node port from the config, else the default."""
+        return int((getattr(self, "config", None) or {}).get("port", DEFAULT_PORT))
+
+    def _pidfile(self, port: int) -> Path:
+        """Return the pid file of the server this launcher starts on ``port``."""
+        return Path.cwd() / self.results_dir / f"valkey-server-{port}.pid"
+
+    def _default_bind(self) -> List[str]:
+        """Addresses a single node listens on: loopback and the client address.
+
+        Never every interface, so a benchmark server is not reachable from
+        other machines unless the client address is itself remote.
+        """
+        addresses = ["127.0.0.1"]
+        target = getattr(self, "target_ip", None)
+        if target and target not in LOOPBACK_ADDRESSES:
+            addresses.append(target)
+        return addresses
+
+    def _start(self, cmd: list, port: int) -> None:
+        """Run a daemonizing server command with a pid file for ``port``."""
+        pidfile = self._pidfile(port)
+        pidfile.unlink(missing_ok=True)
+        self.started_ports.add(port)
+        self._run(cmd + ["--pidfile", str(pidfile)], cwd=self.valkey_path)
 
     def _create_client(
-        self, tls_mode: bool, host: str = "127.0.0.1", port: int = DEFAULT_PORT
+        self, tls_mode: bool, host: str = "127.0.0.1", port: Optional[int] = None
     ) -> valkey.Valkey:
         """Return a Valkey client for server management."""
         kwargs = {
             "host": host,
-            "port": port,
+            "port": port or self._port(),
             "decode_responses": True,
             "socket_timeout": 30,
             "socket_connect_timeout": 30,
@@ -222,9 +275,12 @@ class ServerLauncher:
         else:
             cmd += ["--port", str(port)]
 
-        # Bind IP (for multi-node clusters)
+        # Bind IP: the given address for multi-node clusters, else loopback
+        # and the client address
         if bind_ip:
             cmd += ["--bind", bind_ip]
+        else:
+            cmd += ["--bind", *self._default_bind()]
 
         # custom-server-configs: user settings the framework does not manage,
         # plus the flags in OVERRIDABLE_SERVER_FLAGS. Validation has already
@@ -359,8 +415,9 @@ class ServerLauncher:
         """Start Valkey server."""
         log_file = f"{Path.cwd()}/{self.results_dir}/valkey_log_cluster_{'enabled' if cluster_mode else 'disabled'}_tls_{'enabled' if tls_mode else 'disabled'}.log"
 
+        port = self._port()
         cmd = self._build_server_command(
-            port=6379,
+            port=port,
             bind_ip=None,
             cpu_range=self.cores,
             tls_mode=tls_mode,
@@ -370,7 +427,7 @@ class ServerLauncher:
             log_file=log_file,
         )
 
-        self._run(cmd, cwd=self.valkey_path)
+        self._start(cmd, port)
         logging.info(
             f"Started Valkey Server | TLS: {tls_mode} | Cluster: {cluster_mode} | IO Threads: {io_threads} | Module: {module_path or 'None'}"
         )
@@ -470,7 +527,7 @@ class ServerLauncher:
             log_file=log_file,
         )
 
-        self._run(cmd, cwd=self.valkey_path)
+        self._start(cmd, port)
         logging.info(
             f"Cluster node {node_id} started on {bind_ip}:{port}, cores {cpu_range}"
         )
@@ -695,19 +752,30 @@ class ServerLauncher:
         return bool(self._get_valkey_pids())
 
     def _get_valkey_pids(self) -> List[str]:
-        """Get PIDs of running valkey-server processes."""
-        try:
-            result = subprocess.run(
-                ["pgrep", "-f", VALKEY_SERVER],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if result.returncode == 0 and result.stdout.strip():
-                return result.stdout.strip().split("\n")
-        except Exception:
-            pass
-        return []
+        """Return the PIDs of the servers this launcher started still running.
+
+        Only the PIDs in this launcher's own pid files count, so a server that
+        another user or run started on the same host is never waited on or
+        signalled.
+        """
+        pids = []
+        for port in sorted(getattr(self, "started_ports", ())):
+            try:
+                pid = int(self._pidfile(port).read_text().strip())
+            except (OSError, ValueError):
+                continue
+            if _is_running_server(pid):
+                pids.append(str(pid))
+        return pids
+
+    @staticmethod
+    def _signal(pids: List[str], sig: int) -> None:
+        """Send ``sig`` to each PID, ignoring ones that have already exited."""
+        for pid in pids:
+            try:
+                os.kill(int(pid), sig)
+            except ProcessLookupError:
+                pass
 
     def _wait_for_process_shutdown(self, timeout: int = 30) -> None:
         """Wait for Valkey server process to fully terminate, force-kill if needed."""
@@ -726,10 +794,7 @@ class ServerLauncher:
             f"Process shutdown timed out after {timeout}s. "
             f"Sending SIGTERM to PIDs: {remaining_pids}"
         )
-        try:
-            subprocess.run(["pkill", "-f", VALKEY_SERVER], timeout=5, check=False)
-        except Exception as e:
-            logging.warning(f"SIGTERM via pkill failed: {e}")
+        self._signal(remaining_pids, signal.SIGTERM)
 
         # Wait up to 5 seconds for SIGTERM to take effect
         term_deadline = time.time() + 5
@@ -744,10 +809,7 @@ class ServerLauncher:
         logging.warning(
             f"SIGTERM ineffective. Sending SIGKILL to PIDs: {remaining_pids}"
         )
-        try:
-            subprocess.run(["pkill", "-9", "-f", VALKEY_SERVER], timeout=5, check=False)
-        except Exception as e:
-            logging.warning(f"SIGKILL via pkill failed: {e}")
+        self._signal(remaining_pids, signal.SIGKILL)
 
         # Wait up to 5 more seconds for SIGKILL to take effect
         kill_deadline = time.time() + 5
@@ -755,7 +817,7 @@ class ServerLauncher:
             if not self._valkey_processes_running():
                 logging.info("Valkey server terminated after SIGKILL.")
                 # After SIGKILL, port may be in TIME_WAIT - wait for it
-                self._wait_for_port_available()
+                self._wait_for_port_available(port=self._port())
                 return
             time.sleep(0.5)
 

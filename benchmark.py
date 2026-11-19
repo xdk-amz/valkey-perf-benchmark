@@ -976,12 +976,9 @@ def run_benchmark_matrix(
             module_commit_timestamp,
         )
 
-    # Cleanup
-    if not args.use_running_server:
-        if args.valkey_path:
-            builder.terminate_valkey()
-        else:
-            builder.terminate_and_clean_valkey()
+    # Cleanup: each pass's launcher has already stopped the servers it started
+    if not args.use_running_server and not args.valkey_path:
+        builder.clean_valkey()
 
 
 def _resolve_io_threads_list(cfg: dict) -> list:
