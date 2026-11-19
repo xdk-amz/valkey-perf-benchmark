@@ -1475,7 +1475,7 @@ pass fits in under 10 minutes; element sizes and sharing follow the shapes.
 | 4 | `tag` | tag index sets: 1k sets of 100-10k members of 20-40 B IDs, every member in 2 or more sets |
 | 5 | `fol` | follower sets: 10k skewed sets of 25 to 100k members, ~100 on average, 8-19 digit IDs with Zipf popularity |
 | 6 | `perm` | permission sets: 50k sets of 5-50 members of 8-30 B names from a 300-name vocabulary |
-| 7 | `dedup` | dedup sets, the 0% control: 2 sets of 500k unique 40 B hex digests or 24 B IDs |
+| 7 | `dedup` | dedup sets, the 0% control: 2 sets of 1M unique 40 B hex digests or 24 B IDs |
 | 8 | `cache0`, `cache10` | cache strings: 200k keys, 32 B-4 KB values around a 230 B median, 0% and 10% repeated |
 
 Each dataset is a TSV written one command per row (`HSET key name value`,
@@ -1487,8 +1487,9 @@ follower sets of up to 512 members are intsets as they would be in production.
 keeping one copy of every repeated hash field name, hash field value, set
 member and SET value: the sum of (count - 1) x length, string bytes only.
 Intset members are integers, not strings, so they are left out. It comes from
-the dataset file, never from a server, along with `strings`, the number of
-targeted strings.
+the dataset file, never from a server, along with `units`, what the
+convergence deadline counts: the keys of a hash or string dataset and the
+members of a set dataset.
 
 **Cells.** Each live load flushes with `FLUSHALL SYNC`, sets the switch, writes
 the dataset once over the network with `populate_dataset`, records
@@ -1503,8 +1504,8 @@ no RDB or AOF is written or loaded.
 **Verdicts.** `string_interning_report.py` compares the two result dirs:
 bytes per key (a change under 2% or 8 B per key passes), capture = the saving
 against unstable over the full potential (bar 95%), convergence (bar 99%
-within 1 hour per 10M targeted strings, so a 15 s run must be on pace: 99% x
-15 s over the deadline, and at least 2%), server ops/s over each window (ON
+within 1 hour per 10M keys or set members, so a 15 s run must be on pace: 99%
+x 15 s over the deadline, and at least 2%), server ops/s over each window (ON
 bar 5%, OFF bar 0.5% or 5 ns per command), unstable's own on and off cells as
 an A/A reference, CONFIG SET round trips (bar 1 ms) and which knobs the build
 lacks. `string-interning-ramp-speed` and `string-interning-converge` are
