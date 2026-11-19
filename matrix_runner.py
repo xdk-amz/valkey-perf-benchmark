@@ -502,6 +502,10 @@ class Runner:
             "--save", "", "--appendonly", "no",
             "--io-threads", str(cell["io_threads"]),
         ]  # fmt: skip
+        # start-only settings from the config, such as tcp-backlog (CONFIG SET cannot change it): with
+        # Valkey's default backlog of 511, thousands of clients connecting at once overflow the accept
+        # queue on a busy server, and the dropped connects retry for seconds past the window
+        args += [str(a) for a in self.cfg.get("server_args", [])]
         if cell["cluster_mode"]:
             # announce the address clients use, or CLUSTER SLOTS gives them none
             args += ["--cluster-enabled", "yes", "--cluster-config-file", f"nodes-{self.port}.conf",

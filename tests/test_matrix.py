@@ -461,3 +461,38 @@ def test_remote_server_needs_a_password(monkeypatch, tmp_path):
     args.target_ip, args.results_dir = "10.0.0.1", str(tmp_path)
     with pytest.raises(SystemExit, match="needs a password"):
         matrix_runner.Runner(cfg, args)
+
+
+def test_server_args_reach_the_server_command(monkeypatch, tmp_path):
+    import argparse
+
+    monkeypatch.setenv(matrix_runner.PASSWORD_ENV, "pw")
+    _, cfg = compile_with(tiny_profile())
+    assert cfg["server_args"] == ["--tcp-backlog", "65535", "--maxclients", "60000"]
+    p = argparse.ArgumentParser()
+    matrix_runner.add_arguments(p)
+    args = p.parse_args(["--build", "a=1:/x"])
+    args.target_ip, args.results_dir = "127.0.0.1", str(tmp_path)
+    r = matrix_runner.Runner(cfg, args)
+    seen = []
+
+    class FakeHost:
+        local = True
+
+        def check(self, cmd, timeout=120, stdin=None):
+            seen.append(cmd)
+            return ""
+
+    class FakeConn:
+        def call(self, *a):
+            return "PONG"
+
+        def close(self):
+            pass
+
+    r.server = FakeHost()
+    monkeypatch.setattr(r, "conn", lambda: FakeConn())
+    monkeypatch.setattr(r, "pin_server", lambda cell: {})
+    cell = {"io_threads": 2, "cluster_mode": False}
+    r.start_server("/x/valkey-server", cell)
+    assert "--tcp-backlog 65535 --maxclients 60000" in seen[0]
