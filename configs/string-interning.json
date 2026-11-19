@@ -1,0 +1,586 @@
+[
+  {
+    "test_name": "String interning requirements (fast)",
+    "port": 47970,
+    "cluster_mode": false,
+    "tls_mode": false,
+    "io-threads": 1,
+    "server_cpu_range": "48-51",
+    "client_cpu_range": "52-55",
+    "benchmark-threads": 4,
+    "per_second_sampling": {
+      "sources": {
+        "valkey_info": {},
+        "process_cpu": {}
+      },
+      "cpu_range": "62"
+    },
+    "test_groups": [
+      {
+        "group": 1,
+        "description": "Per-user settings: 100k hashes of 20 fields, names 4-24 B, values mostly 4-64 B with one optional 65-500 B field",
+        "scenarios": [
+          {
+            "id": "h0",
+            "type": "read",
+            "description": "ON, live load, names and values 0% shared; 3 s read",
+            "setup_commands": [
+              "FLUSHALL SYNC"
+            ],
+            "configs": {
+              "string-interning-enabled": "yes"
+            },
+            "populate_with": "HSET __field:key__ __field:n0__ __field:v0__ __field:n1__ __field:v1__ __field:n2__ __field:v2__ __field:n3__ __field:v3__ __field:n4__ __field:v4__ __field:n5__ __field:v5__ __field:n6__ __field:v6__ __field:n7__ __field:v7__ __field:n8__ __field:v8__ __field:n9__ __field:v9__ __field:n10__ __field:v10__ __field:n11__ __field:v11__ __field:n12__ __field:v12__ __field:n13__ __field:v13__ __field:n14__ __field:v14__ __field:n15__ __field:v15__ __field:n16__ __field:v16__ __field:n17__ __field:v17__ __field:n18__ __field:v18__ __field:n19__ __field:v19__",
+            "populate_dataset": "datasets/string-interning/h0.tsv",
+            "populate_clients": 16,
+            "command": "HGETALL u:__rand_int__",
+            "keyspacelen": 100000,
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 3,
+            "post_commands": [
+              "OBJECT ENCODING u:000000000000",
+              "OBJECT ENCODING u:000000000011"
+            ]
+          },
+          {
+            "id": "h5",
+            "type": "read",
+            "description": "ON, live load, names and values 5% shared; 3 s read",
+            "setup_commands": [
+              "FLUSHALL SYNC"
+            ],
+            "configs": {
+              "string-interning-enabled": "yes"
+            },
+            "populate_with": "HSET __field:key__ __field:n0__ __field:v0__ __field:n1__ __field:v1__ __field:n2__ __field:v2__ __field:n3__ __field:v3__ __field:n4__ __field:v4__ __field:n5__ __field:v5__ __field:n6__ __field:v6__ __field:n7__ __field:v7__ __field:n8__ __field:v8__ __field:n9__ __field:v9__ __field:n10__ __field:v10__ __field:n11__ __field:v11__ __field:n12__ __field:v12__ __field:n13__ __field:v13__ __field:n14__ __field:v14__ __field:n15__ __field:v15__ __field:n16__ __field:v16__ __field:n17__ __field:v17__ __field:n18__ __field:v18__ __field:n19__ __field:v19__",
+            "populate_dataset": "datasets/string-interning/h5.tsv",
+            "populate_clients": 16,
+            "command": "HGETALL u:__rand_int__",
+            "keyspacelen": 100000,
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 3,
+            "post_commands": [
+              "OBJECT ENCODING u:000000000000",
+              "OBJECT ENCODING u:000000000014"
+            ]
+          },
+          {
+            "id": "h10",
+            "type": "read",
+            "description": "ON, live load, names and values 10% shared; 3 s read",
+            "setup_commands": [
+              "FLUSHALL SYNC"
+            ],
+            "configs": {
+              "string-interning-enabled": "yes"
+            },
+            "populate_with": "HSET __field:key__ __field:n0__ __field:v0__ __field:n1__ __field:v1__ __field:n2__ __field:v2__ __field:n3__ __field:v3__ __field:n4__ __field:v4__ __field:n5__ __field:v5__ __field:n6__ __field:v6__ __field:n7__ __field:v7__ __field:n8__ __field:v8__ __field:n9__ __field:v9__ __field:n10__ __field:v10__ __field:n11__ __field:v11__ __field:n12__ __field:v12__ __field:n13__ __field:v13__ __field:n14__ __field:v14__ __field:n15__ __field:v15__ __field:n16__ __field:v16__ __field:n17__ __field:v17__ __field:n18__ __field:v18__ __field:n19__ __field:v19__",
+            "populate_dataset": "datasets/string-interning/h10.tsv",
+            "populate_clients": 16,
+            "command": "HGETALL u:__rand_int__",
+            "keyspacelen": 100000,
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 3,
+            "post_commands": [
+              "OBJECT ENCODING u:000000000000",
+              "OBJECT ENCODING u:000000000014"
+            ]
+          },
+          {
+            "id": "h25",
+            "type": "read",
+            "description": "ON, live load, names and values 25% shared; 3 s read",
+            "setup_commands": [
+              "FLUSHALL SYNC"
+            ],
+            "configs": {
+              "string-interning-enabled": "yes"
+            },
+            "populate_with": "HSET __field:key__ __field:n0__ __field:v0__ __field:n1__ __field:v1__ __field:n2__ __field:v2__ __field:n3__ __field:v3__ __field:n4__ __field:v4__ __field:n5__ __field:v5__ __field:n6__ __field:v6__ __field:n7__ __field:v7__ __field:n8__ __field:v8__ __field:n9__ __field:v9__ __field:n10__ __field:v10__ __field:n11__ __field:v11__ __field:n12__ __field:v12__ __field:n13__ __field:v13__ __field:n14__ __field:v14__ __field:n15__ __field:v15__ __field:n16__ __field:v16__ __field:n17__ __field:v17__ __field:n18__ __field:v18__ __field:n19__ __field:v19__",
+            "populate_dataset": "datasets/string-interning/h25.tsv",
+            "populate_clients": 16,
+            "command": "HGETALL u:__rand_int__",
+            "keyspacelen": 100000,
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 3,
+            "post_commands": [
+              "OBJECT ENCODING u:000000000000",
+              "OBJECT ENCODING u:000000000014"
+            ]
+          },
+          {
+            "id": "hS",
+            "type": "read",
+            "description": "ON, live load, fixed 20-name schema, values 10% shared; 15 s read",
+            "setup_commands": [
+              "FLUSHALL SYNC"
+            ],
+            "configs": {
+              "string-interning-enabled": "yes"
+            },
+            "populate_with": "HSET __field:key__ __field:n0__ __field:v0__ __field:n1__ __field:v1__ __field:n2__ __field:v2__ __field:n3__ __field:v3__ __field:n4__ __field:v4__ __field:n5__ __field:v5__ __field:n6__ __field:v6__ __field:n7__ __field:v7__ __field:n8__ __field:v8__ __field:n9__ __field:v9__ __field:n10__ __field:v10__ __field:n11__ __field:v11__ __field:n12__ __field:v12__ __field:n13__ __field:v13__ __field:n14__ __field:v14__ __field:n15__ __field:v15__ __field:n16__ __field:v16__ __field:n17__ __field:v17__ __field:n18__ __field:v18__ __field:n19__ __field:v19__",
+            "populate_dataset": "datasets/string-interning/hS.tsv",
+            "populate_clients": 16,
+            "command": "HGETALL u:__rand_int__",
+            "keyspacelen": 100000,
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 15,
+            "window": [
+              3,
+              13
+            ],
+            "post_commands": [
+              "OBJECT ENCODING u:000000000000",
+              "OBJECT ENCODING u:000000000014"
+            ]
+          },
+          {
+            "id": "hS-write",
+            "type": "write",
+            "description": "ON, 15 s overwrite of hS with its own rows",
+            "command": "HSET __field:key__ __field:n0__ __field:v0__ __field:n1__ __field:v1__ __field:n2__ __field:v2__ __field:n3__ __field:v3__ __field:n4__ __field:v4__ __field:n5__ __field:v5__ __field:n6__ __field:v6__ __field:n7__ __field:v7__ __field:n8__ __field:v8__ __field:n9__ __field:v9__ __field:n10__ __field:v10__ __field:n11__ __field:v11__ __field:n12__ __field:v12__ __field:n13__ __field:v13__ __field:n14__ __field:v14__ __field:n15__ __field:v15__ __field:n16__ __field:v16__ __field:n17__ __field:v17__ __field:n18__ __field:v18__ __field:n19__ __field:v19__",
+            "dataset": "datasets/string-interning/hS.tsv",
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 15,
+            "window": [
+              3,
+              13
+            ]
+          },
+          {
+            "id": "hS-flip-off",
+            "type": "read",
+            "description": "turn OFF over the loaded hS data; 3 s read",
+            "configs": {
+              "string-interning-enabled": "no"
+            },
+            "command": "HGETALL u:__rand_int__",
+            "keyspacelen": 100000,
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 3
+          },
+          {
+            "id": "hS-off",
+            "type": "read",
+            "description": "OFF, live load, fixed 20-name schema, values 10% shared; 15 s read",
+            "setup_commands": [
+              "FLUSHALL SYNC"
+            ],
+            "configs": {
+              "string-interning-enabled": "no"
+            },
+            "populate_with": "HSET __field:key__ __field:n0__ __field:v0__ __field:n1__ __field:v1__ __field:n2__ __field:v2__ __field:n3__ __field:v3__ __field:n4__ __field:v4__ __field:n5__ __field:v5__ __field:n6__ __field:v6__ __field:n7__ __field:v7__ __field:n8__ __field:v8__ __field:n9__ __field:v9__ __field:n10__ __field:v10__ __field:n11__ __field:v11__ __field:n12__ __field:v12__ __field:n13__ __field:v13__ __field:n14__ __field:v14__ __field:n15__ __field:v15__ __field:n16__ __field:v16__ __field:n17__ __field:v17__ __field:n18__ __field:v18__ __field:n19__ __field:v19__",
+            "populate_dataset": "datasets/string-interning/hS.tsv",
+            "populate_clients": 16,
+            "command": "HGETALL u:__rand_int__",
+            "keyspacelen": 100000,
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 15,
+            "window": [
+              3,
+              13
+            ],
+            "post_commands": [
+              "OBJECT ENCODING u:000000000000",
+              "OBJECT ENCODING u:000000000014"
+            ]
+          },
+          {
+            "id": "hS-off-write",
+            "type": "write",
+            "description": "OFF, 15 s overwrite of hS with its own rows",
+            "command": "HSET __field:key__ __field:n0__ __field:v0__ __field:n1__ __field:v1__ __field:n2__ __field:v2__ __field:n3__ __field:v3__ __field:n4__ __field:v4__ __field:n5__ __field:v5__ __field:n6__ __field:v6__ __field:n7__ __field:v7__ __field:n8__ __field:v8__ __field:n9__ __field:v9__ __field:n10__ __field:v10__ __field:n11__ __field:v11__ __field:n12__ __field:v12__ __field:n13__ __field:v13__ __field:n14__ __field:v14__ __field:n15__ __field:v15__ __field:n16__ __field:v16__ __field:n17__ __field:v17__ __field:n18__ __field:v18__ __field:n19__ __field:v19__",
+            "dataset": "datasets/string-interning/hS.tsv",
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 15,
+            "window": [
+              3,
+              13
+            ]
+          },
+          {
+            "id": "hS-converge",
+            "type": "read",
+            "description": "turn ON over hS data loaded OFF, with the ramp and convergence knobs; 40 s read while it converges",
+            "configs": {
+              "string-interning-enabled": "yes",
+              "string-interning-ramp-speed": "10",
+              "string-interning-converge": "yes"
+            },
+            "command": "HGETALL u:__rand_int__",
+            "keyspacelen": 100000,
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 40,
+            "window": [
+              3,
+              38
+            ]
+          }
+        ]
+      },
+      {
+        "group": 2,
+        "description": "Large sets: 1k sets of 1,000 members of 16-36 B, written one SADD at a time",
+        "scenarios": [
+          {
+            "id": "s0",
+            "type": "read",
+            "description": "ON, live load, members 0% shared across sets; 3 s read",
+            "setup_commands": [
+              "FLUSHALL SYNC"
+            ],
+            "configs": {
+              "string-interning-enabled": "yes"
+            },
+            "populate_with": "SADD __field:key__ __field:member__",
+            "populate_dataset": "datasets/string-interning/s0.tsv",
+            "populate_clients": 16,
+            "command": "SISMEMBER __field:key__ __field:member__",
+            "dataset": "datasets/string-interning/s0.tsv",
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 3,
+            "post_commands": [
+              "OBJECT ENCODING s:000000000000"
+            ]
+          },
+          {
+            "id": "s5",
+            "type": "read",
+            "description": "ON, live load, members 5% shared across sets; 3 s read",
+            "setup_commands": [
+              "FLUSHALL SYNC"
+            ],
+            "configs": {
+              "string-interning-enabled": "yes"
+            },
+            "populate_with": "SADD __field:key__ __field:member__",
+            "populate_dataset": "datasets/string-interning/s5.tsv",
+            "populate_clients": 16,
+            "command": "SISMEMBER __field:key__ __field:member__",
+            "dataset": "datasets/string-interning/s5.tsv",
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 3,
+            "post_commands": [
+              "OBJECT ENCODING s:000000000000"
+            ]
+          },
+          {
+            "id": "s25",
+            "type": "read",
+            "description": "ON, live load, members 25% shared across sets; 3 s read",
+            "setup_commands": [
+              "FLUSHALL SYNC"
+            ],
+            "configs": {
+              "string-interning-enabled": "yes"
+            },
+            "populate_with": "SADD __field:key__ __field:member__",
+            "populate_dataset": "datasets/string-interning/s25.tsv",
+            "populate_clients": 16,
+            "command": "SISMEMBER __field:key__ __field:member__",
+            "dataset": "datasets/string-interning/s25.tsv",
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 3,
+            "post_commands": [
+              "OBJECT ENCODING s:000000000000"
+            ]
+          },
+          {
+            "id": "s10",
+            "type": "read",
+            "description": "ON, live load, members 10% shared across sets; 15 s read",
+            "setup_commands": [
+              "FLUSHALL SYNC"
+            ],
+            "configs": {
+              "string-interning-enabled": "yes"
+            },
+            "populate_with": "SADD __field:key__ __field:member__",
+            "populate_dataset": "datasets/string-interning/s10.tsv",
+            "populate_clients": 16,
+            "command": "SISMEMBER __field:key__ __field:member__",
+            "dataset": "datasets/string-interning/s10.tsv",
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 15,
+            "window": [
+              3,
+              13
+            ],
+            "post_commands": [
+              "OBJECT ENCODING s:000000000000"
+            ]
+          },
+          {
+            "id": "s10-write",
+            "type": "write",
+            "description": "ON, 15 s overwrite of s10 with its own rows",
+            "command": "SADD __field:key__ __field:member__",
+            "dataset": "datasets/string-interning/s10.tsv",
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 15,
+            "window": [
+              3,
+              13
+            ]
+          },
+          {
+            "id": "s10-flip-off",
+            "type": "read",
+            "description": "turn OFF over the loaded s10 data; 3 s read",
+            "configs": {
+              "string-interning-enabled": "no"
+            },
+            "command": "SISMEMBER __field:key__ __field:member__",
+            "dataset": "datasets/string-interning/s10.tsv",
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 3
+          },
+          {
+            "id": "s10-off",
+            "type": "read",
+            "description": "OFF, live load, members 10% shared across sets; 15 s read",
+            "setup_commands": [
+              "FLUSHALL SYNC"
+            ],
+            "configs": {
+              "string-interning-enabled": "no"
+            },
+            "populate_with": "SADD __field:key__ __field:member__",
+            "populate_dataset": "datasets/string-interning/s10.tsv",
+            "populate_clients": 16,
+            "command": "SISMEMBER __field:key__ __field:member__",
+            "dataset": "datasets/string-interning/s10.tsv",
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 15,
+            "window": [
+              3,
+              13
+            ],
+            "post_commands": [
+              "OBJECT ENCODING s:000000000000"
+            ]
+          },
+          {
+            "id": "s10-off-write",
+            "type": "write",
+            "description": "OFF, 15 s overwrite of s10 with its own rows",
+            "command": "SADD __field:key__ __field:member__",
+            "dataset": "datasets/string-interning/s10.tsv",
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 15,
+            "window": [
+              3,
+              13
+            ]
+          },
+          {
+            "id": "s10-converge",
+            "type": "read",
+            "description": "turn ON over s10 data loaded OFF, with the ramp and convergence knobs; 40 s read while it converges",
+            "configs": {
+              "string-interning-enabled": "yes",
+              "string-interning-ramp-speed": "10",
+              "string-interning-converge": "yes"
+            },
+            "command": "SISMEMBER __field:key__ __field:member__",
+            "dataset": "datasets/string-interning/s10.tsv",
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 40,
+            "window": [
+              3,
+              38
+            ]
+          }
+        ]
+      },
+      {
+        "group": 3,
+        "description": "SET values: 100k keys, values 32 B-4 KB log-uniform",
+        "scenarios": [
+          {
+            "id": "v0",
+            "type": "read",
+            "description": "ON, live load, values 0% repeated; 3 s read",
+            "setup_commands": [
+              "FLUSHALL SYNC"
+            ],
+            "configs": {
+              "string-interning-enabled": "yes"
+            },
+            "populate_with": "SET __field:key__ __field:value__",
+            "populate_dataset": "datasets/string-interning/v0.tsv",
+            "populate_clients": 16,
+            "command": "GET v:__rand_int__",
+            "keyspacelen": 100000,
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 3
+          },
+          {
+            "id": "v1",
+            "type": "read",
+            "description": "ON, live load, values 1% repeated; 3 s read",
+            "setup_commands": [
+              "FLUSHALL SYNC"
+            ],
+            "configs": {
+              "string-interning-enabled": "yes"
+            },
+            "populate_with": "SET __field:key__ __field:value__",
+            "populate_dataset": "datasets/string-interning/v1.tsv",
+            "populate_clients": 16,
+            "command": "GET v:__rand_int__",
+            "keyspacelen": 100000,
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 3
+          },
+          {
+            "id": "v5",
+            "type": "read",
+            "description": "ON, live load, values 5% repeated; 3 s read",
+            "setup_commands": [
+              "FLUSHALL SYNC"
+            ],
+            "configs": {
+              "string-interning-enabled": "yes"
+            },
+            "populate_with": "SET __field:key__ __field:value__",
+            "populate_dataset": "datasets/string-interning/v5.tsv",
+            "populate_clients": 16,
+            "command": "GET v:__rand_int__",
+            "keyspacelen": 100000,
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 3
+          },
+          {
+            "id": "v10",
+            "type": "read",
+            "description": "ON, live load, values 10% repeated; 15 s read",
+            "setup_commands": [
+              "FLUSHALL SYNC"
+            ],
+            "configs": {
+              "string-interning-enabled": "yes"
+            },
+            "populate_with": "SET __field:key__ __field:value__",
+            "populate_dataset": "datasets/string-interning/v10.tsv",
+            "populate_clients": 16,
+            "command": "GET v:__rand_int__",
+            "keyspacelen": 100000,
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 15,
+            "window": [
+              3,
+              13
+            ]
+          },
+          {
+            "id": "v10-write",
+            "type": "write",
+            "description": "ON, 15 s overwrite of v10 with its own rows",
+            "command": "SET __field:key__ __field:value__",
+            "dataset": "datasets/string-interning/v10.tsv",
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 15,
+            "window": [
+              3,
+              13
+            ]
+          },
+          {
+            "id": "v10-flip-off",
+            "type": "read",
+            "description": "turn OFF over the loaded v10 data; 3 s read",
+            "configs": {
+              "string-interning-enabled": "no"
+            },
+            "command": "GET v:__rand_int__",
+            "keyspacelen": 100000,
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 3
+          },
+          {
+            "id": "v10-off",
+            "type": "read",
+            "description": "OFF, live load, values 10% repeated; 15 s read",
+            "setup_commands": [
+              "FLUSHALL SYNC"
+            ],
+            "configs": {
+              "string-interning-enabled": "no"
+            },
+            "populate_with": "SET __field:key__ __field:value__",
+            "populate_dataset": "datasets/string-interning/v10.tsv",
+            "populate_clients": 16,
+            "command": "GET v:__rand_int__",
+            "keyspacelen": 100000,
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 15,
+            "window": [
+              3,
+              13
+            ]
+          },
+          {
+            "id": "v10-off-write",
+            "type": "write",
+            "description": "OFF, 15 s overwrite of v10 with its own rows",
+            "command": "SET __field:key__ __field:value__",
+            "dataset": "datasets/string-interning/v10.tsv",
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 15,
+            "window": [
+              3,
+              13
+            ]
+          },
+          {
+            "id": "v10-converge",
+            "type": "read",
+            "description": "turn ON over v10 data loaded OFF, with the ramp and convergence knobs; 40 s read while it converges",
+            "configs": {
+              "string-interning-enabled": "yes",
+              "string-interning-ramp-speed": "10",
+              "string-interning-converge": "yes"
+            },
+            "command": "GET v:__rand_int__",
+            "keyspacelen": 100000,
+            "clients": 16,
+            "pipeline": 16,
+            "duration": 40,
+            "window": [
+              3,
+              38
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]
