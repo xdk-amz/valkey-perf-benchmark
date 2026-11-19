@@ -3,21 +3,23 @@
 
 Reads the results of configs/string-interning.json for unstable (the
 baseline) and for the build under test, plus the datasets' potential.json,
-and writes one JSON verdict per requirement:
+and writes one JSON verdict per requirement and benchmark shape:
 
 - memory: bytes per key against unstable after the same live load, ON and OFF
-  (noise: under 2% or under 8 B per key);
+  (a change under 2% or under 8 B per key passes);
 - capture: the live saving against unstable over the full potential, which
   potential.json computes from the dataset itself (bar: 95%);
-- convergence: % of the potential saved over time after turning it ON over
-  data loaded OFF, from the per-second used_memory_dataset (bar: 99% within
-  1 hour per 10M keys, so 0.36 ms per key);
+- convergence: % of the potential saved after turning it ON over data loaded
+  OFF, from the per-second used_memory_dataset. The bar is 99% within 1 hour
+  per 10M targeted strings, so a run shorter than that deadline must be on
+  pace: 99% x run / deadline by its end, and at least 2% so allocator jitter
+  cannot pass it;
 - throughput: server-side ops/s over each scenario's window against unstable,
-  ON (bar: 5%) and OFF (noise: under 0.5% or under 5 ns per command), plus the
-  baseline's own ON-vs-OFF scenarios as an A/A noise reference, since both are
+  ON (bar: 5%) and OFF (a change under 0.5% or 5 ns per command passes), plus
+  the baseline's own ON-vs-OFF scenarios as an A/A reference, since both are
   the same server on unstable;
 - knobs: which configs the build lacks, and the slowest CONFIG SET round trip
-  of each switch flip (bar: 1 ms).
+  of each switch flip over loaded data (bar: 1 ms).
 
 usage: string_interning_report.py BASELINE_DIR CANDIDATE_DIR [--potential FILE]
        [--every 5] [--out report.json]
@@ -28,20 +30,28 @@ import argparse
 import json
 from pathlib import Path
 
-MEMORY_NOISE = (0.02, 8.0)  # relative, bytes per key
-OFF_NOISE = (0.005, 5.0)  # relative, ns per command
+MEMORY_BAR = (0.02, 8.0)  # relative, bytes per key
+OFF_BAR = (0.005, 5.0)  # relative, ns per command
 ON_BAR = 0.05
 CAPTURE_BAR = 0.95
-CONVERGE_BAR, CONVERGE_SEC_PER_KEY = 0.99, 3600 / 10_000_000
+CONVERGE_BAR, CONVERGE_SEC_PER_STRING = 0.99, 3600 / 10_000_000
+CONVERGE_FLOOR = 2.0  # % of the potential a run must save before pace counts
 STALL_MS = 1.0
 CLK_TCK = 100  # /proc tick rate on Linux
 
-# block -> (main dataset, load cells in order)
-BLOCKS = {
-    "per-user settings": ("hS", ["h0", "h5", "h10", "h25", "hS"]),
-    "large sets": ("s10", ["s0", "s5", "s10", "s25"]),
-    "SET values": ("v10", ["v0", "v1", "v5", "v10"]),
+# shape dataset -> its cells: "full" runs ON, OFF and convergence, "control"
+# runs ON only. Extra ON loads ride along with a shape (cache0 with cache10).
+SHAPES = {
+    "obj": "full",
+    "wide": "full",
+    "feat": "full",
+    "tag": "full",
+    "fol": "full",
+    "perm": "full",
+    "dedup": "control",
+    "cache10": "full",
 }
+EXTRA_LOADS = {"cache10": ["cache0"]}
 
 
 def _rows(path: Path) -> dict:
@@ -50,7 +60,10 @@ def _rows(path: Path) -> dict:
 
 def _series(path: Path) -> dict:
     out = {}
-    with open(path / "timeseries.jsonl", encoding="utf-8") as f:
+    p = path / "timeseries.jsonl"
+    if not p.exists():
+        return out
+    with open(p, encoding="utf-8") as f:
         for line in f:
             row = json.loads(line)
             out.setdefault(row["scenario"], []).append(row)
@@ -84,9 +97,9 @@ def _compare_ops(base, cand, bar):
         "cost_ns_per_op": round(ns, 2),
     }
     if bar == "off":
-        rel, abs_ns = OFF_NOISE
-        noise = abs(cost) < rel or abs(ns) < abs_ns
-        out["verdict"] = "noise" if noise else ("worse" if cost > 0 else "better")
+        rel, abs_ns = OFF_BAR
+        inside = abs(cost) < rel or abs(ns) < abs_ns
+        out["verdict"] = "noise" if inside else ("worse" if cost > 0 else "better")
     else:
         out["verdict"] = "worse" if cost > ON_BAR else "within bar"
     return out
@@ -98,14 +111,14 @@ def _memory(base, cand, potential):
     b, c = base["populate_bytes_per_key"], cand["populate_bytes_per_key"]
     keys = cand["populate_keys"]
     delta = c - b
-    rel, abs_b = MEMORY_NOISE
-    noise = abs(delta) < abs_b or abs(delta) / b < rel
+    rel, abs_b = MEMORY_BAR
+    inside = abs(delta) < abs_b or abs(delta) / b < rel
     out = {
         "baseline_bytes_per_key": b,
         "candidate_bytes_per_key": c,
         "delta_bytes_per_key": round(delta, 1),
         "delta_pct": round(100 * delta / b, 2),
-        "verdict": "noise" if noise else ("worse" if delta > 0 else "better"),
+        "verdict": "noise" if inside else ("worse" if delta > 0 else "better"),
         "potential_bytes": potential,
     }
     if potential:
@@ -134,11 +147,11 @@ def _thread_cpu(samples, window):
     }
 
 
-def _convergence(samples, potential, keys, every):
-    """% of the potential saved since the first sample, every ``every`` s.
+def _convergence(samples, potential, strings, every):
+    """% of the potential saved since the first sample, judged against the
+    per-string deadline: reached by the deadline, or on pace by the run's end.
 
-    The time to 99% and the verdict use every 1 s sample; the curve keeps
-    one point per ``every`` seconds for display.
+    The curve keeps one point per ``every`` seconds for display.
     """
     mem = [
         (s["elapsed_sec"], int(s["valkey_info"]["used_memory_dataset"]))
@@ -150,16 +163,20 @@ def _convergence(samples, potential, keys, every):
     t0, m0 = mem[0]
     full = [(t - t0, 100 * (m0 - m) / potential) for t, m in mem]
     curve = [[t, round(p, 1)] for t, p in full if t % every == 0]
-    deadline = keys * CONVERGE_SEC_PER_KEY
-    at_deadline = next((p for t, p in full if t >= deadline), full[-1][1])
+    deadline = strings * CONVERGE_SEC_PER_STRING
+    run_s, end_pct = full[-1]
     reached = next((t for t, p in full if p >= 100 * CONVERGE_BAR), None)
-    # A deadline under one sample period is judged at the first sample.
-    met = reached is not None and reached <= max(deadline, 1)
+    if deadline <= run_s:
+        needed = 100 * CONVERGE_BAR
+        met = reached is not None and reached <= max(deadline, 1)
+    else:
+        needed = max(CONVERGE_FLOOR, 100 * CONVERGE_BAR * run_s / deadline)
+        met = end_pct >= needed
     return {
-        "deadline_s": round(deadline, 2),
-        "pct_at_deadline": round(at_deadline, 1),
-        "pct_at_end": round(full[-1][1], 1),
-        "run_s": full[-1][0],
+        "deadline_s": round(deadline, 1),
+        "run_s": run_s,
+        "pct_at_end": round(end_pct, 1),
+        "needed_pct_at_end": round(needed, 1),
         "seconds_to_99_pct": reached,
         "verdict": "met" if met else "not met",
         "curve": curve,
@@ -180,8 +197,7 @@ def _encodings(path: Path) -> dict:
 def _wall(path: Path):
     p = path.parent / "wall.txt"
     if p.exists():
-        parts = p.read_text().split()
-        return float(parts[1])
+        return float(p.read_text().split()[1])
     return None
 
 
@@ -192,7 +208,7 @@ def report(base_dir: Path, cand_dir: Path, potential: dict, every: int) -> dict:
         "wall_s": {"baseline": _wall(base_dir), "candidate": _wall(cand_dir)},
         "knobs": {},
         "config_set_ms": {},
-        "blocks": {},
+        "shapes": {},
         "encodings": _encodings(cand_dir),
     }
     for row in cand.values():
@@ -205,51 +221,54 @@ def report(base_dir: Path, cand_dir: Path, potential: dict, every: int) -> dict:
                     "ms": ms,
                     "verdict": "worse" if ms > STALL_MS else "within bar",
                 }
-    for block, (main, cells) in BLOCKS.items():
-        b = {"memory": {}, "throughput": {}}
-        for cell in cells + [f"{main}-off"]:
+    for shape, kind in SHAPES.items():
+        s = {"kind": kind, "memory": {}, "throughput": {}}
+        loads = EXTRA_LOADS.get(shape, []) + [shape]
+        if kind == "full":
+            loads.append(f"{shape}-off")
+        for cell in loads:
             ds = cell.split("-")[0]
-            b["memory"][cell] = _memory(
-                base.get(cell),
-                cand.get(cell),
-                potential[ds]["potential_bytes"],
+            s["memory"][cell] = _memory(
+                base.get(cell), cand.get(cell), potential[ds]["potential_bytes"]
             )
-        for cell, bar in (
-            (main, "on"),
-            (f"{main}-write", "on"),
-            (f"{main}-converge", "on"),
-            (f"{main}-off", "off"),
-            (f"{main}-off-write", "off"),
-        ):
-            b["throughput"][cell] = _compare_ops(base.get(cell), cand.get(cell), bar)
-        # Same server and config on both sides of the baseline's own pairs.
-        b["aa_noise"] = {
-            "read": _compare_ops(base.get(main), base.get(f"{main}-off"), "off"),
-            "write": _compare_ops(
-                base.get(f"{main}-write"), base.get(f"{main}-off-write"), "off"
-            ),
-        }
-        keys = potential[main]["keys"]
-        conv = f"{main}-converge"
-        b["convergence"] = {
-            "candidate": _convergence(
-                cand_ts.get(conv, []), potential[main]["potential_bytes"], keys, every
-            ),
-            "baseline": _convergence(
-                base_ts.get(conv, []), potential[main]["potential_bytes"], keys, every
-            ),
-        }
-        cpu = {}
-        for side, ts, rows in (
-            ("baseline", base_ts, base),
-            ("candidate", cand_ts, cand),
-        ):
-            for cell in (f"{main}-off", conv):
-                window = (rows.get(cell) or {}).get("window_sec")
-                if window:
-                    cpu[f"{side} {cell}"] = _thread_cpu(ts.get(cell, []), window)
-        b["server_cpu"] = cpu
-        out["blocks"][block] = b
+        cells = [(shape, "on"), (f"{shape}-write", "on")]
+        if kind == "full":
+            cells += [
+                (f"{shape}-converge", "on"),
+                (f"{shape}-off", "off"),
+                (f"{shape}-off-write", "off"),
+            ]
+        for cell, bar in cells:
+            s["throughput"][cell] = _compare_ops(base.get(cell), cand.get(cell), bar)
+        if kind == "full":
+            # Same server and config on both sides of the baseline's own pairs.
+            s["aa"] = {
+                "read": _compare_ops(base.get(shape), base.get(f"{shape}-off"), "off"),
+                "write": _compare_ops(
+                    base.get(f"{shape}-write"), base.get(f"{shape}-off-write"), "off"
+                ),
+            }
+            conv = f"{shape}-converge"
+            args = (
+                potential[shape]["potential_bytes"],
+                potential[shape]["strings"],
+                every,
+            )
+            s["convergence"] = {
+                "candidate": _convergence(cand_ts.get(conv, []), *args),
+                "baseline": _convergence(base_ts.get(conv, []), *args),
+            }
+            cpu = {}
+            for side, ts, rows in (
+                ("baseline", base_ts, base),
+                ("candidate", cand_ts, cand),
+            ):
+                for cell in (f"{shape}-off", conv):
+                    window = (rows.get(cell) or {}).get("window_sec")
+                    if window:
+                        cpu[f"{side} {cell}"] = _thread_cpu(ts.get(cell, []), window)
+            s["server_cpu"] = cpu
+        out["shapes"][shape] = s
     return out
 
 
