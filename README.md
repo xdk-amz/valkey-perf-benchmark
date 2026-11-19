@@ -1426,6 +1426,61 @@ member TTL commands (SADDEX, SEXPIRE, SPEXPIRE, SEXPIREAT, SPEXPIREAT,
 SPERSIST, STTL, SPTTL, SEXPIRETIME, SPEXPIRETIME), are skipped with a warning
 after `COMMAND INFO` shows the command is missing.
 
+## String interning scenarios
+
+`configs/string-interning.json` gauges a string-interning build against
+unstable in one pass of about 6 minutes per build: memory per key and how
+much of the possible saving live writes catch, how far data already in memory
+converges after the feature is turned on, and ops/s with it on and off. It
+runs against any build: a config the build lacks is skipped and recorded as
+not supported (see `configs` under scenario fields).
+
+```bash
+python scripts/string_interning_datasets.py   # once: datasets/string-interning/*.tsv and potential.json
+python benchmark.py --config configs/string-interning.json \
+  --valkey-path <git tree of the build, with src/valkey-server> \
+  --valkey-benchmark-path <valkey-benchmark, the same for every build> \
+  --commits HEAD --results-dir results/si/<build>
+python scripts/string_interning_report.py results/si/unstable/HEAD results/si/<build>/HEAD --out <build>.json
+```
+
+Run it for unstable too, since every number is a comparison with unstable.
+The config pins the server to CPUs 48-51 and valkey-benchmark to 52-55 on
+port 47970, so edit `server_cpu_range`, `client_cpu_range`, `port` and the
+sampler's `cpu_range` for another host.
+
+**Datasets.** `h*` are per-user settings: 100k hashes of 20 fields, names 4-24
+B, values mostly 4-64 B with one optional 65-500 B field, so about 10% of the
+hashes are hashtables and the rest listpacks. `s*` are large sets: 1k sets of
+1,000 members of 16-36 B, written one SADD at a time in random order. `v*` are
+SET values of 32 B-4 KB. The number is the % of strings drawn from a shared
+pool; `hS` keeps one fixed 20-name schema with values 10% shared. Strings are
+letters only, so none is stored as an integer.
+
+**Full potential.** `potential.json` holds, per dataset, the bytes saved by
+keeping one copy of every repeated hash field name, hash field value, set
+member and SET value: the sum of (count - 1) x length, string bytes only. It
+comes from the dataset file, never from a server.
+
+**Cells.** Each live load flushes with `FLUSHALL SYNC`, sets the switch, writes
+the dataset once over the network with `populate_dataset` and records
+`populate_bytes_per_key`. `hS`, `s10` and `v10` also run a 15 s read and a 15
+s overwrite (`-write`) with the switch on and off (`-off`, `-off-write`),
+turn it off over loaded data (`-flip-off`), and turn it on with the ramp and
+convergence knobs over data loaded off (`-converge`), reading for 40 s while
+the per-second sampler records `used_memory_dataset` and server CPU. Nothing
+restarts the server, and no RDB or AOF is written or loaded.
+
+**Verdicts.** `string_interning_report.py` compares the two result dirs:
+bytes per key (bar 2% or 8 B per key), capture = the saving against unstable
+over the full potential (bar 95%), convergence (bar 99% within 0.36 ms per key,
+the requirement's 1 hour per 10M keys), server ops/s over each window (ON bar
+5%, OFF bar 0.5% or 5 ns per command), unstable's own on and off cells as an
+A/A reference, CONFIG SET round trips (bar 1 ms) and which knobs the build
+lacks. `string-interning-ramp-speed` and `string-interning-converge` are
+placeholder names for knobs no build has yet. The fast set runs io-threads 1;
+`"io-threads": [1, 4]` runs both and doubles the time.
+
 ## Server-side throughput and populate memory
 
 `valkey-benchmark --threads` stops on a 250 ms timer, so its client-side `rps`
