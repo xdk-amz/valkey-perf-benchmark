@@ -554,3 +554,84 @@ def test_server_args_reach_the_server_command(monkeypatch, tmp_path, compile_wit
     cell = {"io_threads": 2, "cluster_mode": False}
     r.start_server("/x/valkey-server", cell)
     assert "--tcp-backlog 65535 --maxclients 60000" in seen[0]
+
+
+def _runner_with_plan(compile_with, monkeypatch, tmp_path, plan=None, recorded=None):
+    import argparse
+
+    _, cfg = compile_with(tiny_profile())
+    p = argparse.ArgumentParser()
+    matrix_runner.add_arguments(p)
+    argv = ["--build", "a=1:/x", "--build", "b=2:/y", "--reps", "2"]
+    if plan is not None:
+        (tmp_path / "plan.json").write_text(json.dumps(plan))
+        argv += ["--cells-file", str(tmp_path / "plan.json")]
+    for i, rows in enumerate(recorded or []):
+        f = tmp_path / f"rec{i}.json"
+        f.write_text(json.dumps(rows))
+        argv += ["--recorded", str(f)]
+    args = p.parse_args(argv)
+    args.target_ip, args.results_dir = "127.0.0.1", str(tmp_path / "out")
+    r = matrix_runner.Runner(cfg, args)
+    ran = []
+    monkeypatch.setattr(r, "preflight", lambda cells: None)
+
+    def fake_rep(cell, label, sha, binary, rep, slot):
+        ran.append((cell["id"], label, rep + 1))
+        return {"scenario_id": cell["id"], "build": label, "commit": sha, "run": rep + 1,
+                "status": "ok", "server_ops_s": 1.0}  # fmt: skip
+
+    monkeypatch.setattr(r, "run_rep", fake_rep)
+    return r, ran
+
+
+def test_cells_file_limits_cells_builds_and_reps(compile_with, monkeypatch, tmp_path):
+    r0, _ = _runner_with_plan(compile_with, monkeypatch, tmp_path)
+    first = r0.cells()[0]["id"]
+    r, ran = _runner_with_plan(
+        compile_with,
+        monkeypatch,
+        tmp_path,
+        plan=[{"id": first, "builds": ["b"], "reps": 1}],
+    )
+    r.run()
+    assert ran == [(first, "b", 1)]
+    prog = json.loads((r.out / "progress.json").read_text())
+    assert prog["state"] == "done" and prog["done"] == prog["total"] == 1
+
+
+def test_cells_file_rejects_unknown_cells(compile_with, monkeypatch, tmp_path):
+    with pytest.raises(SystemExit, match="does not have"):
+        r, _ = _runner_with_plan(
+            compile_with, monkeypatch, tmp_path, plan=["no-such-cell"]
+        )
+        r.cells()
+
+
+def test_recorded_reps_are_skipped_only_for_the_same_commit(
+    compile_with, monkeypatch, tmp_path
+):
+    r0, _ = _runner_with_plan(compile_with, monkeypatch, tmp_path)
+    first = r0.cells()[0]["id"]
+    rows = [
+        {"scenario_id": first, "build": "a", "commit": "1", "run": 1, "status": "ok"},
+        {
+            "scenario_id": first,
+            "build": "b",
+            "commit": "OTHER",
+            "run": 1,
+            "status": "ok",
+        },
+        {
+            "scenario_id": first,
+            "build": "a",
+            "commit": "1",
+            "run": 2,
+            "status": "error",
+        },
+    ]
+    r, ran = _runner_with_plan(
+        compile_with, monkeypatch, tmp_path, plan=[first], recorded=[rows]
+    )
+    r.run()
+    assert sorted(ran) == [(first, "a", 2), (first, "b", 1), (first, "b", 2)]

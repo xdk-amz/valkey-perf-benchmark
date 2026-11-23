@@ -44,9 +44,14 @@ than ``1 / rtt_flag_fraction`` round trips is flagged ``rtt_bound``.
 Results: ``<results-dir>/<run>/metrics.json`` (rows for the static dashboard
 and ``push_to_postgres.py``), ``vpb-runs/<run id>.json`` (the same reps as
 vpb-result run files, one per build and fingerprint, ``vpb_result.py``), ``summary.json`` (verdicts per cell),
-``cells.json`` and ``manifest.json``. A rerun with the same ``--run-name``
-skips reps already recorded. A file named STOP in the run directory stops
-the run between reps.
+``cells.json``, ``manifest.json`` and ``progress.json`` (reps done of the
+reps planned, rewritten after every rep). A rerun with the same
+``--run-name`` skips reps already recorded, and ``--recorded`` names other
+``metrics.json`` files whose reps also count as recorded when the cell, the
+build label, its commit and the rep index all match. ``--cells-file`` limits
+the run to a JSON list of cell ids, or of ``{"id", "builds", "reps"}`` entries
+that also limit which builds and how many reps run in that cell. A file named
+STOP in the run directory stops the run between reps.
 
 Standard library only, so it runs on bench hosts with only Python 3.9.
 """
@@ -467,6 +472,8 @@ class Runner:
         self.rows = (
             json.loads(self.rows_path.read_text()) if self.rows_path.exists() else []
         )
+        self.recorded = load_recorded(getattr(args, "recorded", None) or [])
+        self.plan = load_cell_plan(getattr(args, "cells_file", None))
         self.rtt_ms: Optional[float] = None
         self.manifest: Dict[str, Any] = {}
         # build label -> vpb_result.server_build(), read once per build from its server's INFO
@@ -488,6 +495,13 @@ class Runner:
             if groups and g["group"] not in groups:
                 continue
             out += [c for c in g["scenarios"] if not ids or c["id"] in ids]
+        if self.plan is not None:
+            unknown = sorted(set(self.plan) - {c["id"] for c in out})
+            if unknown:
+                raise SystemExit(
+                    f"--cells-file names cells the run does not have: {unknown}"
+                )
+            out = [c for c in out if c["id"] in self.plan]
         for c in out:
             if c["generator_hosts"] != len(self.gen_hosts):
                 raise SystemExit(
@@ -911,11 +925,30 @@ class Runner:
         self.run_files = paths
 
     def done(self, cell_id, label, rep) -> bool:
-        return any(
+        if any(
             r["scenario_id"] == cell_id and r["build"] == label and r["run"] == rep + 1
             and r.get("status") in ("ok", "invalid")
             for r in self.rows
-        )  # fmt: skip
+        ):  # fmt: skip
+            return True
+        sha = next((s for l, s, _ in self.builds if l == label), None)
+        return (cell_id, label, sha, rep + 1) in self.recorded
+
+    def planned(self, cell_id, label, rep) -> bool:
+        """False when --cells-file leaves this build or rep out of the cell."""
+        p = (self.plan or {}).get(cell_id)
+        if not p:
+            return True
+        if p.get("builds") and label not in p["builds"]:
+            return False
+        return p.get("reps") is None or rep < p["reps"]
+
+    def write_progress(self, done, total, current=None, state="running"):
+        doc = {"state": state, "done": done, "total": total, "current": current,
+               "updated": datetime.now(timezone.utc).isoformat()}  # fmt: skip
+        tmp = self.out / "progress.tmp"
+        tmp.write_text(json.dumps(doc) + "\n")
+        tmp.rename(self.out / "progress.json")
 
     def log(self, msg: str):
         logging.info(msg)
@@ -1023,35 +1056,45 @@ class Runner:
         cells = self.cells()
         (self.out / "cells.json").write_text(json.dumps(cells, indent=1) + "\n")
         self.preflight(cells)
-        seqs = [self.sequence(ci) for ci in range(len(cells))]
+        seqs = [
+            [x for x in self.sequence(ci) if self.planned(cell["id"], x[1][0], x[2])]
+            for ci, cell in enumerate(cells)
+        ]
         total = sum(len(q) for q in seqs)
         self.log(
             f"{len(cells)} cells x {len(self.builds)} builds, order "
-            f"{getattr(self.args, 'order', 'rotate')} = {total} reps"
+            f"{getattr(self.args, 'order', 'rotate')}: {total} reps planned"
         )
-        n = 0
+        n = done = 0
+        self.write_progress(done, total)
         for cell, seq in zip(cells, seqs):
-            if True:  # keeps the loop body's indentation
-                for slot, (label, sha, binary), rep in seq:
-                    n += 1
-                    if self.done(cell["id"], label, rep):
-                        continue
-                    if (self.out / "STOP").exists():
-                        self.log("STOP file found, stopping")
-                        return self.summarize(cells)
-                    row = self.run_rep(cell, label, sha, binary, rep, slot)
-                    self.rows = [
-                        r for r in self.rows
-                        if not (r["scenario_id"] == cell["id"] and r["build"] == label and r["run"] == rep + 1)
-                    ] + [row]  # fmt: skip
-                    self.save()
-                    ops = row.get("server_ops_s")
-                    self.log(
-                        f"[{n}/{total}] {cell['id']} {label} r{rep + 1}: "
-                        f"{(ops or 0) / 1e3:.1f}k ops/s p99 {row.get('p99_ms')} ms "
-                        f"busy {row.get('window_client_busy_pct')}% {row['status']} {row.get('error') or ''}"
-                    )
+            for slot, (label, sha, binary), rep in seq:
+                n += 1
+                if self.done(cell["id"], label, rep):
+                    done += 1
+                    continue
+                if (self.out / "STOP").exists():
+                    self.log("STOP file found, stopping")
+                    self.write_progress(done, total, state="stopped")
+                    return self.summarize(cells)
+                self.write_progress(
+                    done, total, {"cell": cell["id"], "build": label, "run": rep + 1}
+                )
+                row = self.run_rep(cell, label, sha, binary, rep, slot)
+                self.rows = [
+                    r for r in self.rows
+                    if not (r["scenario_id"] == cell["id"] and r["build"] == label and r["run"] == rep + 1)
+                ] + [row]  # fmt: skip
+                self.save()
+                done += 1
+                ops = row.get("server_ops_s")
+                self.log(
+                    f"[{n}/{total}] {cell['id']} {label} r{rep + 1}: "
+                    f"{(ops or 0) / 1e3:.1f}k ops/s p99 {row.get('p99_ms')} ms "
+                    f"busy {row.get('window_client_busy_pct')}% {row['status']} {row.get('error') or ''}"
+                )
         summary = self.summarize(cells)
+        self.write_progress(done, total, state="done")
         self.log("ALL_DONE")
         return summary
 
@@ -1130,6 +1173,27 @@ def build_order(builds: List[Any], ci: int, order: str, reps: int, aba_rounds: i
             count[b[0]] = rep + 1
             out.append((len(out), b, rep))
     return out
+
+
+def load_recorded(paths: List[str]) -> set:
+    """(cell, build label, commit, rep) of every ok or invalid rep in these metrics.json files."""
+    out = set()
+    for p in paths:
+        for r in json.loads(Path(p).read_text()):
+            if r.get("status") in ("ok", "invalid"):
+                out.add((r["scenario_id"], r["build"], r.get("commit"), r["run"]))
+    return out
+
+
+def load_cell_plan(path: Optional[str]) -> Optional[Dict[str, Dict[str, Any]]]:
+    """{cell id: {"builds": [...] or None, "reps": n or None}} from --cells-file, or None."""
+    if not path:
+        return None
+    plan = {}
+    for e in json.loads(Path(path).read_text()):
+        e = {"id": e} if isinstance(e, str) else e
+        plan[e["id"]] = {"builds": e.get("builds"), "reps": e.get("reps")}
+    return plan
 
 
 def parse_build(text: str) -> Tuple[str, str, str]:
@@ -1295,6 +1359,17 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         help="results subdirectory; defaults to the set's name, else the scenario's",
     )
     p.add_argument("--reps", type=int, default=None, help="override the set's reps")
+    p.add_argument(
+        "--cells-file",
+        default=None,
+        help='JSON list of cell ids, or of {"id", "builds", "reps"}: run only these',
+    )
+    p.add_argument(
+        "--recorded",
+        action="append",
+        default=[],
+        help="metrics.json whose reps count as recorded (same cell, build, commit, rep)",
+    )
 
 
 def main() -> None:
