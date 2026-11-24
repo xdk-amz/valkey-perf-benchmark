@@ -609,14 +609,16 @@ class Runner:
         return keys
 
     # ---- measurements
-    def info(self) -> Dict[str, str]:
-        c = self.conn()
+    def info(self, c: Optional[Conn] = None) -> Dict[str, str]:
+        own = c is None
+        c = c or self.conn()
         try:
             return parse_info(
                 c.call("INFO", "server", "clients", "stats", "cpu", "commandstats")
             )
         finally:
-            c.close()
+            if own:
+                c.close()
 
     def proc_stat(self, host: Host) -> Tuple[int, int]:
         rc, out, _ = host.run("cat /proc/stat", timeout=10)
@@ -753,20 +755,24 @@ class Runner:
                 threading.Thread(target=drive, args=(i, h))
                 for i, h in enumerate(self.gen_hosts)
             ]
+            # the window readings use one connection opened before the load: at io-threads 1 with
+            # thousands of clients a new connection waits behind them in the accept queue
+            ic = self.conn()
             t0 = time.time()
             for t in threads_:
                 t.start()
             w0, w1 = cell["window"]
             time.sleep(max(0.0, t0 + w0 - time.time()))
-            info0, cpu0 = self.info(), {
+            info0, cpu0 = self.info(ic), {
                 h.target: self.proc_stat(h) for h in self.gen_hosts
             }
             time.sleep(max(0.0, t0 + w1 - time.time()))
-            info1, cpu1 = self.info(), {
+            info1, cpu1 = self.info(ic), {
                 h.target: self.proc_stat(h) for h in self.gen_hosts
             }
             for t in threads_:
                 t.join()
+            ic.close()
             through = window_throughput(info0, info1)
             connected = int(info1.get("connected_clients", 0)) - 1  # minus this reading
             busy = {h: busy_pct(cpu0[h], cpu1[h]) for h in cpu0}
