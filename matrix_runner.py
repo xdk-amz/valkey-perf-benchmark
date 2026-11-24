@@ -111,7 +111,7 @@ class Conn:
     """A minimal RESP2 client, enough for INFO, PING, CONFIG and CLUSTER."""
 
     def __init__(
-        self, host: str, port: int, timeout: float = 10, password: Optional[str] = None
+        self, host: str, port: int, timeout: float = 30, password: Optional[str] = None
     ):
         self.sock = socket.create_connection((host, port), timeout=timeout)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
