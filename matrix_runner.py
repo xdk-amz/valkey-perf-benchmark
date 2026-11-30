@@ -980,30 +980,13 @@ class Runner:
 
     def sequence(self, ci: int):
         """[(slot, (label, sha, binary), rep)] for cell number ci, in run order."""
-        if getattr(self.args, "order", "rotate") != "aba":
-            out = []
-            for rep in range(self.reps):
-                k = rep % len(self.builds)
-                order = self.builds[k:] + self.builds[:k]
-                out += [(slot, b, rep) for slot, b in enumerate(order)]
-            return out
-        a, bs = self.builds[0], self.builds[1:]
-        units, g = [], 0
-        start_b = ci % 2 == 1
-        for i in range(2 * self.args.aba_rounds + 1):
-            if (i % 2 == 0) != start_b:
-                units.append([a])
-            else:
-                k = g % len(bs)
-                units.append(bs[k:] + bs[:k])
-                g += 1
-        count, out = {}, []
-        for unit in units:
-            for b in unit:
-                rep = count.get(b[0], 0)
-                count[b[0]] = rep + 1
-                out.append((len(out), b, rep))
-        return out
+        return build_order(
+            self.builds,
+            ci,
+            getattr(self.args, "order", "rotate"),
+            self.reps,
+            getattr(self.args, "aba_rounds", 3),
+        )
 
     def run(self) -> Dict[str, Any]:
         cells = self.cells()
@@ -1081,6 +1064,41 @@ class Runner:
         return out
 
 
+def build_order(builds: List[Any], ci: int, order: str, reps: int, aba_rounds: int):
+    """[(slot, build, rep)] for cell (or unit) number ci, in run order; rep counts from 0 per build.
+
+    rotate: every build once per rep, rep k starting with build k mod n. aba: the first build is the
+    anchor A, the others B1..BK: A [B1..BK] A ... with aba_rounds groups of B, so every B run sits
+    between two A runs; odd cells start with the B group, and B1..BK rotate by one each group.
+    benchmark.py orders scenario configs' test groups with it too."""
+    if order != "aba":
+        out = []
+        for rep in range(reps):
+            k = rep % len(builds)
+            rotated = builds[k:] + builds[:k]
+            out += [(slot, b, rep) for slot, b in enumerate(rotated)]
+        return out
+    a, bs = builds[0], builds[1:]
+    if not bs:
+        raise SystemExit("--order aba needs an anchor --build and at least one more")
+    units, g = [], 0
+    start_b = ci % 2 == 1
+    for i in range(2 * aba_rounds + 1):
+        if (i % 2 == 0) != start_b:
+            units.append([a])
+        else:
+            k = g % len(bs)
+            units.append(bs[k:] + bs[:k])
+            g += 1
+    count, out = {}, []
+    for unit in units:
+        for b in unit:
+            rep = count.get(b[0], 0)
+            count[b[0]] = rep + 1
+            out.append((len(out), b, rep))
+    return out
+
+
 def parse_build(text: str) -> Tuple[str, str, str]:
     label, _, rest = text.partition("=")
     sha, _, path = rest.partition(":")
@@ -1103,7 +1121,8 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         "--build",
         action="append",
         default=[],
-        help="label=sha:path to valkey-server on the server host; the first is the baseline",
+        help="label=sha:path to valkey-server on the server host; the first is the baseline "
+        "(scenario configs: the build's tree is the binary's ../..)",
     )
     p.add_argument(
         "--server-host", default="local", help="ssh target of the server host, or local"
