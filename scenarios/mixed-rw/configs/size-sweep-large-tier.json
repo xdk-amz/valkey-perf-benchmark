@@ -1,0 +1,11 @@
+{
+  "extends": "size-sweep-large",
+  "description": "Zipfian 80/20, 500 KB and 5 MB values under a 512mb DRAM cap, keyspace sized so half the values fit, FlashCache tiering",
+  "maxmemory_override": null,
+  "maxmemory_policy": "allkeys-lru",
+  "tiering": {
+    "engine": "flashcache",
+    "path": "/mnt/nvme/flashcache",
+    "capacity": "10gb"
+  }
+}

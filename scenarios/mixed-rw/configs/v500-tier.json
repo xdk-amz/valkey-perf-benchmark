@@ -1,0 +1,10 @@
+{
+  "extends": "v500",
+  "description": "Zipfian 80/20 with 500 B values over 2410744 keys under a 512mb DRAM cap, 10% of the values fit in memory",
+  "maxmemory": "512mb",
+  "tiering": {
+    "engine": "flashcache",
+    "path": "/mnt/nvme/flashcache",
+    "capacity": "10gb"
+  }
+}

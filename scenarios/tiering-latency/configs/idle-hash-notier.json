@@ -1,0 +1,6 @@
+{
+  "extends": "idle-hash",
+  "description": "10 hash keys of 1000 fields of 1 KB read once each at 1 request per second, in memory",
+  "spill": false,
+  "tiering": null
+}

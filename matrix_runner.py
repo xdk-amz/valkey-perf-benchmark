@@ -405,6 +405,39 @@ def write_preload(spec: Dict[str, Any], gen: generators.Generator, path: Path) -
 
 
 # ---------------------------------------------------------------- the runner
+def build_sequence(builds: List[Any], ci: int, order: str, reps: int, aba_rounds: int):
+    """[(slot, build, rep)] for cell number ci, in run order. A build is a tuple whose first item is its label.
+
+    rotate: every build once per rep, rep k starting with build k mod n. aba: the first build is the anchor A and
+    the others B1..BK; the cell runs A [B1..BK] A ... with aba_rounds groups of B, odd cells start with the B group,
+    and the order of B1..BK rotates by one each group.
+    """
+    if order != "aba":
+        out = []
+        for rep in range(reps):
+            k = rep % len(builds)
+            rotated = builds[k:] + builds[:k]
+            out += [(slot, b, rep) for slot, b in enumerate(rotated)]
+        return out
+    a, bs = builds[0], builds[1:]
+    units, g = [], 0
+    start_b = ci % 2 == 1
+    for i in range(2 * aba_rounds + 1):
+        if (i % 2 == 0) != start_b:
+            units.append([a])
+        else:
+            k = g % len(bs)
+            units.append(bs[k:] + bs[:k])
+            g += 1
+    count, out = {}, []
+    for unit in units:
+        for b in unit:
+            rep = count.get(b[0], 0)
+            count[b[0]] = rep + 1
+            out.append((len(out), b, rep))
+    return out
+
+
 class Runner:
     def __init__(self, cfg: Dict[str, Any], args: argparse.Namespace):
         self.cfg, self.args = cfg, args
@@ -952,30 +985,13 @@ class Runner:
 
     def sequence(self, ci: int):
         """[(slot, (label, sha, binary), rep)] for cell number ci, in run order."""
-        if getattr(self.args, "order", "rotate") != "aba":
-            out = []
-            for rep in range(self.reps):
-                k = rep % len(self.builds)
-                order = self.builds[k:] + self.builds[:k]
-                out += [(slot, b, rep) for slot, b in enumerate(order)]
-            return out
-        a, bs = self.builds[0], self.builds[1:]
-        units, g = [], 0
-        start_b = ci % 2 == 1
-        for i in range(2 * self.args.aba_rounds + 1):
-            if (i % 2 == 0) != start_b:
-                units.append([a])
-            else:
-                k = g % len(bs)
-                units.append(bs[k:] + bs[:k])
-                g += 1
-        count, out = {}, []
-        for unit in units:
-            for b in unit:
-                rep = count.get(b[0], 0)
-                count[b[0]] = rep + 1
-                out.append((len(out), b, rep))
-        return out
+        return build_sequence(
+            self.builds,
+            ci,
+            getattr(self.args, "order", "rotate"),
+            self.reps,
+            getattr(self.args, "aba_rounds", 3),
+        )
 
     def run(self) -> Dict[str, Any]:
         cells = self.cells()

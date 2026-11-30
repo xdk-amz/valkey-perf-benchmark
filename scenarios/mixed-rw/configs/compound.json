@@ -1,0 +1,22 @@
+{
+  "description": "Every compound type, 100K keys of 10 items of 100 B, 80/20, in memory",
+  "sweep": {
+    "datatype": [
+      "hash",
+      "list",
+      "set",
+      "zset",
+      "stream"
+    ]
+  },
+  "read_pct": 80,
+  "clients": 200,
+  "ops": 1000000,
+  "keyspace": 100000,
+  "items_per_key": 10,
+  "item_size": 100,
+  "maxmemory_policy": "noeviction",
+  "server": {
+    "activedefrag": "yes"
+  }
+}

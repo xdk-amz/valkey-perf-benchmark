@@ -1,0 +1,10 @@
+{
+  "extends": "bal50",
+  "description": "Zipfian 50/50 mixed read/write over 4M keys under a 1gb DRAM cap with FlashCache tiering",
+  "maxmemory": "1gb",
+  "tiering": {
+    "engine": "flashcache",
+    "path": "/mnt/nvme/flashcache",
+    "capacity": "8gb"
+  }
+}

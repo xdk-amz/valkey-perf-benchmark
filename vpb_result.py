@@ -1072,6 +1072,9 @@ def _cell(cfg, inv) -> Dict[str, Any]:
         cid = f"{sc['id']}-d{size}-p{pipe}-c{first.get('clients')}"
         if len(cfg.get("keyspacelen") or []) > 1:
             cid += f"-k{sc.get('keyspacelen')}"
+    elif "scenario_model" in cfg:
+        # scenario.py: the cell is the config's root and sweep point, the same for every leg of it
+        cid = sc["id"]
     else:
         cid = f"{group}.{sc['id']}"
     return {
@@ -1141,10 +1144,12 @@ def benchmark_run(
     facts: Dict[str, Any],
     rerun: str = "",
     run_id: Optional[str] = None,
+    reproduce: Optional[str] = None,
 ) -> Dict[str, Any]:
     """The run file of benchmark.py invocations of one build on one setup (one fingerprint). facts:
     ``server_host``, ``client_host``, ``server_cpus``, ``client_cpus``, ``build_info``, ``server_config``,
-    ``load_generator``, ``network_path``, ``io_threads``."""
+    ``load_generator``, ``network_path``, ``io_threads``. reproduce replaces the benchmark.py command line
+    (scenario.py runs give their own)."""
     h = harness()
     times = [i["time"] for i in invocations if i.get("time")]
     return run_doc(
@@ -1155,7 +1160,7 @@ def benchmark_run(
         config=config,
         facts=facts,
         cells_=benchmark_cells(cfg, invocations),
-        reproduce=benchmark_reproduce(h, build, config, rerun),
+        reproduce=reproduce or benchmark_reproduce(h, build, config, rerun),
         started=min(times) if times else None,
         finished=now(),
         id_parts=[family(cfg), build["ref"], build["sha"][:9]],

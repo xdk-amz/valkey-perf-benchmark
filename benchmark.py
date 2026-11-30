@@ -1142,6 +1142,7 @@ def _execute_benchmark_run(
                 "server_ssh": getattr(args, "server_ssh", None),
                 "server_facts": getattr(args, "server_facts", None),
                 "pair_id": getattr(args, "pair_id", None),
+                "reproduce": getattr(args, "reproduce", None),
             },
         )
 

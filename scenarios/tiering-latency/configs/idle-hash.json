@@ -1,0 +1,23 @@
+{
+  "description": "10 hash keys of 1000 fields of 1 KB spilled to FlashCache, read once each at 1 request per second",
+  "server": {
+    "enable-debug-command": "yes",
+    "latency-tracking": "yes",
+    "latency-tracking-info-percentiles": "50 99 99.9 100"
+  },
+  "maxmemory_policy": "noeviction",
+  "maxmemory": "4gb",
+  "datatype": "hash",
+  "key_count": 10,
+  "keysize": 100,
+  "value_size": 1024,
+  "items_per_key": 1000,
+  "rps": 1,
+  "clients": 1,
+  "spill": true,
+  "tiering": {
+    "engine": "flashcache",
+    "path": "/mnt/nvme/flashcache",
+    "capacity": "2gb"
+  }
+}

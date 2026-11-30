@@ -565,6 +565,7 @@ class ClientRunner:
             config=vpb_result.harness_config(self.config, info.get("config_path")),
             facts=self._run_facts(sha, entry),
             rerun=" ".join(rerun),
+            reproduce=info.get("reproduce"),
         )
         vpb_result.write_run(self.results_dir, doc)
 
@@ -999,6 +1000,7 @@ class ClientRunner:
         try:
             # Population failures follow the scenario's normal error policy.
             populated = self._populate_scenario_keyspace(scenario, seed_val)
+            self._run_after_populate(scenario.get("after_populate", []))
 
             self._run_scenario_warmup(scenario, group_id, config_set)
 
@@ -1759,6 +1761,65 @@ class ClientRunner:
         except Exception as e:
             logging.error(f"Failed to execute setup command '{cmd_str}': {e}")
             raise
+
+    def _run_after_populate(self, steps: list) -> None:
+        """Run a scenario's after_populate steps, in order, between the populate pass and the measured run.
+
+        ``{"command": "..."}`` runs one server command. ``{"spill_all": {"batch": N}}`` sends every key to the
+        storage engine with DEBUG SPILL, N keys per call, and logs how many the server refused.
+        ``{"wait_info": {"section", "field", "value", "timeout"}}`` polls INFO until the field reads the value,
+        and fails the scenario when it does not within timeout seconds.
+        """
+        for step in steps:
+            if "command" in step:
+                self._execute_setup_command(step["command"])
+            elif "spill_all" in step:
+                self._spill_all(int(step["spill_all"].get("batch", 512)))
+            elif "wait_info" in step:
+                self._wait_info(**step["wait_info"])
+            else:
+                raise ValueError(f"unknown after_populate step {step}")
+
+    def _spill_all(self, batch: int) -> None:
+        sent = refused = 0
+        with self._client_context(socket_timeout=300) as client:
+            keys = []
+            for key in client.scan_iter(count=1000):
+                keys.append(key)
+                if len(keys) == batch:
+                    sent, refused = self._spill_keys(client, keys, sent, refused)
+                    keys = []
+            if keys:
+                sent, refused = self._spill_keys(client, keys, sent, refused)
+        logging.info(f"DEBUG SPILL: {sent - refused} of {sent} keys accepted")
+        if sent and refused == sent:
+            raise RuntimeError("the server refused every DEBUG SPILL")
+
+    @staticmethod
+    def _spill_keys(client, keys, sent, refused):
+        # one call per key: DEBUG SPILL stops at the first key that fails
+        pipe = client.pipeline(transaction=False)
+        for k in keys:
+            pipe.execute_command("DEBUG", "SPILL", k)
+        results = pipe.execute(raise_on_error=False)
+        return sent + len(keys), refused + sum(
+            isinstance(r, Exception) for r in results
+        )
+
+    def _wait_info(self, section: str, field: str, value, timeout: float = 120) -> None:
+        deadline = time.monotonic() + float(timeout)
+        got = None
+        with self._client_context() as client:
+            while True:
+                got = client.info(section).get(field)
+                if str(got) == str(value):
+                    logging.info(f"INFO {field} reached {value}")
+                    return
+                if time.monotonic() > deadline:
+                    raise RuntimeError(
+                        f"INFO {field} is {got}, not {value}, after {timeout} s"
+                    )
+                time.sleep(0.2)
 
     def _normalize_mixed_configs(self, scenario: dict):
         """Apply inherited parent parameters to mixed children."""

@@ -1,0 +1,153 @@
+# Scenarios
+
+A scenario is a flow with every stage in one runner, `scenarios/<scenario>/run.py`. A config,
+`scenarios/<scenario>/configs/<config>.json`, says how to run it: data type, access pattern, read/write ratio,
+clients, run length, keyspace, key and value size, maxmemory, eviction and tiering, and server settings.
+
+The same scenario runs plain Valkey and data tiering. An in-memory config has no maxmemory. Its `-tier` sibling
+extends it with a maxmemory cap and a `tiering` block, so both run the same data set and the difference is the
+cost of tiering.
+
+```
+scenarios/
+├── lib.py                # configs, sizing rules, the server's start line, the tiering probe, populate helpers
+├── mixed-rw/             # run.py + configs
+├── mixed-size/           # run.py + configs
+└── tiering-latency/      # run.py + configs
+```
+
+`scenario.py` runs them, on any build. A build is a built valkey tree (`python valkey_build.py <tree> [MAKE_ARG
+...]`, for example `BUILD_EXT_STORAGE=yes` for the tiering fork). Configs carry no build arguments.
+
+```bash
+python scenario.py --scenario mixed-rw --config zipf80,zipf80-tier \
+  --build unstable=../valkey --build tiering=../valkey-data-tiering \
+  --client ../valkey-data-tiering/src/valkey-benchmark \
+  --order aba --server-cpus 0-7 --client-cpus 8-15 --skip-unsupported \
+  --results-dir results/tiering-baseline
+```
+
+## Builds and tiering
+
+Before the first rep every build is started once with no settings and asked `CONFIG GET ext-storage-*`. A config
+with a `tiering` block runs only on a build that returns every `ext-storage-*` setting the block sets. On any
+other build the run stops before it starts, with
+
+```
+build unstable has no ext-storage-* configs; zipf80-tier needs tiering
+```
+
+and with `--skip-unsupported` that leg is left out and listed under `unsupported` in `summary.json`. The probe
+looks at the settings, never at the build's name. The `ext-storage-*` settings can't be changed at runtime, so
+they go on the server's start line.
+
+`--tiering-path` replaces the configs' tiering path with the host's NVMe directory. `--client` is the one
+`valkey-benchmark` every leg runs, and the run file records its `--version`. The scenarios use `--zipfian`,
+`--keysize` and `--rps`, so it has to be a client that has them, such as the tiering fork's.
+
+## Cells, legs and order
+
+The configs that share a root (the top of their `extends` chain) and a sweep point are one cell, and share its
+data set. A cell's legs are every build on every one of its configs. The anchor is the first build on the first
+config given.
+
+`--order aba` runs each cell as A [B1..BK] A [B1..BK] ... A, with `--aba-rounds` groups of B (3 by default).
+Odd cells start with the B group, and the order of B1..BK rotates by one each group, as in `matrix_runner.py`.
+Every rep starts the server, populates and runs the warm-up. The reps of one B group share a pair id
+(`<cell>.<group>`), and an anchor rep takes the pair id of the group after it, or of the group before it for the
+last anchor. `--order rotate` runs `--reps` rotations of every leg.
+
+Each leg writes `metrics.json` and its vpb-result run file to `<results-dir>/<build>/<config>/`.
+`summary.json` lists every rep in the order it ran, with its pair id, directory and status, the builds' commits
+and what each build's probe returned.
+
+## Config fields
+
+| Field | Meaning | Default |
+|---|---|---|
+| `extends` | Config of the same scenario this one starts from | |
+| `description` | One line | |
+| `datatype` | `string`, `hash`, `list`, `set`, `zset`, `stream` | `string` |
+| `access_pattern`, `zipfian_alpha` | `uniform` or `zipfian`, and the Zipfian exponent | `uniform`, 1.0 |
+| `read_pct` | Share of the clients and ops that read | 80 |
+| `scan_pct` | Share of clients that also run a sequential GET pass | 0 |
+| `clients`, `pipeline` | Measured connections, split by `read_pct`, and pipeline depth | 200, 1 |
+| `ops` or `duration` | Run length: operations split by `read_pct`, or seconds | 1000000 ops |
+| `warmup` | Seconds of load before the measured run | 0 |
+| `ttl` | Seconds every write expires after, 0 for none | 0 |
+| `keyspace`, `item_size`, `keysize`, `items_per_key` | Keys, bytes per value or item, key length, items of a compound key | 500000, 400, 0, 10 |
+| `dataset_bytes`, `hot_pct`, `maxmemory_mb`, `overhead_mb`, `maxmemory_override` | Sizing rules, below | |
+| `populate_clients`, `populate_retries` | String populate connections, and how often it is retried until `DBSIZE` is the keyspace | 50, 20 |
+| `maxmemory`, `maxmemory_policy` | Memory cap (0 is in memory, left off the start line) and its policy | 0, `noeviction` |
+| `tiering` | null, or `engine`, `path`, `capacity`, `spill_policy`, `throttle_*`: each becomes `ext-storage-<name>` | null |
+| `server` | Other server settings, on the start line | {} |
+| `io_threads` | Server io-threads | |
+| `sweep` | `{field: [values]}`: one cell per combination, named `<root>.<field>-<value>` | |
+
+Sizing rules, in this order. `dataset_bytes` sets keyspace to `dataset_bytes` over the value bytes of a key.
+`maxmemory_mb` holds maxmemory there and sets keyspace to (maxmemory - overhead) / (keysize + 64 + `hot_pct`% of
+the value bytes of a key). Without it, `hot_pct` sets maxmemory to keyspace x (keysize + 64) + overhead +
+`hot_pct`% of the data set. Overhead is `overhead_mb` (20). `maxmemory_override` then sets maxmemory and leaves the
+keyspace alone, so an in-memory config can keep the keyspace of the cap it was sized for.
+
+## mixed-rw
+
+Mixed reads and writes of one data type. Every key 0..keyspace-1 is populated once: strings with
+`valkey-benchmark SET --sequential`, compound types with a server-side script writing `items_per_key` members of
+`item_size` bytes. Then `read_pct`% of the clients read (GET, HGETALL, LRANGE, SMEMBERS, ZRANGE, XRANGE) and the
+rest write (SET, HSET, LSET, SADD, ZADD, XADD) at the same time, with the config's access pattern.
+
+| Config | In memory | `-tier` |
+|---|---|---|
+| `zipf80` | Zipfian 80/20, 4M keys of 512 B, 60 s | 1gb cap, FlashCache 8gb |
+| `unif80` | Uniform 80/20, same data set | 1gb cap, FlashCache 8gb |
+| `bal50` | Zipfian 50/50 | 1gb cap, FlashCache 8gb |
+| `zipfttl` | Zipfian 80/20, every write `EX 120`, 180 s | 1gb cap, FlashCache 8gb |
+| `v500` | Zipfian 80/20, 2410744 keys of 500 B | 512mb cap, FlashCache 10gb |
+| `v5k` | Zipfian 80/20, 776956 keys of 5 KB | 512mb cap, FlashCache 10gb |
+| `uniform`, `zipfian` | 500K keys of 400 B, 10M ops | `zipfian-tier`: 100mb cap |
+| `compound` | Every compound type, 100K keys of 10 x 100 B | 50mb cap |
+| `size-sweep` | 500 B, 5 KB, 500 KB, 5 MB values, keyspace so 10% fits in 512mb | 512mb cap, 10gb |
+| `size-sweep-large` | 500 KB and 5 MB values, keyspace so half fits in 512mb, 50 clients | 512mb cap, 10gb |
+| `smoke` | 20K keys of 512 B for 5 s, to check a host | 4mb cap, 1gb |
+
+## mixed-size
+
+Value-size classes of different types on one server. `classes` lists `type:value_size:keysize:weight`, and class
+i lives under the key prefix `c<i>:`. Each class gets `weight`% of the clients and ops, split by `read_pct`, all at
+the same time, so every class reports its own throughput and latency. `default` is 512 B strings at 70% and 4 KB
+sets at 30%, in memory.
+
+## tiering-latency
+
+Read latency of the storage layer alone. `key_count` keys are populated, every key is sent to the storage engine
+with `DEBUG SPILL`, and the run waits until no spill is in flight. Then every key is read once, in order, by
+`clients` clients at `rps` requests per second (0 is unpaced). The server's own percentiles (`INFO
+latencystats`) go to `post_commands.json`. The `-notier` configs skip the spill and keep the keys in memory, the
+same reads with no fetch path.
+
+| Config | Keys | Reads |
+|---|---|---|
+| `idle` | 10 strings of 400 B | 1 client at 1 per second |
+| `idle-hash` | 10 hashes of 1000 fields of 1 KB | 1 client at 1 per second |
+| `slam` | 1M strings of 400 B | 200 clients, unpaced |
+
+## What moved from configs/tiering.json
+
+Every tiering.json test is a mixed-rw pair, and `tests/test_scenarios.py` checks the `-tier` config runs the same
+scenario and server settings as its tiering.json entry. tiering.json and its workflow stay until the nightly run
+moves to scenario.py.
+
+| tiering.json | mixed-rw configs |
+|---|---|
+| group 1 `zipf80` | `zipf80`, `zipf80-tier` |
+| group 2 `unif80` | `unif80`, `unif80-tier` |
+| group 3 `bal50` | `bal50`, `bal50-tier` |
+| group 4 `zipfttl` | `zipfttl`, `zipfttl-tier` |
+| group 5 `v500` | `v500`, `v500-tier` |
+| group 5 `v5k` | `v5k`, `v5k-tier` |
+
+## Adding a scenario
+
+Add `scenarios/<name>/run.py` with `vpb_scenarios(cfg)`, returning the `test_groups` scenarios for one config
+point, and `scenarios/<name>/configs/*.json`. New config fields go in `lib.FIELDS` and the table above.
