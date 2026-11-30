@@ -1,8 +1,10 @@
 # Explorer
 
-The `vpb-result` run format (`SCHEMA.md`): one file per run, one build on one
-setup with one config, with every rep of every cell and the facts that tell
-the setup apart (the Benchmark Fingerprint).
+Static views of VPB results: Single run, Compare and History (`TEMPLATES.md`),
+built from `vpb-result` run files (`SCHEMA.md`), one file per run: one build on
+one setup with one config, with every rep of every cell and the facts that tell
+the setup apart (the Benchmark Fingerprint). The site is plain HTML, CSS and JS
+with no library; the selection is in the URL.
 
 Every VPB run writes its run files beside its `metrics.json`, in
 `<results>/<commit>/vpb-runs/`. The writer is `vpb_result.py` at the repo
@@ -34,7 +36,19 @@ fingerprint join:
 python vpb_result.py rewrite out/ <run files of one rep> --server-facts server-facts.json --pair-id <pair id>
 ```
 
-## Checking run files
+## Views from a VPB run
+
+From the VPB checkout:
+
+```
+python -m dashboards.explorer build results/ --out site/
+python3 -m http.server 8000 --bind 127.0.0.1 --directory site
+```
+
+`build` takes run files, or directories it searches for them. `--inline`
+writes `index.html`, `compare.html` and `history.html` with the data, scripts
+and styles inlined, for a viewer that serves single files with no network.
+`--metrics` names the metric definitions (default `metrics.json` here).
 
 ```
 python -m dashboards.explorer check data/ --data-root data/ --metrics metrics.json
@@ -45,11 +59,14 @@ checks the format, the fingerprint and the identifier scan, and with
 
 | Path | What it is |
 |---|---|
-| `cli.py` | `check` |
+| `cli.py` | `build`, `check` |
 | `schema.py` | the `vpb-result` checks |
 | `cells.py` | the metric definitions, the summary of a cell's reps, the merge of two writes of one run |
 | `metrics.json` | the metric definitions and bars |
 | `fingerprint.py`, `fingerprint-fields.json` | the Benchmark Fingerprint and its field spec |
+| `site.py` | writes the site, or the inlined pages |
 | `idscan.py` | the identifier scan |
+| `web/` | the pages: `common.js` and `app.css` shared, one script per template |
 
-Tests: `tests/test_explorer.py` and `tests/test_vpb_result.py`.
+Tests: `tests/test_explorer.py` and `tests/test_vpb_result.py`; the template
+tests run the pages' own scripts in node through `tests/explorer_harness.js`.

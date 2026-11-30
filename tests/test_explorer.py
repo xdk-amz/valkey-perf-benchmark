@@ -1,4 +1,5 @@
-"""Tests for dashboards/explorer: the vpb-result run format and its checks, the fingerprint and the CLI.
+"""Tests for dashboards/explorer: the vpb-result run format and its checks, the fingerprint, the CLI and the
+templates' own code (run in node through tests/explorer_harness.js).
 
 Fixtures in tests/fixtures/explorer are run files VPB's writer (vpb_result.py) made from published runs'
 metrics.json rows: the valkey PR #4959 set scenarios on unstable (merge-base 8c82072a6) and on set-member-ttl
@@ -10,6 +11,8 @@ import copy
 import gzip
 import hashlib
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -181,6 +184,88 @@ def test_fixtures_hold_no_internal_identifiers(tmp_path):
 
 
 # ---------- CLI ----------
+def test_build_writes_one_data_file_per_run(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    for p in ALL:
+        unzip(p, data)
+    out = tmp_path / "site"
+    assert cli.main(["build", str(data), "--out", str(out)]) == 0
+    manifest = json.loads((out / "data" / "manifest.json").read_text())
+    assert sorted(r["id"] for r in manifest["runs"]) == sorted(
+        [BASE_ID, PR_ID, CI1_ID, CI9_ID]
+    )
+    e = next(r for r in manifest["runs"] if r["id"] == PR_ID)
+    assert (e["file"], e["cells"], e["families"], e["fingerprint"]["io_threads"]) == (
+        f"{PR_ID}.json",
+        683,
+        ["set commands"],
+        4,
+    )
+    for f in (
+        "index.html",
+        "compare.html",
+        "history.html",
+        "common.js",
+        "templates/compare.js",
+        "templates/history.js",
+        "fingerprint-fields.json",
+        "metrics.json",
+    ):
+        assert (out / f).exists(), f
+    assert json.loads((out / "metrics.json").read_text())["metrics"]["server_ops"][
+        "bar"
+    ] == [2, 20, "ns per call"]
+
+
+def test_build_inline_writes_self_contained_pages(tmp_path):
+    out = tmp_path / "site"
+    assert (
+        cli.main(["build", str(unzip(CI1, tmp_path)), "--out", str(out), "--inline"])
+        == 0
+    )
+    assert sorted(p.name for p in out.iterdir()) == [
+        "compare.html",
+        "history.html",
+        "index.html",
+    ]
+    page = (out / "compare.html").read_text()
+    assert "<script src=" not in page and '<link rel="stylesheet"' not in page
+    assert (
+        'class="vpb-run"' in page
+        and 'id="vpb-metrics"' in page
+        and 'id="vpb-fingerprint-fields"' in page
+    )
+
+
+def test_build_reads_vpb_results_directories_and_rejects_other_files(tmp_path):
+    runs = tmp_path / "results" / ("c" * 40) / "vpb-runs"
+    runs.mkdir(parents=True)
+    unzip(CI1, runs)
+    (runs.parent / "metrics.json").write_text("[]")
+    assert (
+        cli.main(["build", str(tmp_path / "results"), "--out", str(tmp_path / "site")])
+        == 0
+    )
+    with pytest.raises(SystemExit):
+        cli.main(
+            ["build", str(runs.parent / "metrics.json"), "--out", str(tmp_path / "s2")]
+        )
+    twin = tmp_path / "twin"
+    twin.mkdir()
+    unzip(CI1, twin)
+    with pytest.raises(SystemExit):
+        cli.main(
+            [
+                "build",
+                str(tmp_path / "results"),
+                str(twin),
+                "--out",
+                str(tmp_path / "s3"),
+            ]
+        )
+
+
 def test_check_needs_every_metric_defined(tmp_path):
     f = unzip(CI1, tmp_path)
     m = tmp_path / "metrics.json"
@@ -200,3 +285,537 @@ def test_check_fails_on_an_identifier(tmp_path):
     assert cli.main(["check", str(f), "--data-root", str(tmp_path)]) == 1
     f.write_text(json.dumps(load(CI1)))
     assert cli.main(["check", str(f), "--data-root", str(tmp_path)]) == 0
+
+
+# ---------- templates (their own JS, in node) ----------
+node = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+
+
+def harness(template, query, *files):
+    out = subprocess.run(
+        [
+            "node",
+            str(HERE / "explorer_harness.js"),
+            template,
+            json.dumps(query),
+            *map(str, files),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(out.stdout)
+
+
+def series(a, al, b, bl, bar=None):
+    h = f"#a={a}&al={al}&b={b}&bl={bl}"
+    return h + (f"&rel={bar[0]}&abs={bar[1]}" if bar else "")
+
+
+TTL = ["one", "10pct", "half", "all"]
+EXPIRED = ["exp_one", "exp_10pct", "exp_half", "exp_all_but_1"]
+
+
+@node
+def test_compare_reproduces_the_4959_verdicts():
+    q = {"default": "", "plain": series(BASE_ID, "none", PR_ID, "none")}
+    for m in TTL + EXPIRED:
+        q[m] = series(PR_ID, "none", PR_ID, m)
+    got = harness("compare", q, BASE, PR)
+    plain = got["plain"]["counts"]
+    # PR vs unstable, no TTLs: 69 of 71 cells pass (Fail / Pass / Exceed 2 / 60 / 9)
+    assert (plain["fail"], plain["pass"], plain["exceed"]) == (2, 60, 9)
+    # by default the series are builds: the PR's head against its unstable merge-base, one run file each
+    assert got["default"]["counts"] == plain and got["default"]["bar"] == [2, 20]
+    base, pr = load(BASE)["run"]["build"], load(PR)["run"]["build"]
+    assert got["default"]["a"] == {
+        "r": f"{base['repo']}@{base['sha']}",
+        "f": "set commands",
+        "sl": "none",
+    }
+    assert got["default"]["b"] == {
+        "r": f"{pr['repo']}@{pr['sha']}",
+        "f": "set commands",
+        "sl": "none",
+    }
+    assert got["plain"]["a"] == {
+        "r": BASE_ID,
+        "f": "set commands",
+        "sl": "none",
+    }  # a run file link still opens
+    assert (
+        got["plain"]["diff"] == []
+    )  # same setup: the fingerprints differ only in the build
+
+    def summed(mixes):
+        cs = [got[m]["counts"] for m in mixes]
+        return sum(c["fail"] for c in cs), sum(
+            c["fail"] + c["pass"] + c["exceed"] for c in cs
+        )
+
+    # within the PR run, each mix against no TTLs: 76 of 344 and 37 of 204 cells slower
+    assert summed(TTL) == (76, 344)
+    assert summed(EXPIRED) == (37, 204)
+
+
+@node
+def test_compare_bar_is_part_of_the_verdict():
+    c = harness(
+        "compare", {"wide": series(BASE_ID, "none", PR_ID, "none", (5, 50))}, BASE, PR
+    )["wide"]
+    assert c["bar"] == [5, 50] and c["hash"].endswith("&rel=5&abs=50")
+    assert (c["counts"]["fail"], c["counts"]["pass"], c["counts"]["exceed"]) == (
+        0,
+        64,
+        7,
+    )
+
+
+@node
+def test_compare_works_between_any_two_run_files():
+    q = {
+        "iot": f"#a={CI1_ID}&b={CI9_ID}",
+        "back": f"#a={CI9_ID}&b={CI1_ID}",
+        "same": f"#a={CI1_ID}&b={CI1_ID}",
+        "apart": f"#a={CI1_ID}&b={PR_ID}&bl=none",
+    }
+    got = harness("compare", q, BASE, PR, CI1, CI9)
+    iot = got["iot"]
+    assert (
+        iot["m"],
+        sum(iot["counts"][k] for k in ("fail", "pass", "exceed")),
+        iot["counts"]["notOnBoth"],
+    ) == ("ops", 12, 0)
+    assert iot["diff"] == ["io_threads"] and iot["fa"] != iot["fb"]
+    b = got["back"]["counts"]
+    assert (b["fail"], b["exceed"]) == (iot["counts"]["exceed"], iot["counts"]["fail"])
+    s = got["same"]["counts"]
+    assert (s["fail"], s["pass"], s["exceed"]) == (0, 12, 0)
+    a = got["apart"]["counts"]
+    assert a["fail"] + a["pass"] + a["exceed"] == 0 and a["notOnBoth"] == 12 + 115
+
+
+@node
+def test_single_run_shows_each_cells_median_and_the_run_fingerprint():
+    q = {
+        "pr": f"#s=set+commands&run={PR_ID}&m=server_ops",
+        "ci": f"#s=continuous&run={CI9_ID}&m=ops",
+    }
+    got = harness("single-run", q, BASE, PR, CI1, CI9)
+    pr, ci = got["pr"], got["ci"]
+    assert pr["sections"] == [
+        ["No TTLs", 115],
+        ["With TTLs", 348],
+        ["Expired but still stored", 220],
+    ]
+    assert ci["sections"] == [[None, 12]]  # the continuous scenario defines no sections
+    assert ci["label"].endswith("io-threads 9")
+    doc = load(PR)
+    medians = {
+        (c["command"], c["shape"]["encoding"], c["shape"]["size"], c["mix"]): (
+            c["metrics"].get("server_ops") or {}
+        ).get("median")
+        for c in doc["cells"]
+    }
+    shown = {
+        (row, shape.split(":")[1], int(shape.split(":")[2]), mix): v
+        for row, shape, mix, v in pr["values"]
+    }
+    assert shown == medians
+    assert pr["fingerprint"] == doc["run"]["fingerprint"]["hash"]
+    assert ci["fingerprint"] == load(CI9)["run"]["fingerprint"]["hash"]
+
+
+def scaled(doc, run_id, factors, memory=None):
+    """A copy of a run with each rep's metrics scaled (and a memory value added), as another run."""
+    d = copy.deepcopy(doc)
+    d["run"]["id"] = run_id
+    for c in d["cells"]:
+        for r in c["runs"]:
+            for m, f in factors.items():
+                if f is None:
+                    r.pop(m, None)
+                elif m in r:
+                    r[m] = cells.num(r[m] * f)
+            if memory is not None:
+                r["bytes_per_key"] = memory + r["rep"]
+    return schema.finish(d)
+
+
+def write(tmp_path, *docs):
+    paths = []
+    for d in docs:
+        assert schema.check_doc(d, d["run"]["id"]) == []
+        p = tmp_path / f"{d['run']['id']}.json"
+        p.write_text(json.dumps(d))
+        paths.append(p)
+    return paths
+
+
+@node
+def test_tabs_switch_the_metric_bar_and_url():
+    q = {t: f"#a={CI1_ID}&b={CI9_ID}&m={t}" for t in ("tps", "p50", "p99", "mem")}
+    q["none"] = f"#a={CI1_ID}&b={CI9_ID}"
+    got = harness("compare", q, CI1, CI9)
+    assert {t: got[t]["m"] for t in q} == {
+        "tps": "ops",
+        "p50": "p50_ms",
+        "p99": "p99_ms",
+        "mem": "bytes_per_key",
+        "none": "ops",
+    }
+    assert (got["tps"]["bar"], got["p50"]["bar"], got["mem"]["bar"]) == (
+        [2, 20],
+        [2, 0.01],
+        [1, 16],
+    )
+    for t, g in got.items():
+        assert g["roundTrip"], t
+        assert f"m={'tps' if t == 'none' else t}" in g["hash"]
+    # each tab judges its own metric: the counts move with it
+    assert (
+        got["tps"]["counts"] != got["p50"]["counts"]
+        or got["p50"]["counts"] != got["p99"]["counts"]
+    )
+    assert (
+        got["mem"]["counts"]["nodata"] == 12
+    )  # the continuous benchmark measures no memory per key
+
+
+@node
+def test_each_metric_judges_in_its_own_direction(tmp_path):
+    a = scaled(load(CI1), "a-run", {}, memory=100)
+    # B: twice the throughput (better), twice the p50 (worse), half the p99 (better), more memory (worse)
+    b = scaled(load(CI1), "b-run", {"ops": 2, "p50_ms": 2, "p99_ms": 0.5}, memory=300)
+    files = write(tmp_path, a, b)
+    got = harness(
+        "compare",
+        {t: f"#a=a-run&b=b-run&m={t}" for t in ("tps", "p50", "p99", "mem")},
+        *files,
+    )
+    want = {"tps": "exceed", "p50": "fail", "p99": "exceed", "mem": "fail"}
+    for t, status in want.items():
+        c = got[t]["counts"]
+        assert (
+            c[status] == 12
+            and sum(c[k] for k in ("fail", "pass", "exceed", "nodata")) == 12
+        ), (t, c)
+
+
+@node
+def test_a_metric_missing_on_either_side_is_no_data(tmp_path):
+    a = scaled(load(CI1), "a-run", {})
+    b = scaled(load(CI1), "b-run", {"p99_ms": None})
+    files = write(tmp_path, a, b)
+    got = harness(
+        "compare",
+        {
+            "ab": "#a=a-run&b=b-run&m=p99",
+            "ba": "#a=b-run&b=a-run&m=p99",
+            "p50": "#a=a-run&b=b-run&m=p50",
+        },
+        *files,
+    )
+    assert got["ab"]["counts"]["nodata"] == 12 and got["ba"]["counts"]["nodata"] == 12
+    assert got["p50"]["counts"]["nodata"] == 0
+    sets = harness(
+        "compare", {"p50": series(BASE_ID, "none", PR_ID, "none") + "&m=p50"}, BASE, PR
+    )["p50"]
+    assert sets["counts"] == {
+        "fail": 0,
+        "pass": 0,
+        "exceed": 0,
+        "nodata": 72,
+        "notOnBoth": 43,
+    }
+
+
+@node
+def test_single_run_tabs():
+    q = {
+        "tps": f"#s=set+commands&run={PR_ID}&m=tps",
+        "mem": f"#s=set+commands&run={PR_ID}&m=mem",
+        "p50": f"#s=set+commands&run={PR_ID}&m=p50",
+        "ci99": f"#s=continuous&run={CI9_ID}&m=p99",
+        "bad": f"#s=continuous&run={CI9_ID}&m=qps",
+    }
+    got = harness("single-run", q, BASE, PR, CI1, CI9)
+    assert {k: g["m"] for k, g in got.items()} == {
+        "tps": "server_ops",
+        "mem": "bytes_per_key",
+        "p50": "p50_ms",
+        "ci99": "p99_ms",
+        "bad": "ops",
+    }
+    assert (
+        got["tps"]["measured"] == 681 and got["p50"]["measured"] == 0
+    )  # the fixture keeps server_ops only
+    assert got["ci99"]["measured"] == 12 and got["bad"]["tab"] == "tps"
+    assert all(g["roundTrip"] for g in got.values()) and "m=p99" in got["ci99"]["hash"]
+
+
+# ---------- History ----------
+UNSTABLE, PR_BRANCH = "valkey-io/valkey:unstable", "xdk-amz/valkey:set-member-ttl"
+
+
+def other_commit(doc, run_id, sha, time, started, factor):
+    """A copy of a run as if made on another commit: its build, times and ops scaled."""
+    d = scaled(doc, run_id, {"ops": factor})
+    d["run"]["build"].update(sha=sha, time=time)
+    d["run"]["started"] = started
+    return schema.finish(d)
+
+
+@node
+def test_history_pickers_and_url_round_trip():
+    q = {
+        "default": "",
+        "sets": f"#b={PR_BRANCH}&s=set+commands&m=p99",
+        "ci": f"#b={UNSTABLE}&s=continuous&m=tps",
+        "bad": "#b=nope:x&s=nope&m=qps",
+        "wrongscenario": f"#b={PR_BRANCH}&s=continuous",
+    }
+    got = harness("history", q, BASE, PR, CI1, CI9)
+    assert got["default"]["branches"] == [UNSTABLE, PR_BRANCH]  # most runs first
+    assert got["ci"]["scenarios"] == ["set commands", "continuous"] and got["sets"][
+        "scenarios"
+    ] == ["set commands"]
+    assert (got["bad"]["b"], got["bad"]["s"], got["bad"]["tab"]) == (
+        UNSTABLE,
+        "set commands",
+        "tps",
+    )
+    assert (got["wrongscenario"]["b"], got["wrongscenario"]["s"]) == (
+        PR_BRANCH,
+        "set commands",
+    )
+    for name, g in got.items():
+        assert g["roundTrip"], name
+    assert (
+        got["sets"]["hash"]
+        == "#b=xdk-amz%2Fvalkey%3Aset-member-ttl&s=set+commands&m=p99"
+    )
+
+
+@node
+def test_history_tabs_switch_the_metric():
+    q = {t: f"#b={UNSTABLE}&s=continuous&m={t}" for t in ("tps", "p50", "p99", "mem")}
+    got = harness("history", q, CI1, CI9)
+    assert {t: g["m"] for t, g in got.items()} == {
+        "tps": "ops",
+        "p50": "p50_ms",
+        "p99": "p99_ms",
+        "mem": "bytes_per_key",
+    }
+    first = {
+        t: g["graphs"][0]["series"][0]["points"][0][1]
+        for t, g in got.items()
+        if t != "mem"
+    }
+    assert len(set(first.values())) == 3
+    want = {c["id"]: c["metrics"]["p50_ms"]["median"] for c in load(CI1)["cells"]}
+    p = got["p50"]["graphs"][0]["series"][0]["points"][0]
+    assert p[1] in want.values() and p[5] == CI1_ID
+
+
+@node
+def test_history_has_a_graph_per_command_and_slice():
+    got = harness(
+        "history",
+        {"ci": f"#b={UNSTABLE}&s=continuous", "sets": f"#b={PR_BRANCH}&s=set+commands"},
+        BASE,
+        PR,
+        CI1,
+        CI9,
+    )
+    ci = got["ci"]["graphs"]
+    assert [g["title"] for g in ci] == [
+        "GET · pipeline 1",
+        "GET · pipeline 10",
+        "SET · pipeline 1",
+        "SET · pipeline 10",
+    ]
+    pr = load(PR)
+    sets = got["sets"]["graphs"]
+    assert len(sets) == len({c["command"] for c in pr["cells"]})
+    assert sets[0]["title"] == "SADD, existing member"
+    sadd = {c["id"] for c in pr["cells"] if c["command"] == "sadd_existing"}
+    assert sum(len(s["points"]) for s in sets[0]["series"]) == len(
+        sadd
+    )  # every cell of the command, one series each
+    assert "listpack 16 · none" in [s["label"] for s in sets[0]["series"]]
+
+
+@node
+def test_history_splits_runs_of_one_commit_by_fingerprint():
+    got = harness("history", {"ci": f"#b={UNSTABLE}&s=continuous"}, CI1, CI9)["ci"]
+    assert got["split"] == ["io_threads"] and got["commits"] == [
+        ["6c11c7fb2", load(CI1)["run"]["build"]["time"]]
+    ]
+    labels = [s["label"] for s in got["graphs"][0]["series"]]
+    assert labels == ["string · 16 B · io-threads 1", "string · 16 B · io-threads 9", "string · 128 B · io-threads 1",
+                      "string · 128 B · io-threads 9", "string · 2048 B · io-threads 1", "string · 2048 B · io-threads 9"]  # fmt: skip
+    one = got["graphs"][0]["series"][0]["points"][0]
+    nine = got["graphs"][0]["series"][1]["points"][0]
+    assert (
+        one[5] == CI1_ID and nine[5] == CI9_ID and one[1] != nine[1]
+    )  # never averaged
+
+
+@node
+def test_history_orders_commits_by_commit_time(tmp_path):
+    ci = load(CI1)
+    # run order and commit order disagree: the axis follows the commit time
+    a = other_commit(
+        ci, "r-late", "a" * 40, "2026-11-21T10:00:00+00:00", "2026-11-21T12:00:00Z", 1.1
+    )
+    b = other_commit(
+        ci,
+        "r-early",
+        "b" * 40,
+        "2026-11-10T10:00:00+00:00",
+        "2026-11-22T12:00:00Z",
+        0.9,
+    )
+    c = other_commit(
+        ci, "r-mid", "c" * 40, "2026-11-15T10:00:00+02:00", "2026-11-23T12:00:00Z", 1.0
+    )
+    got = harness(
+        "history", {"h": f"#b={UNSTABLE}&s=continuous"}, *write(tmp_path, a, b, c)
+    )["h"]
+    assert [x[0] for x in got["commits"]] == ["bbbbbbbbb", "ccccccccc", "aaaaaaaaa"]
+    assert got["split"] == []  # one run per commit: no split, no setup in the labels
+    s = got["graphs"][0]["series"][0]
+    assert s["label"] == "string · 16 B" and [p[0] for p in s["points"]] == [
+        "bbbbbbbbb",
+        "ccccccccc",
+        "aaaaaaaaa",
+    ]
+
+
+@node
+def test_history_shows_no_data_per_graph():
+    got = harness("history", {"mem": f"#b={UNSTABLE}&s=continuous&m=mem", "p50": f"#b={PR_BRANCH}&s=set+commands&m=p50",
+                              "tps": f"#b={PR_BRANCH}&s=set+commands&m=tps"}, BASE, PR, CI1, CI9)  # fmt: skip
+    assert got["mem"]["graphs"] and not any(g["hasData"] for g in got["mem"]["graphs"])
+    assert not any(
+        g["hasData"] for g in got["p50"]["graphs"]
+    )  # the fixture keeps server_ops only
+    assert all(g["hasData"] for g in got["tps"]["graphs"])
+
+
+def as_build(doc, run_id, sha, factor, **client):
+    """A copy of a run as if made of another build (its ops scaled), and on another client when client is given."""
+    d = scaled(doc, run_id, {"ops": factor})
+    d["run"]["build"].update(sha=sha, ref="9.2.0")
+    d["run"]["fingerprint"]["client"].update(client)
+    return schema.finish(d)
+
+
+def split_run(doc, run_id, keep, **client):
+    """The cells keep() picks, as their own run on another client."""
+    d = copy.deepcopy(doc)
+    d["run"]["id"] = run_id
+    d["cells"] = [c for c in d["cells"] if keep(c)]
+    d["run"]["fingerprint"]["client"].update(client)
+    return schema.finish(d)
+
+
+@node
+def test_compare_a_build_takes_every_run_file_and_pairs_each_setup(tmp_path):
+    ci = load(CI1)
+    repo, sha = ci["run"]["build"]["repo"], ci["run"]["build"]["sha"]
+    # the CI commit at io-threads 1 and 9 against another build on the same two setups, faster at 1, slower at 9
+    b1 = as_build(ci, "b-iot1", "e" * 40, 1.5)
+    b9 = as_build(load(CI9), "b-iot9", "e" * 40, 0.5)
+    files = [CI1, CI9, *write(tmp_path, b1, b9)]
+    h = f"#a={repo}%40{sha}&af=continuous&b={repo}%40{'e' * 40}&bf=continuous"
+    got = harness("compare", {"builds": h, "files": f"#a={CI1_ID}&b=b-iot1"}, *files)
+    g = got["builds"]
+    assert g["runs"] == [2, 2] and g["roundTrip"]
+    assert sorted(g["setups"]) == [[CI1_ID, "b-iot1"], [CI9_ID, "b-iot9"]]
+    assert (g["counts"]["exceed"], g["counts"]["fail"], g["counts"]["notOnBoth"]) == (
+        12,
+        12,
+        0,
+    )
+    # a cell is one row per setup, never averaged across io-threads
+    assert {v for k, v in g["verdicts"].items() if "io-threads 1" in k} == {"exceed"}
+    assert {v for k, v in g["verdicts"].items() if "io-threads 9" in k} == {"fail"}
+    assert "get · pipeline 1 · io-threads 9" in g["rows"]
+    assert got["files"]["runs"] == [1, 1] and got["files"]["counts"]["exceed"] == 12
+
+
+@node
+def test_compare_a_build_split_over_clients_covers_every_cell(tmp_path):
+    ci = load(CI1)
+    small = lambda c: c["shape"]["size"] == 16  # noqa: E731
+    # each build ran its cells on two client types, the same cells on the same type
+    a1 = split_run(ci, "a-c8g", lambda c: not small(c), instance_type="c8g.4xlarge")
+    a2 = split_run(ci, "a-m8g", small, instance_type="m8g.4xlarge")
+    b1 = split_run(
+        as_build(ci, "b", "e" * 40, 0.5),
+        "b-c8g",
+        lambda c: not small(c),
+        instance_type="c8g.4xlarge",
+    )
+    b2 = split_run(
+        as_build(ci, "b", "e" * 40, 1.5), "b-m8g", small, instance_type="m8g.4xlarge"
+    )
+    # and the newer release changed default settings, so no setup matches exactly: each run pairs with the closest
+    for d in (b1, b2):
+        d["run"]["fingerprint"]["server_config"] = {"lazyfree-lazy-expire": "yes"}
+        schema.finish(d)
+    repo, sha = ci["run"]["build"]["repo"], ci["run"]["build"]["sha"]
+    h = f"#a={repo}%40{sha}&af=continuous&b={repo}%40{'e' * 40}&bf=continuous"
+    g = harness("compare", {"g": h}, *write(tmp_path, a1, a2, b1, b2))["g"]
+    assert g["diff"] == ["server_config"]
+    assert sorted(g["setups"]) == [["a-c8g", "b-c8g"], ["a-m8g", "b-m8g"]]
+    c = g["counts"]
+    assert (c["fail"], c["exceed"], c["notOnBoth"]) == (
+        8,
+        4,
+        0,
+    )  # all 12 cells on one page
+    assert not any(
+        "client" in r for r in g["rows"]
+    )  # no cell is on two clients: rows carry no setup
+
+
+@node
+def test_history_releases_collect_every_tag_in_version_order(tmp_path):
+    ci = load(CI1)
+
+    def tag(run_id, ref, sha, time, factor):
+        d = other_commit(ci, run_id, sha, time, "2026-11-25T10:00:00Z", factor)
+        d["run"]["build"]["ref"] = ref
+        return schema.finish(d)
+
+    # commit time and version disagree: 10.0.0 was tagged before 9.2.0
+    docs = [tag("r10", "10.0.0", "a" * 40, "2026-11-01T00:00:00Z", 1.2), tag("r92", "9.2.0", "b" * 40, "2026-11-10T00:00:00Z", 1.1),
+            tag("r81", "8.1.12", "c" * 40, "2026-11-05T00:00:00Z", 1.0), tag("rc", "9.2.0-rc1", "d" * 40, "2026-10-01T00:00:00Z", 1.0)]  # fmt: skip
+    rel = "valkey-io/valkey:*releases"
+    got = harness("history", {"rel": f"#b={rel.replace('/', '%2F')}&s=continuous", "ci": f"#b={UNSTABLE}&s=continuous"},
+                  CI1, *write(tmp_path, *docs))  # fmt: skip
+    r = got["rel"]
+    assert (
+        rel in r["branches"]
+        and "valkey-io/valkey:9.2.0" in r["branches"]
+        and r["roundTrip"]
+    )
+    assert [x[0] for x in r["commits"]] == [
+        "ccccccccc",
+        "ddddddddd",
+        "bbbbbbbbb",
+        "aaaaaaaaa",
+    ]
+    s = r["graphs"][0]["series"][0]
+    assert [p[0] for p in s["points"]] == [
+        "ccccccccc",
+        "ddddddddd",
+        "bbbbbbbbb",
+        "aaaaaaaaa",
+    ]  # one line through them
+    assert [x[0] for x in got["ci"]["commits"]] == [
+        "6c11c7fb2"
+    ]  # a branch is not a release

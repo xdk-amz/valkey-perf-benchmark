@@ -486,6 +486,8 @@ virtualization, OS, kernel and its settings), read at run time (see
 `benchmark.py` read a remote server's host, and `--server-instance-type`
 gives its type when that host cannot.
 `python -m dashboards.explorer check results/` checks the run files.
+`python -m dashboards.explorer build results/ --out site/` turns any
+results directory into the static Single run, Compare and History views.
 
 Sample metrics.json
 
@@ -576,6 +578,9 @@ The project includes a complete AWS infrastructure for visualizing benchmark res
 - **Application Load Balancer** - Secured for CloudFront-only access
 
 See `dashboards/README.md` for complete deployment guide and architecture details.
+
+`dashboards/explorer` builds static views (Single run, Compare, History) from
+the run files the runs write in `vpb-runs/`; see `dashboards/explorer/README.md`.
 
 ## Utilities
 
