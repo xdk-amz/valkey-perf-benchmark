@@ -1,7 +1,7 @@
 """Write a run's results as vpb-result run files (dashboards/explorer/SCHEMA.md), beside its metrics.json.
 
 Every runner calls this module: benchmark.py, through ClientRunner, for the basic, test_groups and set_matrix
-configs. A run is one build on one setup with one config: one fingerprint. Its file is ``<results>/<commit or run name>/vpb-runs/<run id>.json``; a later invocation with the
+configs, and matrix_runner.py for matrix configs. A run is one build on one setup with one config: one fingerprint. Its file is ``<results>/<commit or run name>/vpb-runs/<run id>.json``; a later invocation with the
 same fingerprint adds its reps to the same file. metrics.json is unchanged.
 
 Every runner records the same facts, read at run time: the build (repository, ref, commit, commit time, and
@@ -16,7 +16,7 @@ server-facts file (``python vpb_result.py server-facts``), which benchmark.py ta
 --pair-id pairs the reps of builds run back to back on one host pair. ``python vpb_result.py rewrite`` adds
 both to run files written without them.
 
-Standard library only, so it runs on a bench host's Python 3.9.
+Standard library only, so matrix_runner.py stays runnable on a bench host's Python 3.9.
 """
 
 import argparse
@@ -56,6 +56,16 @@ TYPES = {
     "zset": {"ZADD", "ZRANGE", "ZSCORE", "ZPOPMIN", "ZRANK", "ZREM"},
     "stream": {"XADD", "XRANGE", "XREAD", "XLEN"},
 }
+# Members per key of a matrix template's collection, by the template parameter that sets it.
+MATRIX_SIZES = {
+    "hash": "fields_per_hash",
+    "list": "list_length",
+    "set": "set_size",
+    "zset": "zset_size",
+    "stream": "stream_length",
+}
+
+
 # ---------------------------------------------------------------- host and server facts
 HOST_KEYS = schema.HOST_KEYS
 PEER = re.compile(r"^[\w.:-]+$")
@@ -412,6 +422,25 @@ def host_from_info(info: Dict[str, Any]) -> Dict[str, Any]:
     if len(words) >= 3:
         host["kernel"], host["arch"] = words[1], words[-1]
     return host
+
+
+def merge_hosts(hosts: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """One host record for several hosts of one role: a field they agree on, else their values joined."""
+    out = {}
+    for k in HOST_KEYS:
+        vals = []
+        for h in hosts:
+            if h.get(k) is not None and h[k] not in vals:
+                vals.append(h[k])
+        if not vals:
+            out[k] = None
+        elif len(vals) == 1:
+            out[k] = vals[0]
+        else:
+            out[k] = ", ".join(
+                sorted(json.dumps(v) if isinstance(v, dict) else str(v) for v in vals)
+            )
+    return out
 
 
 # ---------------------------------------------------------------- the server
@@ -828,7 +857,7 @@ def harness_config(
             rel = None
         if rel and rel.parts[0] == "configs":
             return rel.as_posix(), None
-    generated = any(k in cfg for k in ("commands", "set_matrix"))
+    generated = any(k in cfg for k in ("commands", "set_matrix", "matrix"))
     drop = {"groups_to_run", "scenario_filter", "server_cpu_ranges"}
     if generated:
         drop.add("test_groups")
@@ -1130,6 +1159,176 @@ def benchmark_run(
         finished=now(),
         id_parts=[family(cfg), build["ref"], build["sha"][:9]],
     )
+
+
+# ---------------------------------------------------------------- matrix_runner.py
+def _matrix_cell(cell: Dict[str, Any], fam: str) -> Dict[str, Any]:
+    p = cell["point"]
+    line = " | ".join(c["command"] for c in cell["commands"])
+    t = value_type(cell["commands"][0]["command"])
+    size_key = MATRIX_SIZES.get(t)
+    ttl = p.get("ttl_range")
+    return {
+        "id": cell["id"],
+        "family": fam,
+        "command": cell["template"],
+        "command_line": line,
+        "shape": {
+            "type": t,
+            "encoding": None,
+            "size": p.get(size_key) if size_key else cell.get("value_size"),
+            "size_unit": "members" if size_key else "B",
+        },
+        "mix": f"key ttl {ttl[0]}-{ttl[1]} s" if ttl else "none",
+        "pipeline": int(cell["pipeline"]),
+        "clients": int(cell["connections"]),
+    }
+
+
+MATRIX_METRICS = {
+    "server_ops": "server_ops_s",
+    "ops": "generator_ops_s",
+    "p50_ms": "p50_ms",
+    "p99_ms": "p99_ms",
+    "p999_ms": "p999_ms",
+}
+
+
+def matrix_runs(
+    cfg: Dict[str, Any],
+    cells_: List[Dict[str, Any]],
+    rows: List[Dict[str, Any]],
+    manifest: Dict[str, Any],
+    *,
+    data_set: str,
+    repository: Optional[str],
+    config_path: Optional[str],
+    server_cpus: Dict[str, Optional[str]],
+    client_cpus: Optional[str],
+    network: str,
+) -> List[Dict[str, Any]]:
+    """The run files of a matrix run: one per build and fingerprint. A cell's io-threads, server mode and
+    settings, generator and TLS are run-level facts, so cells that differ in them are in different runs.
+
+    manifest["vpb_hosts"] holds the server's and each generator host's facts (preflight), and each rep row its
+    server's build and CONFIG GET (run_rep). Reps of one cell made in the same rotation share a pair id.
+    server_cpus: cell id -> the server's CPUs; network: network_path() of the run.
+    """
+    h = harness()
+    repo = repository or BUILD_REPO
+    fam = family(cfg)
+    vh = manifest.get("vpb_hosts") or {}
+    server_host = vh.get("server") or dict.fromkeys(HOST_KEYS)
+    gens = vh.get("generators") or []
+    client_host = merge_hosts(gens) if gens else dict.fromkeys(HOST_KEYS)
+    config = harness_config(cfg, config_path)
+    versions = {
+        "memtier": manifest.get("memtier") or None,
+        "valkey-benchmark": manifest.get("valkey_benchmark") or None,
+    }
+    by_cell = {c["id"]: c for c in cells_}
+    reps_of: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    for r in rows:
+        if r.get("scenario_id") in by_cell and r.get("commit"):
+            reps_of.setdefault((r["build"], r["scenario_id"]), []).append(r)
+    runs: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for (label, cid), reps in reps_of.items():
+        spec = by_cell[cid]
+        sha = reps[0]["commit"]
+        built = next(
+            (r["window_server_build"] for r in reps if r.get("window_server_build")), {}
+        )
+        conf = next(
+            (r["window_server_config"] for r in reps if r.get("window_server_config")),
+            None,
+        )
+        tls = bool(spec["point"].get("tls"))
+        facts = {
+            "server_host": server_host,
+            "client_host": client_host,
+            "server_cpus": server_cpus.get(cid),
+            "client_cpus": client_cpus,
+            "build_info": built.get("info")
+            or dict.fromkeys(("version", "source_date_epoch", *schema.BUILD_FACT_KEYS)),
+            "server_config": conf,
+            "load_generator": versions.get(spec["generator"]),
+            "network_path": network + (", TLS" if tls and "TLS" not in network else ""),
+            "io_threads": int(spec["io_threads"]),
+        }
+        cell = dict(_matrix_cell(spec, fam), metrics={}, missing=None)
+        cell["runs"] = [
+            cells.rep(
+                r["run"],
+                {
+                    m: r.get(f)
+                    for m, f in MATRIX_METRICS.items()
+                    if r.get(f) is not None
+                },
+                pair=f"r{r['run']}",
+                t=r.get("timestamp"),
+                ok=r.get("status") == "ok",
+                why=r.get("error") or r.get("status") or "invalid",
+            )
+            for r in sorted(reps, key=lambda r: r["run"])
+        ]
+        key = (label, json.dumps(fingerprint_of(facts), sort_keys=True))
+        g = runs.setdefault(
+            key,
+            {
+                "label": label,
+                "sha": sha,
+                "time": built.get("time"),
+                "facts": facts,
+                "cells": [],
+                "t": [],
+            },
+        )
+        g["cells"].append(cell)
+        g["t"] += [r.get("timestamp") for r in reps if r.get("timestamp")]
+    out = []
+    for g in runs.values():
+        cfgfile = config[0] or "config.json"
+        reproduce = (
+            f"git clone https://github.com/{h['repo']} vpb && cd vpb && git checkout {h['sha'] or '<harness commit>'}"
+            f" && git clone https://github.com/{repo} ../valkey && git -C ../valkey checkout {g['sha']}"
+            f" && make -C ../valkey -j && python matrix_runner.py --config {cfgfile}"
+            f" --build {g['label']}={g['sha']}:../valkey/src/valkey-server"
+            f" --scenarios {','.join(c['id'] for c in g['cells'])} --results-dir results"
+            " --server-host <ssh target> --server-bind <server-ip> --target-ip <server-ip>"
+            " --generator-hosts <ssh targets>"
+        )
+        out.append(
+            run_doc(
+                run_id=None,
+                data_set=data_set,
+                build={
+                    "repo": repo,
+                    "ref": g["label"],
+                    "sha": g["sha"],
+                    "time": g["time"],
+                },
+                harness_=h,
+                config=config,
+                facts=g["facts"],
+                cells_=g["cells"],
+                reproduce=reproduce,
+                started=min(g["t"]) if g["t"] else None,
+                finished=max(g["t"]) if g["t"] else None,
+                id_parts=[fam, g["label"], g["sha"][:9]],
+            )
+        )
+    return out
+
+
+def server_build(
+    info: Dict[str, Any], run: Optional[Run], executable: Optional[str], sha: str
+) -> Dict[str, Any]:
+    """A matrix rep's record of its server build: build_info and the commit time."""
+    tree = os.path.dirname(os.path.dirname(executable)) if executable else None
+    return {
+        "info": build_info(info, run, executable, sha),
+        "time": commit_time(run, tree, sha),
+    }
 
 
 # ---------------------------------------------------------------- files

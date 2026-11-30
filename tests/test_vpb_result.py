@@ -2,8 +2,8 @@
 with every fingerprint fact filled, one file per build and fingerprint; the host facts are parsed from what the
 hosts print, and nothing identifies a host.
 
-The rows are built with benchmark.py's own code (MetricsProcessor), one invocation per compiled scenario, so each
-config's scenario shapes go through the writer.
+The rows are built with the runners' own code (MetricsProcessor for benchmark.py, the matrix row fields for
+matrix_runner.py), one invocation per compiled scenario, so each config's scenario shapes go through the writer.
 """
 
 import copy
@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import benchmark
+import config_loader
 import vpb_result
 from dashboards.explorer import fingerprint, idscan, schema
 from process_metrics import MetricsProcessor
@@ -242,6 +243,87 @@ def test_write_joins_a_later_invocation_of_the_same_run(tmp_path):
     other["io_threads"] = 8  # another setup: another run, another file
     p3 = vpb_result.write_run(tmp_path, emit("sampler-smoke.json", cfg, other)[0])
     assert p3 != p1 and len(list((tmp_path / "vpb-runs").glob("*.json"))) == 2
+
+
+def matrix_docs(io_threads=None, rows_extra=None):
+    cfg = config_loader.load(
+        str(ROOT / "configs" / "matrix" / "perf-matrix.json"), profile="slice-iot4-p1"
+    )[0]
+    cells_ = [c for g in cfg["test_groups"] for c in g["scenarios"]]
+    for c, n in zip(cells_, io_threads or []):
+        c["io_threads"] = n
+    built = {"info": FACTS["build_info"], "time": "2026-11-19T10:00:00+00:00"}
+    rows = [
+        {"scenario_id": c["id"], "build": label, "commit": sha, "run": rep, "status": "ok",
+         "timestamp": f"2026-11-19T10:0{rep}:00+00:00", "server_ops_s": 1000.0 + rep, "generator_ops_s": 990.0,
+         "p50_ms": 0.3, "p99_ms": 0.9, "p999_ms": None, "window_server_build": built,
+         "window_server_config": {"io-threads": str(c["io_threads"])}, **(rows_extra or {})}
+        for c in cells_ for label, sha in (("unstable", "a" * 40), ("candidate", "b" * 40)) for rep in (1, 2, 3)
+    ]  # fmt: skip
+    manifest = {
+        "vpb_hosts": {"server": HOST, "server_cpus": "0-63", "generators": [FACTS["client_host"]]},
+        "memtier": "memtier_benchmark 2.5.2", "valkey_benchmark": "valkey-benchmark 9.0.0", "reps": 3,
+    }  # fmt: skip
+    docs = vpb_result.matrix_runs(cfg, cells_, rows, manifest, data_set="community", repository=None,
+                                  config_path=str(ROOT / "configs" / "matrix" / "perf-matrix.json"),
+                                  server_cpus={c["id"]: "1-6" for c in cells_}, client_cpus="16-31",
+                                  network="network, separate hosts")  # fmt: skip
+    return docs, cells_
+
+
+def test_matrix_run_writes_one_file_per_build_and_fingerprint():
+    docs, cells_ = matrix_docs()
+    assert sorted(d["run"]["build"]["ref"] for d in docs) == ["candidate", "unstable"]
+    for d in docs:
+        assert schema.check_doc(d, d["run"]["id"]) == []
+        assert nulls(d["run"]) == ["config_inline"]
+        assert len(d["cells"]) == len(cells_)
+    d = next(x for x in docs if x["run"]["build"]["ref"] == "candidate")
+    c = next(x for x in d["cells"] if x["id"] == "hget")
+    assert (
+        c["family"],
+        c["command"],
+        c["clients"],
+        c["metrics"]["server_ops"]["median"],
+    ) == ("perf matrix", "hget", 512, 1002.0)
+    assert c["shape"] == {
+        "type": "hash",
+        "encoding": None,
+        "size": 10,
+        "size_unit": "members",
+    }
+    assert [r["pair"] for r in c["runs"]] == ["r1", "r2", "r3"] and "p999_ms" not in c[
+        "metrics"
+    ]
+    fp = d["run"]["fingerprint"]
+    assert (
+        fp["io_threads"],
+        fp["cores"],
+        fp["load_generator"],
+        fp["server"]["instance_type"],
+    ) == (4, 6, "memtier_benchmark 2.5.2", "r7g.2xlarge")
+    assert (d["run"]["started"], d["run"]["finished"]) == (
+        "2026-11-19T10:01:00+00:00",
+        "2026-11-19T10:03:00+00:00",
+    )
+
+
+def test_matrix_cells_with_other_io_threads_are_other_runs():
+    docs, cells_ = matrix_docs(io_threads=[4, 4, 8] + [4] * 20)
+    assert len(docs) == 4
+    eight = [d for d in docs if d["run"]["fingerprint"]["io_threads"] == 8]
+    assert len(eight) == 2 and all(
+        [c["id"] for c in d["cells"]] == [cells_[2]["id"]] for d in eight
+    )
+
+
+def test_matrix_rows_without_server_facts_leave_those_facts_null():
+    docs, _ = matrix_docs(
+        rows_extra={"window_server_build": None, "window_server_config": None}
+    )
+    run = docs[0]["run"]
+    assert {"server_config", "build_version", "build_binary_sha256"} <= set(nulls(run))
+    assert schema.check_doc(docs[0], "x") == []
 
 
 # ---------- host facts

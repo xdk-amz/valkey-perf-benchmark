@@ -4,20 +4,21 @@ The `vpb-result` run format (`SCHEMA.md`): one file per run, one build on one
 setup with one config, with every rep of every cell and the facts that tell
 the setup apart (the Benchmark Fingerprint).
 
-Every VPB run writes its run files beside its `metrics.json`, in
-`<results>/<commit>/vpb-runs/`. The writer is `vpb_result.py` at the repo
-root; it reads the host, build and server facts every run carries. Its
-options:
+Every VPB run writes its run files beside its `metrics.json`: `benchmark.py`
+in `<results>/<commit>/vpb-runs/`, `matrix_runner.py` in
+`<results>/<run>/vpb-runs/`. The writer is `vpb_result.py` at the repo root;
+it reads the host, build and server facts every run carries. Its options on
+both runners:
 
 | Option | Records |
 |---|---|
 | `--data-set` | `official-ci`, `community` (default), `curated:<owner>` or `fork:<owner>/<repo>` |
-| `--ref` | the branch or tag of the commits (defaults to a `--commits` value that is not a SHA, else the checkout's branch) |
-| `--server-ssh` | the ssh target of a server on another host, so its host facts and binary are read there |
-| `--server-instance-type` | the type of a server on another host when it cannot be read there |
+| `--ref` | the branch or tag of the commits (`benchmark.py`; defaults to a `--commits` value that is not a SHA, else the checkout's branch) |
+| `--server-ssh` | the ssh target of a server on another host, so its host facts and binary are read there (`benchmark.py`; `matrix_runner.py` uses `--server-host`) |
+| `--server-instance-type` | the type of a server on another host when it cannot be read there (`benchmark.py`) |
 | `--repository` | the builds' `owner/name` |
-| `--server-facts` | a server-facts file for a server on a host the client cannot ssh to: its entry for the commit gives the server's host facts, CPUs, binary sha256 and make arguments |
-| `--pair-id` | the pair id of the invocation's reps, the same for every build run back to back on one host pair (with `--runs N` the reps get `<id>.<run>`) |
+| `--server-facts` | a server-facts file for a server on a host the client cannot ssh to: its entry for the commit gives the server's host facts, CPUs, binary sha256 and make arguments (`benchmark.py`) |
+| `--pair-id` | the pair id of the invocation's reps, the same for every build run back to back on one host pair (`benchmark.py`; with `--runs N` the reps get `<id>.<run>`; `matrix_runner.py` pairs the reps of a rotation itself) |
 
 A server-facts file is written on the server's host at setup, once per build
 with that build's server running as it will for the benchmark:
