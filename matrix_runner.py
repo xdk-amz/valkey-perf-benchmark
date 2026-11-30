@@ -12,7 +12,13 @@
 ``benchmark.py --config <matrix config>`` hands off to this module too.
 
 For every cell and rep the builds run in rotated order (rep k starts with
-build k mod n), and the server is restarted before each build's turn. A rep:
+build k mod n), and the server is restarted before each build's turn. With
+``--order aba`` the first build is the anchor A and the others B1..BK: each
+cell runs A [B1..BK] A [B1..BK] ... with ``--aba-rounds`` groups of B, so
+every B run sits between two A runs; odd cells start with the B group (one
+more B group than A runs), and the order of B1..BK rotates by one each group.
+Every run is a full rep: server restart, preload, and the load's warm-up
+before the window. A rep:
 
 1. Stop the server this runner started on the port (pid file), start the
    build with the cell's io-threads and cluster mode, bound to
@@ -944,20 +950,47 @@ class Runner:
             "generator_cpus": [g[1] for g in gens if g[1]],
         }
 
+    def sequence(self, ci: int):
+        """[(slot, (label, sha, binary), rep)] for cell number ci, in run order."""
+        if getattr(self.args, "order", "rotate") != "aba":
+            out = []
+            for rep in range(self.reps):
+                k = rep % len(self.builds)
+                order = self.builds[k:] + self.builds[:k]
+                out += [(slot, b, rep) for slot, b in enumerate(order)]
+            return out
+        a, bs = self.builds[0], self.builds[1:]
+        units, g = [], 0
+        start_b = ci % 2 == 1
+        for i in range(2 * self.args.aba_rounds + 1):
+            if (i % 2 == 0) != start_b:
+                units.append([a])
+            else:
+                k = g % len(bs)
+                units.append(bs[k:] + bs[:k])
+                g += 1
+        count, out = {}, []
+        for unit in units:
+            for b in unit:
+                rep = count.get(b[0], 0)
+                count[b[0]] = rep + 1
+                out.append((len(out), b, rep))
+        return out
+
     def run(self) -> Dict[str, Any]:
         cells = self.cells()
         (self.out / "cells.json").write_text(json.dumps(cells, indent=1) + "\n")
         self.preflight(cells)
-        total = len(cells) * self.reps * len(self.builds)
+        seqs = [self.sequence(ci) for ci in range(len(cells))]
+        total = sum(len(q) for q in seqs)
         self.log(
-            f"{len(cells)} cells x {self.reps} reps x {len(self.builds)} builds = {total} reps"
+            f"{len(cells)} cells x {len(self.builds)} builds, order "
+            f"{getattr(self.args, 'order', 'rotate')} = {total} reps"
         )
         n = 0
-        for cell in cells:
-            for rep in range(self.reps):
-                k = rep % len(self.builds)
-                order = self.builds[k:] + self.builds[:k]
-                for slot, (label, sha, binary) in enumerate(order):
+        for cell, seq in zip(cells, seqs):
+            if True:  # keeps the loop body's indentation
+                for slot, (label, sha, binary), rep in seq:
                     n += 1
                     if self.done(cell["id"], label, rep):
                         continue
@@ -1083,6 +1116,18 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         help="results subdirectory; defaults to the profile name",
     )
     p.add_argument("--reps", type=int, default=None, help="override the profile's reps")
+    p.add_argument(
+        "--order",
+        choices=("rotate", "aba"),
+        default="rotate",
+        help="rotate: every build once per rep, start rotated; aba: first build is the anchor",
+    )
+    p.add_argument(
+        "--aba-rounds",
+        type=int,
+        default=3,
+        help="B groups per cell with --order aba (3 for a screen, 1 for certification)",
+    )
 
 
 def run_configs(configs: List[Dict[str, Any]], args: argparse.Namespace) -> None:
