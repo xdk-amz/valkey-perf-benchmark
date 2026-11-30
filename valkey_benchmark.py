@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import time
 import csv
+import os
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterable, List, Optional
@@ -23,6 +24,7 @@ from samplers import DEFAULT_SOURCES
 from utils.git_utils import resolve_ref, get_commit_timestamp
 from utils.cpu_utils import format_core_list, parse_core_range
 from environment_metadata import collect_environment_metadata
+import vpb_result
 
 # Constants
 VALKEY_BENCHMARK = "src/valkey-benchmark"
@@ -106,6 +108,7 @@ class ClientRunner:
         config_name: Optional[str] = None,
         module_commit: Optional[str] = None,
         module_commit_timestamp: Optional[str] = None,
+        result_info: Optional[dict] = None,
     ) -> None:
         self.commit_id = commit_id
         self.config = config
@@ -125,6 +128,9 @@ class ClientRunner:
         self.config_name = config_name
         self.module_commit = module_commit
         self.module_commit_timestamp = module_commit_timestamp
+        # Run facts for the run file (vpb_result.py): data_set, ref, config_path, server_local,
+        # server_type, server_ssh, server_facts (read_server_facts), pair_id. None writes no vpb-result file.
+        self.result_info = result_info
         self.current_profiling_set = {"enabled": False}
         self.current_config_set = {}
         self.config_suffix = "default"
@@ -418,7 +424,11 @@ class ClientRunner:
         ) = self._setup_profiling_and_metrics(self.current_profiling_set, commit_time)
 
         metric_json = []
+        invocations = []
+        pair_id = (self.result_info or {}).get("pair_id")
+        several = self._get_effective_runs() > 1
         for scenario_data in self._iterate_test_groups_scenarios():
+            started = vpb_result.now()
             result = self._run_single_scenario(
                 scenario_data["scenario"],
                 scenario_data["group_id"],
@@ -429,12 +439,134 @@ class ClientRunner:
                 scenario_data.get("group_description"),
             )
             if result:
-                if isinstance(result, list):
-                    metric_json.extend(result)
-                else:
-                    metric_json.append(result)
+                rows = result if isinstance(result, list) else [result]
+                metric_json.extend(rows)
+                invocations.append(
+                    {
+                        "scenario": scenario_data["scenario"],
+                        "group": scenario_data["group_id"],
+                        "rows": rows,
+                        "time": started,
+                        "pair": (
+                            f"{pair_id}.{self.current_run}"
+                            if pair_id and several
+                            else pair_id
+                        ),
+                    }
+                )
 
         self._finalize_metrics(metrics_processor, metric_json, profiling_enabled)
+        if self.result_info and invocations:
+            try:
+                self._write_result_records(invocations, commit_time)
+            except Exception:  # metrics.json is written; the records are extra
+                logging.exception("Could not write the run file")
+
+    def _server_facts(self, sha: str) -> Optional[dict]:
+        """The --server-facts entry of this build, when the server is on another host."""
+        facts = self.result_info.get("server_facts")
+        if facts is None or self.result_info.get("server_local"):
+            return None
+        if sha not in facts:
+            logging.warning(f"--server-facts has no entry for {sha}")
+        return facts.get(sha)
+
+    def _run_facts(self, sha: str, entry: Optional[dict] = None) -> dict:
+        """The host, build and setup facts of this run for its run file, read now: the server's INFO and
+        CONFIG GET, the server's host (here, over --server-ssh, or from its --server-facts entry) and this
+        client host.
+        """
+        info = self.result_info
+        set_keys = list((self.config.get("custom-server-configs") or {}).keys()) + list(
+            (self.current_config_set or {}).keys()
+        )
+        server_info, config = {}, {}
+        try:
+            with self._client_context() as client:
+                server_info = {**client.info("server"), **client.info("memory")}
+                config = vpb_result.config_get(client.config_get, set_keys)
+        except Exception as e:
+            logging.warning(f"Could not read the server's INFO for the run file: {e}")
+        local = bool(info.get("server_local"))
+        ssh = info.get("server_ssh")
+        run = (
+            vpb_result.local_run if local else vpb_result.ssh_run(ssh) if ssh else None
+        )
+        server = vpb_result.server_side(
+            server_info,
+            config,
+            run=run,
+            sha=sha,
+            set_keys=set_keys,
+            peer=self.target_ip if local else None,
+            instance_type=info.get("server_type"),
+        )
+        client_host, _ = vpb_result.collect_host(
+            vpb_result.local_run, pid=os.getpid(), peer=self.target_ip
+        )
+        rc, out, _ = vpb_result.local_run(
+            f"{shlex.quote(str(self.valkey_benchmark_path))} --version", 30
+        )
+        served = config.get("io-threads")
+        io_threads = self.io_threads
+        if io_threads is None and str(served).isdigit():
+            io_threads = int(served)
+        facts = {
+            "server_host": server["host"],
+            "client_host": client_host,
+            "server_cpus": server["cpus"],
+            "client_cpus": self.cores
+            or ",".join(self.client_cpu_ranges)
+            or vpb_result.own_cpus(),
+            "build_info": server["build_info"],
+            "server_config": server["server_config"],
+            "load_generator": (
+                out.strip().splitlines()[0] if rc == 0 and out.strip() else None
+            ),
+            "network_path": vpb_result.network_path(
+                local, vpb_result.loopback(self.target_ip), self.tls_mode
+            ),
+            "io_threads": io_threads,
+        }
+        if entry:
+            try:
+                facts = vpb_result.with_server_facts(facts, entry)
+            except ValueError as e:
+                logging.warning(f"--server-facts not used: {e}")
+        return facts
+
+    def _write_result_records(self, invocations: list, commit_time: str) -> None:
+        """Write this run's invocations to its run file, results_dir/vpb-runs/<run id>.json (vpb_result.py)."""
+        info = self.result_info
+        sha = resolve_ref(self.commit_id, self.valkey_path)
+        repository = (
+            self.repository
+            or vpb_result.github_repo(self.valkey_path)
+            or vpb_result.BUILD_REPO
+        )
+        rerun = []
+        if not info.get("server_local"):
+            rerun += ["--mode client --use-running-server --target-ip <server-ip>"]
+        if self.module_commit:
+            rerun += ["--module <module> --module-path <module .so>"]
+        entry = self._server_facts(sha)
+        doc = vpb_result.benchmark_run(
+            self.config,
+            invocations,
+            data_set=info.get("data_set") or "community",
+            build={
+                "repo": repository,
+                "ref": vpb_result.build_ref(
+                    self.commit_id, info.get("ref"), self.valkey_path
+                ),
+                "sha": sha,
+                "time": commit_time or (entry or {}).get("time"),
+            },
+            config=vpb_result.harness_config(self.config, info.get("config_path")),
+            facts=self._run_facts(sha, entry),
+            rerun=" ".join(rerun),
+        )
+        vpb_result.write_run(self.results_dir, doc)
 
     def _get_effective_runs(self) -> int:
         """Return one run while profiling, otherwise the configured count."""

@@ -31,6 +31,7 @@ from benchmark_build import BenchmarkBuilder
 import preload
 from samplers import SOURCES
 from set_matrix import compile_set_matrix
+import vpb_result
 from utils.cpu_utils import (
     parse_core_range,
     calculate_server_cpu_ranges,
@@ -277,6 +278,8 @@ def parse_args() -> argparse.Namespace:
         help="GitHub repository in 'owner/repo' format (e.g., 'valkey-io/valkey'). "
         "Used to generate commit links in comparison reports.",
     )
+
+    vpb_result.add_arguments(parser.add_argument_group("run files"))
 
     parser.add_argument(
         "--cluster-mode-filter",
@@ -1113,6 +1116,17 @@ def _execute_benchmark_run(
             config_name=config_name,
             module_commit=module_commit,
             module_commit_timestamp=module_commit_timestamp,
+            result_info={
+                "data_set": getattr(args, "data_set", "community"),
+                "ref": getattr(args, "ref", None),
+                "config_path": getattr(args, "config", None),
+                "server_local": launcher is not None
+                or vpb_result.loopback(args.target_ip),
+                "server_type": getattr(args, "server_instance_type", None),
+                "server_ssh": getattr(args, "server_ssh", None),
+                "server_facts": getattr(args, "server_facts", None),
+                "pair_id": getattr(args, "pair_id", None),
+            },
         )
 
         runner.current_profiling_set = exec_config["profiling_set"]
@@ -1174,6 +1188,17 @@ def main() -> None:
     # Validate runs parameter
     if args.runs < 1:
         print("ERROR: --runs must be a positive integer")
+        sys.exit(1)
+
+    # a bad --server-facts file stops the run before it starts, not after it
+    try:
+        args.server_facts = (
+            vpb_result.read_server_facts(args.server_facts)
+            if args.server_facts
+            else None
+        )
+    except ValueError as e:
+        print(f"ERROR: {e}")
         sys.exit(1)
 
     # Load and validate configs

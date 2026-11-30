@@ -472,8 +472,20 @@ results/
 └── <commit-id>/
     ├── logs.txt                         # Benchmark logs
     ├── metrics.json                     # Performance metrics in JSON format
+    ├── vpb-runs/<run id>.json           # The same runs as vpb-result run files
     └── valkey_log_cluster_disabled.log  # Valkey server logs
 ```
+
+`vpb-runs/` holds one file per run (one build on one setup with one config),
+each cell with every rep, and the same facts for every scenario: the build
+(version, settings, make arguments, binary sha256), the server's settings, and
+the server's and client's host (instance type, CPU, memory, NIC,
+virtualization, OS, kernel and its settings), read at run time (see
+`dashboards/explorer/SCHEMA.md`). metrics.json is unchanged.
+`--data-set` and `--ref` name the data set and branch, `--server-ssh` lets
+`benchmark.py` read a remote server's host, and `--server-instance-type`
+gives its type when that host cannot.
+`python -m dashboards.explorer check results/` checks the run files.
 
 Sample metrics.json
 

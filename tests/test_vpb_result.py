@@ -1,0 +1,844 @@
+"""vpb_result.py: every scenario config in configs/ writes vpb-result run files that pass the explorer's check
+with every fingerprint fact filled, one file per build and fingerprint; the host facts are parsed from what the
+hosts print, and nothing identifies a host.
+
+The rows are built with benchmark.py's own code (MetricsProcessor), one invocation per compiled scenario, so each
+config's scenario shapes go through the writer.
+"""
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+import benchmark
+import vpb_result
+from dashboards.explorer import fingerprint, idscan, schema
+from process_metrics import MetricsProcessor
+
+ROOT = Path(__file__).resolve().parents[1]
+SHA = "c" * 40
+HARNESS = {"repo": "o/vpb", "sha": "d" * 40}
+CONFIGS = sorted(p.name for p in (ROOT / "configs").glob("*.json"))
+BENCH = {
+    "rps": 1000.0,
+    "avg_latency_ms": 0.5,
+    "p50_latency_ms": 0.4,
+    "p95_latency_ms": 0.9,
+    "p99_latency_ms": 1.2,
+}
+HOST = {
+    "instance_type": "r7g.2xlarge",
+    "arch": "aarch64",
+    "cpu_model": "Arm Neoverse-V1 r1p1",
+    "cpu_microcode": "midr 0x411fd401 revidr 0x1",
+    "cpu_topology": "8 CPUs, 1 sockets x 8 cores x 1 threads, 1 NUMA nodes",
+    "memory": "62 GiB",
+    "nic": "ena, speed not reported",
+    "virtualization": "vm amazon",
+    "cgroup_cpu_limit": "none",
+    "os": "Amazon Linux 2023",
+    "kernel": "6.1.0",
+    "kernel_boot_options": "ro quiet",
+    "kernel_runtime_settings": {"thp": "madvise", "aslr": "full"},
+}
+FACTS = {
+    "server_host": HOST,
+    "client_host": dict(HOST, instance_type="c8g.4xlarge"),
+    "server_cpus": "0-3",
+    "client_cpus": "4-7",
+    "build_info": {
+        "version": "9.0.0",
+        "source_date_epoch": 1795031192,
+        "settings": {"malloc": "jemalloc-5.3.0", "bits": "64"},
+        "args": ["BUILD_TLS=no"],
+        "binary_sha256": "e" * 64,
+    },
+    "server_config": {"io-threads": "4", "save": ""},
+    "load_generator": "valkey-benchmark 9.0.0",
+    "network_path": "network, separate hosts",
+    "io_threads": 4,
+}
+BUILD = {
+    "repo": "valkey-io/valkey",
+    "ref": "unstable",
+    "sha": SHA,
+    "time": "2026-11-19T10:00:00Z",
+}
+
+
+@pytest.fixture(autouse=True)
+def facts(monkeypatch):
+    monkeypatch.setattr(vpb_result, "harness", lambda: HARNESS)
+
+
+def rows_for(proc, scenario):
+    """The metric rows one invocation of scenario writes to metrics.json."""
+    subs = (
+        scenario.get("writes", []) + scenario.get("reads", [])
+        if scenario.get("type") == "mixed"
+        else [scenario]
+    )
+    rows = []
+    for sub in subs:
+        row = proc.create_metrics(
+            BENCH,
+            sub.get("command") or sub.get("test"),
+            sub.get("data_size", scenario.get("data_size", 100)),
+            sub.get("pipeline", scenario.get("pipeline", 1)),
+            sub.get("clients", scenario.get("clients", 1)),
+            duration=scenario.get("duration"),
+        )
+        row["status"] = "success"
+        if scenario.get("window"):
+            row.update(server_ops_s=900.0, window_complete=True, window_error_replies=0)
+        rows.append(row)
+    return rows
+
+
+def invocations(cfg):
+    proc = MetricsProcessor(SHA, False, False, "2026-11-19T10:00:00Z", None, None, "aarch64",
+                            "valkey-io/valkey")  # fmt: skip
+    return [
+        {
+            "scenario": s,
+            "group": g["group"],
+            "rows": rows_for(proc, s),
+            "time": "2026-11-19T10:01:00Z",
+        }
+        for g in cfg["test_groups"]
+        for s in g["scenarios"]
+    ]
+
+
+def emit(path, cfg, facts=None, invs=None):
+    invs = invs if invs is not None else invocations(cfg)
+    doc = vpb_result.benchmark_run(
+        cfg,
+        invs,
+        data_set="official-ci",
+        build=BUILD,
+        config=vpb_result.harness_config(cfg, str(ROOT / "configs" / path)),
+        facts=copy.deepcopy(facts or FACTS),
+    )
+    return doc, invs
+
+
+def nulls(run):
+    return [k for k, v in fingerprint.fields(run).items() if v is None]
+
+
+@pytest.mark.parametrize("name", CONFIGS)
+def test_every_scenario_config_writes_one_run_with_every_fact(name, tmp_path):
+    for cfg in benchmark.load_configs(str(ROOT / "configs" / name)):
+        doc, invs = emit(name, cfg)
+        assert doc["schema"] == "vpb-result" and schema.check_doc(doc, name) == []
+        # the config is named by its path in the harness, so the inline copy is the only null
+        assert nulls(doc["run"]) == ["config_inline"]
+        assert doc["run"]["harness"]["config"] == f"configs/{name}"
+        f = vpb_result.write_run(tmp_path / name, doc, merge=False)
+        assert f.parent.name == "vpb-runs" and f.name == doc["run"]["id"] + ".json"
+        assert list(idscan.scan(f)) == []
+        assert len(doc["cells"]) == len(invs), "one cell per compiled scenario"
+        fp = doc["run"]["fingerprint"]
+        assert (fp["io_threads"], fp["cores"], fp["pinning"]) == (
+            4,
+            4,
+            "server CPUs 0-3, client CPUs 4-7",
+        )
+        assert (
+            doc["run"]["id"].startswith("2026-11-19-") and SHA[:9] in doc["run"]["id"]
+        )
+        assert doc["run"]["reproduce"].count("python benchmark.py") == 1
+        assert doc["run"]["build"]["source_date_epoch"] == 1795031192
+
+
+def test_a_fact_the_host_cannot_report_is_null():
+    cfg = benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0]
+    facts = copy.deepcopy(FACTS)
+    facts["server_host"]["cpu_microcode"] = None
+    facts["build_info"]["args"] = None
+    doc, _ = emit("sampler-smoke.json", cfg, facts)
+    assert schema.check_doc(doc, "x") == []
+    assert nulls(doc["run"]) == ["build_args", "config_inline", "cpu_microcode"]
+
+
+def test_set_scenarios_keep_shape_mix_and_server_throughput():
+    cfg = benchmark.load_configs(str(ROOT / "configs" / "set-commands-smoke.json"))[0]
+    doc, _ = emit("set-commands-smoke.json", cfg)
+    c = next(x for x in doc["cells"] if x["id"] == "intset512.exp_half.sismember.P1")
+    assert (c["family"], c["command"], c["mix"], c["pipeline"]) == (
+        "set commands (smoke)",
+        "sismember",
+        "exp_half",
+        1,
+    )
+    assert c["shape"] == {
+        "type": "set",
+        "encoding": "intset",
+        "size": 512,
+        "size_unit": "members",
+    }
+    assert (
+        c["metrics"]["server_ops"]["median"] == 900.0
+        and c["runs"][0]["server_ops"] == 900.0
+    )
+
+
+def test_mixed_scenario_sums_clients_and_keeps_both_commands():
+    cfg = benchmark.load_configs(str(ROOT / "configs" / "tiering.json"))[0]
+    doc, _ = emit("tiering.json", cfg)
+    c = next(x for x in doc["cells"] if x["id"] == "1.zipf80")
+    assert (c["clients"], c["command_line"], c["metrics"]["ops"]["median"]) == (
+        200,
+        "SET | GET",
+        2000.0,
+    )
+
+
+def test_failed_invocation_is_a_missing_cell_and_a_later_one_fills_it():
+    cfg = benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0]
+    proc = MetricsProcessor(SHA, False, False, "t", None, None, None, None)
+    s = cfg["test_groups"][0]["scenarios"][0]
+    bad = proc.build_base_metadata(s["test"], 64, 1, 4, duration=15)
+    bad.update(status="failed", error="No results")
+    one, _ = emit(
+        "sampler-smoke.json", cfg, invs=[{"scenario": s, "group": 1, "rows": [bad]}]
+    )
+    c = one["cells"][0]
+    assert (c["metrics"], c["missing"], c["runs"][0]["ok"], c["runs"][0]["why"]) == (
+        {},
+        "No results",
+        False,
+        "No results",
+    )
+    both, _ = emit(
+        "sampler-smoke.json",
+        cfg,
+        invs=[
+            {"scenario": s, "group": 1, "rows": [bad]},
+            {"scenario": s, "group": 1, "rows": rows_for(proc, s)},
+        ],
+    )
+    c = both["cells"][0]
+    assert (
+        c["missing"],
+        c["metrics"]["ops"]["median"],
+        [r["rep"] for r in c["runs"]],
+    ) == (None, 1000.0, [1, 2])
+
+
+def test_write_joins_a_later_invocation_of_the_same_run(tmp_path):
+    cfg = benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0]
+    doc, _ = emit("sampler-smoke.json", cfg)
+    p1 = vpb_result.write_run(tmp_path, doc)
+    p2 = vpb_result.write_run(tmp_path, copy.deepcopy(doc))
+    assert p1 == p2 and len(list((tmp_path / "vpb-runs").glob("*.json"))) == 1
+    merged = json.loads(p1.read_text())
+    assert schema.check_doc(merged, "merged") == []
+    assert all([r["rep"] for r in c["runs"]] == [1, 2] for c in merged["cells"])
+    other = copy.deepcopy(FACTS)
+    other["io_threads"] = 8  # another setup: another run, another file
+    p3 = vpb_result.write_run(tmp_path, emit("sampler-smoke.json", cfg, other)[0])
+    assert p3 != p1 and len(list((tmp_path / "vpb-runs").glob("*.json"))) == 2
+
+
+# ---------- host facts
+ARM_OUT = """@@kernel
+6.12.115-140.210.amzn2023.aarch64
+@@arch
+aarch64
+@@os
+Amazon Linux 2023.12.20261120
+@@lscpu
+Architecture:                            aarch64
+CPU(s):                                  64
+Thread(s) per core:                      1
+Core(s) per cluster:                     64
+Socket(s):                               -
+Cluster(s):                              1
+NUMA node(s):                            1
+L3 cache:                                32 MiB (1 instance)
+@@cpuinfo
+processor\t: 0
+CPU implementer\t: 0x41
+CPU variant\t: 0x1
+CPU part\t: 0xd40
+CPU revision\t: 1
+@@midr
+0x00000000411fd401
+@@revidr
+0x0000000000000001
+@@mem
+518835404 kB
+@@vm
+amazon
+@@container
+docker
+@@dmi_vendor
+Amazon EC2
+@@dmi_product
+r7g.16xlarge
+@@imds
+
+@@cpumax
+max 100000
+@@affinity
+60-63
+@@cmdline
+BOOT_IMAGE=(hd0,gpt1)/boot/vmlinuz-6.12 root=UUID=12345678-aaaa-4bbb-8ccc-1234567890ab ro console=ttyS0,115200n8 ip=10.0.0.5 quiet
+@@thp
+always defer defer+madvise [madvise] never
+@@thp_defrag
+always defer defer+madvise [madvise] never
+@@aslr
+2
+@@numa_balancing
+0
+@@governor
+@@boost
+@@no_turbo
+@@idle
+@@nic
+dev=lo
+"""
+
+X86_OUT = """@@kernel
+6.1.0
+@@arch
+x86_64
+@@os
+Ubuntu 24.04 LTS
+@@lscpu
+CPU(s):                                  16
+Model name:                              AMD EPYC 9R14
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+Socket(s):                               1
+NUMA node(s):                            1
+@@cpuinfo
+processor\t: 0
+microcode\t: 0xa101148
+@@mem
+65000000 kB
+@@vm
+none
+@@container
+none
+@@imds
+m7a.4xlarge
+@@cpumax
+400000 100000
+@@affinity
+0-15
+@@cmdline
+root=/dev/nvme0n1p1 mitigations=off
+@@thp
+always [never]
+@@thp_defrag
+[always] never
+@@aslr
+0
+@@numa_balancing
+1
+@@governor
+performance
+@@boost
+@@no_turbo
+1
+@@idle
+1
+1
+@@nic
+dev=eth0
+driver=ena
+speed=-1
+"""
+
+
+def test_host_facts_from_an_arm_vm_in_a_container():
+    host, cpus = vpb_result.parse_host(ARM_OUT)
+    assert cpus == "60-63"
+    assert host == {
+        "instance_type": "r7g.16xlarge",  # DMI, when the metadata endpoint is out of reach
+        "arch": "aarch64",
+        "cpu_model": "Arm Neoverse-V1 r1p1",
+        "cpu_microcode": "midr 0x00000000411fd401 revidr 0x0000000000000001",
+        "cpu_topology": "64 CPUs, 1 sockets x 64 cores x 1 threads, 1 NUMA nodes, L3 32 MiB",
+        "memory": "495 GiB",
+        "nic": "loopback",
+        "virtualization": "vm amazon, container docker",
+        "cgroup_cpu_limit": "none",
+        "os": "Amazon Linux 2023.12.20261120",
+        "kernel": "6.12.115-140.210.amzn2023.aarch64",
+        "kernel_boot_options": "ro console=ttyS0,115200n8 quiet",
+        "kernel_runtime_settings": {"thp": "madvise", "thp_defrag": "madvise", "aslr": "full",
+                                    "numa_balancing": "off", "cpufreq_governor": "not available",
+                                    "turbo": "not available", "idle_states": "not available"},
+    }  # fmt: skip
+
+
+def test_host_facts_from_x86_bare_metal():
+    host, _ = vpb_result.parse_host(X86_OUT)
+    assert (host["instance_type"], host["cpu_model"], host["cpu_microcode"]) == (
+        "m7a.4xlarge",
+        "AMD EPYC 9R14",
+        "0xa101148",
+    )
+    assert (host["virtualization"], host["cgroup_cpu_limit"], host["nic"]) == (
+        "bare metal",
+        "4 CPUs",
+        "ena, speed not reported",
+    )
+    assert host["kernel_boot_options"] == "mitigations=off"
+    assert (
+        host["kernel_runtime_settings"]["turbo"] == "off"
+        and host["kernel_runtime_settings"]["idle_states"] == "all disabled"
+    )
+
+
+def test_a_host_that_reports_nothing_leaves_its_facts_null():
+    host, cpus = vpb_result.parse_host("@@kernel\n6.1\n")
+    assert host["kernel"] == "6.1" and cpus is None
+    assert {k for k, v in host.items() if v is None} >= {
+        "instance_type",
+        "cpu_model",
+        "os",
+        "memory",
+    }
+
+
+def test_collect_host_runs_the_script_through_the_runner():
+    seen = {}
+
+    def run(cmd, timeout=60, stdin=None):
+        seen.update(cmd=cmd, stdin=stdin)
+        return 0, ARM_OUT, ""
+
+    host, _ = vpb_result.collect_host(run, pid=42, peer="127.0.0.1; rm -rf x")
+    assert (
+        seen["cmd"] == "VPB_PID=42 bash -s" and seen["stdin"] == vpb_result.HOST_SCRIPT
+    )
+    assert host["arch"] == "aarch64"
+
+
+def test_server_on_an_unreachable_host_records_what_info_says():
+    info = {"os": "Linux 6.1.0 aarch64", "valkey_version": "9.0.0", "mem_allocator": "jemalloc-5.3.0",
+            "arch_bits": 64, "process_id": 7, "executable": "/opt/valkey/src/valkey-server"}  # fmt: skip
+    s = vpb_result.server_side(
+        info,
+        {"io-threads": "4", "requirepass": "x"},
+        run=None,
+        sha=SHA,
+        instance_type="r7g.2xlarge",
+    )
+    assert (s["host"]["kernel"], s["host"]["arch"], s["host"]["instance_type"]) == (
+        "6.1.0",
+        "aarch64",
+        "r7g.2xlarge",
+    )
+    assert (
+        s["build_info"]["version"] == "9.0.0"
+        and s["build_info"]["binary_sha256"] is None
+    )
+    assert s["server_config"] == {"io-threads": "4"} and s["cpus"] is None
+
+
+def test_build_args_come_from_vpbs_build_stamp():
+    def run(cmd, timeout=60, stdin=None):
+        if cmd.startswith("sha256sum"):
+            return 0, "f" * 64 + "  x\n", ""
+        return 0, stamp, ""
+
+    stamp = f"{SHA} tls=no sde=1795031192 args=BUILD_EXT_STORAGE=yes\n"
+    binfo = vpb_result.build_info(
+        {"valkey_version": "9.0.0", "mem_allocator": "libc"},
+        run,
+        "/v/src/valkey-server",
+        SHA,
+    )
+    assert binfo == {
+        "version": "9.0.0",
+        "source_date_epoch": 1795031192,
+        "settings": {"malloc": "libc"},
+        "args": ["BUILD_TLS=no", "BUILD_EXT_STORAGE=yes"],
+        "binary_sha256": "f" * 64,
+    }
+    stamp = (
+        f"{SHA} tls=no args=\n"  # a tree built before the builder set SOURCE_DATE_EPOCH
+    )
+    binfo = vpb_result.build_info({}, run, "/v/src/valkey-server", SHA)
+    assert (binfo["args"], binfo["source_date_epoch"]) == (["BUILD_TLS=no"], None)
+    binfo = vpb_result.build_info(
+        {}, lambda *a, **k: (0, "", ""), "/v/src/valkey-server", SHA
+    )
+    assert binfo["args"] is None
+
+
+def test_config_get_never_asks_for_secrets_and_falls_back_per_key():
+    asked = []
+
+    def old_server(*keys):
+        asked.append(keys)
+        if len(keys) > 1:
+            raise RuntimeError("ERR wrong number of arguments")
+        return [keys[0], "1"]
+
+    got = vpb_result.config_get(
+        old_server, ["requirepass", "ext-storage-path", "maxmemory"]
+    )
+    flat = {k for ks in asked for k in ks}
+    assert (
+        "requirepass" not in flat
+        and "ext-storage-path" not in flat
+        and "maxmemory" in got
+    )
+    assert vpb_result.server_config(
+        {"tls-key-file": "k", "io-threads": 4, "masterauth": "x"}
+    ) == {"io-threads": "4"}
+
+
+def test_boot_options_drop_devices_paths_and_addresses():
+    line = "BOOT_IMAGE=/boot/vmlinuz root=UUID=12345678-aaaa-4bbb-8ccc-1234567890ab ro ip=10.0.0.5::10.0.0.1 hostname=h1 mitigations=off isolcpus=4-7"
+    assert vpb_result.boot_options(line) == "ro mitigations=off isolcpus=4-7"
+
+
+def test_check_rejects_host_identifier_keys():
+    doc, _ = emit(
+        "sampler-smoke.json",
+        benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0],
+    )
+    for bad in (
+        "hostname",
+        "instance_id",
+        "private_ip",
+        "availability_zone",
+        "mac_address",
+    ):
+        d = copy.deepcopy(doc)
+        d["run"]["fingerprint"]["server_config"][bad] = "x"
+        assert any(
+            "names a host identifier" in e for e in schema.check_doc(d, "x")
+        ), bad
+    d = copy.deepcopy(doc)
+    d["cells"][0]["runs"][0]["hostname"] = "x"
+    assert schema.check_doc(d, "x")
+
+
+def test_idscan_flags_macs_uuids_zones_and_cloud_hostnames(tmp_path):
+    f = tmp_path / "x.json"
+    f.write_text('{"a": "0a:1b:2c:3d:4e:5f", "b": "12345678-aaaa-4bbb-8ccc-1234567890ab", "c": "us-east-1a", '
+                 '"d": "use1-az4", "e": "ec2-3-4-5-6", "f": "set:a:000000000000", "g": "6.12.115-140.210"}')  # fmt: skip
+    hits = "\n".join(idscan.scan(f))
+    for what in ("MAC address", "UUID", "availability zone", "public cloud hostname"):
+        assert what in hits
+    assert "set:a:" not in hits and "6.12.115" not in hits
+
+
+def test_cpu_count_and_build_ref():
+    assert (
+        vpb_result.cpu_count("0-8"),
+        vpb_result.cpu_count("0,2-3"),
+        vpb_result.cpu_count("1,1-2"),
+    ) == (9, 3, 2)
+    assert (
+        vpb_result.cpu_list("60,61-61,61") == "60-61"
+        and vpb_result.cpu_count(None) is None
+    )
+    assert vpb_result.build_ref("a" * 40, None, None) == "unknown"
+    assert vpb_result.build_ref("v8.1.0", None, None) == "v8.1.0"
+    assert vpb_result.build_ref("a" * 40, "unstable", None) == "unstable"
+
+
+# ---------- a server on a host the client cannot reach, and reps paired across builds
+INFO = {"os": "Linux 6.1.0 aarch64", "valkey_version": "9.0.0", "mem_allocator": "jemalloc-5.3.0",
+        "arch_bits": "64", "process_id": "7", "executable": "/v/src/valkey-server"}  # fmt: skip
+
+
+def on_server(cmd, timeout=60, stdin=None):
+    """The server's host, as server_facts reads it: HOST_SCRIPT, sha256sum, the build stamp, git log."""
+    if stdin == vpb_result.HOST_SCRIPT:
+        return 0, ARM_OUT, ""
+    if cmd.startswith("sha256sum"):
+        return 0, "f" * 64 + "  x\n", ""
+    if "vpb-build-stamp" in cmd:
+        return 0, f"{SHA} tls=no sde=1795031192 args=\n", ""
+    if cmd.startswith("git -C /v log"):
+        return 0, "2026-11-18T10:00:00Z\n", ""
+    return 1, "", ""
+
+
+def entry():
+    return vpb_result.server_facts(on_server, INFO, SHA, peer="10.0.0.9")
+
+
+def test_server_facts_entry_round_trips_and_bad_files_are_refused(tmp_path):
+    e = entry()
+    assert (e["cpus"], e["time"], e["host"]["cpu_model"]) == (
+        "60-63",
+        "2026-11-18T10:00:00Z",
+        "Arm Neoverse-V1 r1p1",
+    )
+    assert e["build_info"] == {"version": "9.0.0", "source_date_epoch": 1795031192,
+                               "settings": {"malloc": "jemalloc-5.3.0", "bits": "64"},
+                               "args": ["BUILD_TLS=no"], "binary_sha256": "f" * 64}  # fmt: skip
+    f = tmp_path / "server-facts.json"
+    f.write_text(
+        json.dumps({SHA: dict(e, tag="9.0.0")})
+    )  # a key it does not know is dropped
+    assert vpb_result.read_server_facts(f) == {SHA: e}
+    for bad in (
+        [e],
+        {"v9.0.0": e},
+        {SHA: dict(e, host=dict(e["host"], hostname="h1"))},
+        {SHA: dict(e, cpus=4)},
+        {SHA: {"host": e["host"]}},
+    ):
+        f.write_text(json.dumps(bad))
+        with pytest.raises(ValueError):
+            vpb_result.read_server_facts(f)
+
+
+def test_server_facts_fill_what_info_alone_cannot_say():
+    seen = vpb_result.server_side(
+        INFO, {"io-threads": "4"}, run=None, sha=SHA, instance_type="r7g.16xlarge"
+    )
+    facts = dict(FACTS, server_host=seen["host"], server_cpus=None,
+                 build_info=dict(seen["build_info"], settings={"malloc": "libc"}))  # fmt: skip
+    got = vpb_result.with_server_facts(facts, entry())
+    assert got["server_host"] == entry()["host"] and got["server_cpus"] == "60-63"
+    assert got["build_info"] == {"version": "9.0.0", "settings": {"malloc": "libc"},  # this server's INFO
+                                 "source_date_epoch": 1795031192, "args": ["BUILD_TLS=no"],
+                                 "binary_sha256": "f" * 64}  # fmt: skip
+    nodmi = dict(entry(), host=dict(entry()["host"], instance_type=None))
+    assert (
+        vpb_result.with_server_facts(facts, nodmi)["server_host"]["instance_type"]
+        == "r7g.16xlarge"
+    )
+    other = dict(facts, build_info=dict(facts["build_info"], version="8.1.0"))
+    with pytest.raises(ValueError, match="another|8.1.0"):
+        vpb_result.with_server_facts(other, entry())
+
+
+class FakeServer:
+    def info(self, section):
+        return {"server": INFO, "memory": {}}[section]
+
+    def config_get(self, *keys):
+        return {"io-threads": "4"}
+
+
+def client_runner(tmp_path, monkeypatch, runs=1, **info):
+    import contextlib
+
+    import valkey_benchmark
+
+    monkeypatch.setattr(valkey_benchmark, "resolve_ref", lambda c, p: SHA)
+    monkeypatch.setattr(
+        vpb_result, "collect_host", lambda *a, **k: (FACTS["client_host"], None)
+    )
+    monkeypatch.setattr(vpb_result, "local_run", lambda *a, **k: (0, "valkey-benchmark 9.0.0\n", ""))  # fmt: skip
+    cfg = benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0]
+    r = valkey_benchmark.ClientRunner(
+        commit_id=SHA, config=cfg, cluster_mode=False, tls_mode=False, target_ip="10.0.0.5",
+        results_dir=tmp_path, valkey_path=str(tmp_path), cores="4-7", runs=runs, repository="valkey-io/valkey",
+        result_info={"data_set": "community", "ref": "9.0.0", "server_local": False, **info},
+    )  # fmt: skip
+    r._client_context = lambda *a, **k: contextlib.nullcontext(FakeServer())
+    return r, cfg
+
+
+def written(tmp_path):
+    (f,) = (tmp_path / "vpb-runs").glob("*.json")
+    return json.loads(f.read_text())
+
+
+def test_client_run_takes_the_remote_servers_facts_from_its_file(tmp_path, monkeypatch):
+    e = entry()  # before client_runner stubs the host reads
+    r, cfg = client_runner(tmp_path, monkeypatch, server_facts={SHA: e})
+    s = cfg["test_groups"][0]["scenarios"][0]
+    proc = MetricsProcessor(SHA, False, False, "t", None, None, None, None)
+    r._write_result_records(
+        [{"scenario": s, "group": 1, "rows": rows_for(proc, s), "pair": "p1.u.r1"}],
+        None,
+    )
+    doc = written(tmp_path)
+    fp, run = doc["run"]["fingerprint"], doc["run"]
+    assert schema.check_doc(doc, "x") == []
+    assert (
+        fp["server"] == e["host"]
+        and fp["pinning"] == "server CPUs 60-63, client CPUs 4-7"
+    )
+    assert (fp["cores"], fp["build"]["args"], fp["build"]["binary_sha256"]) == (
+        4,
+        ["BUILD_TLS=no"],
+        "f" * 64,
+    )
+    assert (
+        run["build"]["time"] == "2026-11-18T10:00:00Z"
+        and doc["cells"][0]["runs"][0]["pair"] == "p1.u.r1"
+    )
+    # no entry for the build: the run file is written with what INFO says
+    other = tmp_path / "other"
+    r, _ = client_runner(other, monkeypatch, server_facts={"a" * 40: e})
+    r._write_result_records(
+        [{"scenario": s, "group": 1, "rows": rows_for(proc, s)}], None
+    )
+    assert written(other)["run"]["fingerprint"]["server"]["cpu_model"] is None
+
+
+@pytest.mark.parametrize(
+    "runs,pairs", [(1, ["p1.u.r1"]), (2, ["p1.u.r1.1", "p1.u.r1.2"])]
+)
+def test_pair_id_names_the_reps_of_each_invocation(tmp_path, monkeypatch, runs, pairs):
+    r, cfg = client_runner(tmp_path, monkeypatch, runs=runs, pair_id="p1.u.r1")
+    s = cfg["test_groups"][0]["scenarios"][0]
+    proc = MetricsProcessor(SHA, False, False, "t", None, None, None, None)
+
+    def scenarios():
+        for n in range(1, runs + 1):
+            r.current_run = n
+            yield {
+                "scenario": s,
+                "group_id": 1,
+                "config_set": {},
+                "config_suffix": "default",
+            }
+
+    r.get_commit_time = lambda c: None
+    r._setup_profiling_and_metrics = lambda *a: (None, None, False)
+    r._finalize_metrics = lambda *a: None
+    r._iterate_test_groups_scenarios = scenarios
+    r._run_single_scenario = lambda *a: rows_for(proc, s)
+    r.run_benchmark_config()
+    assert [x["pair"] for x in written(tmp_path)["cells"][0]["runs"]] == pairs
+
+
+def test_rewrite_adds_server_facts_and_pairs_and_joins_one_build(tmp_path):
+    cfg = benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0]
+    seen = vpb_result.server_side(
+        INFO, {"io-threads": "4"}, run=None, sha=SHA, instance_type="r7g.16xlarge"
+    )
+    facts = dict(
+        FACTS, server_host=seen["host"], server_cpus=None, build_info=seen["build_info"]
+    )
+    s = cfg["test_groups"][0]["scenarios"][0]
+    proc = MetricsProcessor(SHA, False, False, "t", None, None, None, None)
+    bad = proc.build_base_metadata(s["test"], 64, 1, 4, duration=15)
+    bad.update(status="failed", error="connect to 10.0.0.5:6379 refused")
+    files = []
+    for n, rows in ((1, rows_for(proc, s)), (2, [bad])):
+        doc, _ = emit(
+            "sampler-smoke.json",
+            cfg,
+            facts,
+            [{"scenario": s, "group": 1, "rows": rows}],
+        )
+        rep = doc["cells"][0]["runs"][0]
+        if "why" in rep:  # as a file written before errors were scrubbed says it
+            rep["why"] = "connect to 10.0.0.5 refused"
+        assert vpb_result.facts_of(doc["run"])["server_cpus"] is None
+        files.append(vpb_result.write_run(tmp_path / f"r{n}", doc))
+    sf = tmp_path / "server-facts.json"
+    sf.write_text(json.dumps({SHA: entry()}))
+    out = tmp_path / "out"
+    for n, f in enumerate(files, 1):
+        assert (
+            vpb_result.main(
+                [
+                    "rewrite",
+                    str(out),
+                    str(f),
+                    "--server-facts",
+                    str(sf),
+                    "--pair-id",
+                    f"p1.u.r{n}",
+                ]
+            )
+            == 0
+        )
+    doc = written(out)
+    fp = doc["run"]["fingerprint"]
+    assert (
+        schema.check_doc(doc, "x") == []
+        and list(idscan.scan(next((out / "vpb-runs").glob("*.json")))) == []
+    )
+    assert (
+        fp["server"] == entry()["host"]
+        and fp["pinning"] == "server CPUs 60-63, client CPUs 4-7"
+    )
+    assert (
+        doc["run"]["id"].endswith(fp["hash"][:8])
+        and doc["run"]["build"]["time"] == BUILD["time"]
+    )
+    reps = doc["cells"][0]["runs"]
+    assert [(x["rep"], x["pair"], x["ok"]) for x in reps] == [
+        (1, "p1.u.r1", True),
+        (2, "p1.u.r2", False),
+    ]
+    assert reps[1]["why"] == "connect to <server-ip> refused"
+    # a file whose build has no entry is refused, and nothing is written
+    sf.write_text(json.dumps({"a" * 40: entry()}))
+    with pytest.raises(SystemExit):
+        vpb_result.main(
+            [
+                "rewrite",
+                str(tmp_path / "none"),
+                str(files[0]),
+                "--server-facts",
+                str(sf),
+            ]
+        )
+    assert not (tmp_path / "none").exists()
+
+
+def test_facts_of_reads_back_the_facts_a_run_was_written_from():
+    doc, _ = emit(
+        "sampler-smoke.json",
+        benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0],
+    )
+    assert vpb_result.facts_of(doc["run"]) == FACTS
+
+
+def test_server_facts_command_adds_one_build_to_the_file(tmp_path, monkeypatch):
+    import socket
+    import threading
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    body = "".join(f"{k}:{v}\r\n" for k, v in INFO.items()).encode()
+
+    def serve():
+        c, _ = srv.accept()
+        c.recv(64)
+        c.sendall(b"$%d\r\n%s\r\n" % (len(body), body))
+        c.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    assert vpb_result.local_info(srv.getsockname()[1]) == INFO
+    srv.close()
+    monkeypatch.setattr(vpb_result, "local_info", lambda port, host: INFO)
+    monkeypatch.setattr(vpb_result, "local_run", on_server)
+    f = tmp_path / "server-facts.json"
+    f.write_text(json.dumps({"a" * 40: entry()}))
+    assert (
+        vpb_result.main(["server-facts", str(f), "--sha", SHA, "--peer", "10.0.0.9"])
+        == 0
+    )
+    assert vpb_result.read_server_facts(f) == {"a" * 40: entry(), SHA: entry()}
+    with pytest.raises(SystemExit):
+        vpb_result.main(["server-facts", str(f), "--sha", "v9.0.0"])
+
+
+def test_source_date_epoch_is_an_integer_or_null():
+    cfg = benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0]
+    doc, _ = emit("sampler-smoke.json", cfg)
+    for ok in (1795031192, None):
+        doc["run"]["build"]["source_date_epoch"] = ok
+        assert schema.check_doc(doc, "x") == []
+    doc["run"]["build"]["source_date_epoch"] = "1795031192"
+    assert schema.check_doc(doc, "x") == [
+        "x: run.build.source_date_epoch is not an integer"
+    ]

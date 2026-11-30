@@ -1,0 +1,55 @@
+# Explorer
+
+The `vpb-result` run format (`SCHEMA.md`): one file per run, one build on one
+setup with one config, with every rep of every cell and the facts that tell
+the setup apart (the Benchmark Fingerprint).
+
+Every VPB run writes its run files beside its `metrics.json`, in
+`<results>/<commit>/vpb-runs/`. The writer is `vpb_result.py` at the repo
+root; it reads the host, build and server facts every run carries. Its
+options:
+
+| Option | Records |
+|---|---|
+| `--data-set` | `official-ci`, `community` (default), `curated:<owner>` or `fork:<owner>/<repo>` |
+| `--ref` | the branch or tag of the commits (defaults to a `--commits` value that is not a SHA, else the checkout's branch) |
+| `--server-ssh` | the ssh target of a server on another host, so its host facts and binary are read there |
+| `--server-instance-type` | the type of a server on another host when it cannot be read there |
+| `--repository` | the builds' `owner/name` |
+| `--server-facts` | a server-facts file for a server on a host the client cannot ssh to: its entry for the commit gives the server's host facts, CPUs, binary sha256 and make arguments |
+| `--pair-id` | the pair id of the invocation's reps, the same for every build run back to back on one host pair (with `--runs N` the reps get `<id>.<run>`) |
+
+A server-facts file is written on the server's host at setup, once per build
+with that build's server running as it will for the benchmark:
+
+```
+python vpb_result.py server-facts server-facts.json --sha <commit> --host <server-ip> --port 6379 --peer <client-ip>
+```
+
+Run files written without server facts or a pair id get them with `rewrite`,
+which writes each file again into a new directory; files of one build and
+fingerprint join:
+
+```
+python vpb_result.py rewrite out/ <run files of one rep> --server-facts server-facts.json --pair-id <pair id>
+```
+
+## Checking run files
+
+```
+python -m dashboards.explorer check data/ --data-root data/ --metrics metrics.json
+```
+
+checks the format, the fingerprint and the identifier scan, and with
+`--data-root` that each run sits at `data/<data set>/<run id>.json`.
+
+| Path | What it is |
+|---|---|
+| `cli.py` | `check` |
+| `schema.py` | the `vpb-result` checks |
+| `cells.py` | the metric definitions, the summary of a cell's reps, the merge of two writes of one run |
+| `metrics.json` | the metric definitions and bars |
+| `fingerprint.py`, `fingerprint-fields.json` | the Benchmark Fingerprint and its field spec |
+| `idscan.py` | the identifier scan |
+
+Tests: `tests/test_explorer.py` and `tests/test_vpb_result.py`.
