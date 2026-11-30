@@ -1520,6 +1520,15 @@ lacks. `string-interning-ramp-speed` and `string-interning-converge` are
 placeholder names for knobs no build has yet. The fast set runs io-threads 1;
 `"io-threads": [1, 4]` runs both and doubles the time.
 
+`configs/string-interning-step.json` is the main-thread step bar on the same
+datasets: hash (load obj, wide and feat, FLUSHALL SYNC, load again), set (load
+perm and tag, DEL every key, reload perm under FLUSHALL SYNC twice, FLUSHALL
+ASYNC) and converge (load tag and fol with interning off, turn it on with the
+ramp and convergence knobs, read for 120 s), each with
+`latency-monitor-threshold 1`. Each group's last scenario records `LATENCY
+LATEST`, `INFO latencystats` and `INFO all` in `post_commands.json`, so a
+step over 1 ms and every step gauge a build reports are read from there.
+
 ## Server-side throughput and populate memory
 
 `valkey-benchmark --threads` stops on a 250 ms timer, so its client-side `rps`
