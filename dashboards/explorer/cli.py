@@ -5,6 +5,8 @@ build INPUT... --out DIR [--inline] [--metrics FILE]   site from run files, or d
 check PATH... [--data-root DIR] [--metrics FILE]      the format, the fingerprint and the identifier scan;
                                                        --data-root also checks each file's place in a results
                                                        repo, data/<data set>/<run id>.json
+publish --dataset NAME --repo DIR RUN_FILE...          check run files, copy them to DIR/data/NAME/, commit, and
+                                                       push to the site's branch (--branch, default seed)
 """
 
 import argparse
@@ -13,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
-from . import cells, idscan, schema, site
+from . import cells, idscan, publish, schema, site
 
 
 def _read(f: Path) -> Any:
@@ -91,6 +93,32 @@ def cmd_check(a) -> int:
     return 1 if errors or hits or not n else 0
 
 
+def cmd_publish(a) -> int:
+    try:
+        out = publish.publish(
+            a.runs,
+            a.dataset,
+            a.repo,
+            branch=a.branch,
+            remote=a.remote,
+            push=not a.no_push,
+            metrics_path=a.metrics,
+            site=a.site,
+        )
+    except publish.PublishError as e:
+        print(f"publish: nothing published\n{e}", file=sys.stderr)
+        return 1
+    print(
+        f"publish: {len(out['written'])} new and {len(out['unchanged'])} unchanged run files in "
+        f"data/{out['data_set']}/"
+        + (f", commit {out['commit']}" if out["commit"] else "")
+        + (f", pushed to {a.remote} {a.branch}" if out["pushed"] else "")
+    )
+    for link in out["links"]:
+        print(link)
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         prog="python -m dashboards.explorer",
@@ -125,5 +153,35 @@ def main(argv=None) -> int:
     c.add_argument(
         "--metrics", type=Path, default=cells.METRICS_PATH, help=metrics_help
     )
+    p = sub.add_parser(
+        "publish",
+        help="check run files and push them to a results repo's data/<data set>/",
+    )
+    p.add_argument("runs", nargs="+", type=Path, help="vpb-result run files")
+    p.add_argument(
+        "--dataset",
+        required=True,
+        help="lineage-<lineage>-<node>-<screen|certify>-<date>, pr-<repo>-<number>-<date> or "
+        "version-matrix-<span>-<date>; it becomes each run's data_set",
+    )
+    p.add_argument(
+        "--repo", required=True, type=Path, help="a local checkout of the results repo"
+    )
+    p.add_argument("--branch", default="seed", help="the branch the site is built from")
+    p.add_argument("--remote", default="origin")
+    p.add_argument(
+        "--no-push", action="store_true", help="commit in the checkout, push nothing"
+    )
+    p.add_argument(
+        "--metrics",
+        type=Path,
+        default=None,
+        help="metric definitions (default: the repo's metrics.json, else the explorer's)",
+    )
+    p.add_argument(
+        "--site",
+        default="https://xdk-amz.github.io/valkey-perf-results",
+        help="the site's URL, for the printed links",
+    )
     a = ap.parse_args(argv)
-    return {"build": cmd_build, "check": cmd_check}[a.cmd](a)
+    return {"build": cmd_build, "check": cmd_check, "publish": cmd_publish}[a.cmd](a)

@@ -2,16 +2,20 @@
 per run, or self-contained pages with all of it inlined (--inline, for a viewer that serves one file with no
 network)."""
 
+import html
 import json
 import re
 import shutil
+import subprocess
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import idscan
 from .fingerprint import SPEC_PATH
 
 WEB = Path(__file__).resolve().parent / "web"
+ROOT = WEB.parents[2]
+GITHUB_REMOTE = re.compile(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
 PAGES = ("index.html", "compare.html", "history.html")
 NAV = re.compile(r'\s*<nav class="views"[^>]*>.*?</nav>', re.S)
 
@@ -37,6 +41,39 @@ def manifest_entry(doc: Dict[str, Any]) -> Dict[str, Any]:
             "network_path": fp["network_path"],
         },
     }
+
+
+def pin() -> Optional[Tuple[str, str]]:
+    """(owner/name, commit) of the VPB checkout this site is built from, or None outside a git checkout."""
+
+    def git(*args):
+        try:
+            p = subprocess.run(
+                ["git", "-C", str(ROOT), *args],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        return p.stdout.strip() if p.returncode == 0 else ""
+
+    sha = git("rev-parse", "HEAD")
+    if not re.match(r"^[0-9a-f]{40}$", sha):
+        return None
+    m = GITHUB_REMOTE.search(git("remote", "get-url", "origin"))
+    return (m.group(1) if m else "valkey-io/valkey-perf-benchmark"), sha
+
+
+def _with_footer(page: str) -> str:
+    """The page with a footer naming the VPB commit it was built from."""
+    p = pin()
+    if not p:
+        return page
+    repo, sha = (html.escape(x) for x in p)
+    foot = (f'<footer class="pin">Built with <a href="https://github.com/{repo}/commit/{sha}">{repo} '
+            f'<span class="mono">{sha[:9]}</span></a></footer>\n')  # fmt: skip
+    return page.replace("</body>", foot + "</body>", 1)
 
 
 def _json(d: Any) -> str:
@@ -87,7 +124,9 @@ def write_site(
         for p in PAGES:
             dst = out / p
             dst.write_text(
-                _inline_page((WEB / p).read_text(encoding="utf-8"), docs, metrics),
+                _with_footer(
+                    _inline_page((WEB / p).read_text(encoding="utf-8"), docs, metrics)
+                ),
                 encoding="utf-8",
             )
             written.append(dst)
@@ -96,7 +135,12 @@ def write_site(
         if src.is_file():
             dst = out / src.relative_to(WEB)
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src, dst)
+            if src.name in PAGES and src.parent == WEB:
+                dst.write_text(
+                    _with_footer(src.read_text(encoding="utf-8")), encoding="utf-8"
+                )
+            else:
+                shutil.copyfile(src, dst)
             written.append(dst)
     shutil.copyfile(SPEC_PATH, out / SPEC_PATH.name)
     written.append(out / SPEC_PATH.name)

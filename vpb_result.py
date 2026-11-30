@@ -739,8 +739,9 @@ def add_arguments(p, ref: bool = True) -> None:
         "--data-set",
         default="community",
         type=_data_set,
-        help="data set of the run files: official-ci, community, curated:<owner> "
-        "or fork:<owner>/<repo> (default community)",
+        help="data set of the run files: official-ci, community, curated:<owner>, "
+        "fork:<owner>/<repo> or a published data set name (dashboards/explorer/README.md) "
+        "(default community)",
     )
     if ref:
         p.add_argument(

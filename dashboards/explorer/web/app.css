@@ -170,3 +170,5 @@ pre.fp-json { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14rem;
 .tabs .tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--ink); font-weight: 600; }
 .tabs .tab:hover { color: var(--ink); }
 .tabs .tab:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+footer.pin { padding: 0 var(--s5) var(--s5); color: var(--ink-2); font-size: 0.85em; }
+footer.pin a { color: inherit; }

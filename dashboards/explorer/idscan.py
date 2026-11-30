@@ -1,10 +1,11 @@
 """Identifier scan: fail when a file holds something that names a private host or account.
 
 Results go public, so a data file must hold no IP or MAC addresses, cloud resource or account ids, zones,
-UUIDs, private or cloud hostnames, e-mail addresses, local home paths or key file names, and every link must
-point at a public host on the allowlist.
+UUIDs, private or cloud hostnames, e-mail addresses, local home paths, key file names or private project names,
+and every link must point at a public host on the allowlist.
 """
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -53,6 +54,26 @@ ALLOW = {"127.0.0.1", "0.0.0.0"}
 ALLOW_RX = re.compile(r"^(?:0+|10+)$")
 
 
+# Private project names that must not reach a public file, given as the sha256 of the lowercase word so the list
+# itself names nothing. A word matches anywhere inside a run of letters, in any case.
+PRIVATE_WORDS = {
+    9: "562ac259fc9f66a9f91cf1a2f3ecc4b56e3e5031c4684cd620e1cb73064f7658",
+    8: "0beff421e097955f66d09dc5d52ef02da5aa3523717040039e6f469e078770ee",
+}
+LETTERS = re.compile(r"[a-z]{%d,}" % min(PRIVATE_WORDS))
+
+
+def private_words(text: str):
+    """(offset, word) of every private project name in text."""
+    low = text.lower()
+    for m in LETTERS.finditer(low):
+        run = m.group(0)
+        for n, digest in PRIVATE_WORDS.items():
+            for i in range(len(run) - n + 1):
+                if hashlib.sha256(run[i : i + n].encode()).hexdigest() == digest:
+                    yield m.start() + i, text[m.start() + i : m.start() + i + n]
+
+
 def _public(host: str) -> bool:
     host = host.split("@")[-1].split(":")[0].lower()
     return any(host == h or host.endswith("." + h) for h in PUBLIC_HOSTS)
@@ -66,6 +87,8 @@ def scan(path: Path):
             if m.group(0) in ALLOW or ALLOW_RX.match(m.group(0)):
                 continue
             yield f"{path}:{line(m.start())}: {name}: {m.group(0)}"
+    for pos, word in private_words(text):
+        yield f"{path}:{line(pos)}: private project name: {word}"
     for m in LINK.finditer(text):
         if not _public(m.group(1)):
             yield f"{path}:{line(m.start())}: link to a host off the allowlist: {m.group(0)}"

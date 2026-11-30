@@ -50,8 +50,15 @@ FINGERPRINT_KEYS = {
 }
 SHAPE_KEYS = {"type", "encoding", "size", "size_unit"}
 SUMMARY_KEYS = {"median", "min", "max", "cv"}
+# Published data sets, one directory each: lineage-<lineage>-<node>-<screen|certify>-<date>,
+# pr-<repo>-<number>-<date> and version-matrix-<span>-<date>, lowercase, the date as YYYY-MM-DD.
+NAMED_DATA_SET = re.compile(
+    r"^(?:lineage-[a-z0-9][a-z0-9._-]*-(?:screen|certify)|pr-[a-z0-9][a-z0-9._-]*-\d+"
+    r"|version-matrix-[a-z0-9][a-z0-9._-]*)-\d{4}-\d{2}-\d{2}$"
+)
 DATA_SET = re.compile(
-    r"^(?:official-ci|community|curated:[\w.-]+|fork:[\w.-]+/[\w.-]+)$"
+    r"^(?:official-ci|community|curated:[\w.-]+|fork:[\w.-]+/[\w.-]+)$|"
+    + NAMED_DATA_SET.pattern
 )
 RUN_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 SHA = re.compile(r"^[0-9a-f]{40}$")

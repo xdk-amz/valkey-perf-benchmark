@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from dashboards.explorer import cells, cli, fingerprint, idscan, schema
+from dashboards.explorer import cells, cli, fingerprint, idscan, publish, schema, site
 
 HERE = Path(__file__).resolve().parent
 FIX = HERE / "fixtures" / "explorer"
@@ -819,3 +819,156 @@ def test_history_releases_collect_every_tag_in_version_order(tmp_path):
     assert [x[0] for x in got["ci"]["commits"]] == [
         "6c11c7fb2"
     ]  # a branch is not a release
+
+
+# ---------- publish ----------
+def git(cwd, *args):
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def results_repo(tmp_path):
+    """A results repo as a bare remote with a seed branch, and a checkout of it."""
+    bare, work = tmp_path / "remote.git", tmp_path / "results"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "seed", str(bare)], check=True)
+    subprocess.run(
+        ["git", "clone", "-q", str(bare), str(work)], check=True, capture_output=True
+    )
+    git(work, "config", "user.name", "t")
+    git(work, "config", "user.email", "t@example.invalid")
+    git(work, "checkout", "-q", "-b", "seed")
+    (work / "metrics.json").write_text(
+        json.dumps({"schema": "vpb-metrics", "metrics": cells.METRICS})
+    )
+    git(work, "add", "metrics.json")
+    git(work, "commit", "-q", "-m", "seed")
+    git(work, "push", "-q", "origin", "seed")
+    return bare, work
+
+
+LINEAGE = "lineage-intern-017-screen-2026-11-30"
+
+
+def test_named_data_sets():
+    for ok in (LINEAGE, "lineage-superset-jobs-g3-certify-2026-12-01", "pr-valkey-4959-2026-11-30",
+               "version-matrix-7.2-9.2-2026-11-25"):  # fmt: skip
+        assert schema.NAMED_DATA_SET.match(ok) and schema.DATA_SET.match(ok), ok
+        assert schema.data_set_dir(ok) == ok
+    for bad in ("lineage-intern-017-2026-11-30", "pr-valkey-2026-11-30", "version-matrix-2026-11-25",
+                "Lineage-a-screen-2026-11-30", "lineage-a-screen-2026-11-30/x", "curated:xdk-amz"):  # fmt: skip
+        assert not schema.NAMED_DATA_SET.match(bad), bad
+
+
+def test_idscan_rejects_private_project_names(tmp_path):
+    import base64
+
+    words = base64.b64decode("cmF0YXRvc2tyIG9mZmJlbmNo").decode().split()
+    f = tmp_path / "x.json"
+    f.write_text(
+        json.dumps(
+            {
+                "a": f"{words[0].upper()}-matrix",
+                "b": f"x{words[1]}y",
+                "c": words[0][:-1],
+            }
+        )
+    )
+    hits = list(idscan.scan(f))
+    assert [h.split(": ", 1)[1] for h in hits] == [
+        f"private project name: {words[0].upper()}",
+        f"private project name: {words[1]}",
+    ]
+
+
+def test_publish_checks_copies_commits_and_pushes(tmp_path):
+    bare, work = results_repo(tmp_path)
+    runs = [unzip(CI1, tmp_path), unzip(CI9, tmp_path)]
+    assert (
+        cli.main(
+            ["publish", "--dataset", LINEAGE, "--repo", str(work), *map(str, runs)]
+        )
+        == 0
+    )
+    head = git(bare, "rev-parse", "seed")
+    assert git(work, "rev-parse", "HEAD") == head and "Signed-off-by: t" in git(
+        bare, "log", "-1", "--format=%B", "seed"
+    )
+    files = git(bare, "ls-tree", "-r", "--name-only", "seed").split()
+    assert sorted(files) == [
+        "data/" + LINEAGE + "/" + i + ".json" for i in sorted([CI1_ID, CI9_ID])
+    ] + ["metrics.json"]
+    doc = json.loads((work / "data" / LINEAGE / f"{CI1_ID}.json").read_text())
+    assert doc["run"]["data_set"] == LINEAGE and schema.check_doc(doc, "x") == []
+    assert doc["run"]["fingerprint"]["hash"] == load(CI1)["run"]["fingerprint"]["hash"]
+    assert (
+        cli.main(["check", str(work / "data"), "--data-root", str(work / "data")]) == 0
+    )
+    # the same runs again: nothing new, no commit
+    out = publish.publish(runs, LINEAGE, work)
+    assert (out["written"], out["commit"], len(out["unchanged"])) == ([], None, 2)
+    assert out["links"][-1].endswith(f"compare.html#a={CI1_ID}&b={CI9_ID}")
+    assert git(bare, "rev-parse", "seed") == head
+
+
+@pytest.mark.parametrize(
+    "what",
+    ["address", "dataset", "not a run", "changed run", "in another data set"],
+)
+def test_publish_refuses_and_writes_nothing(tmp_path, what):
+    bare, work = results_repo(tmp_path)
+    f, ds = unzip(CI1, tmp_path), LINEAGE
+    if what == "address":
+        doc = load(CI1)
+        doc["run"]["reproduce"] += " --target-ip 10.1.2.3"
+        f.write_text(json.dumps(doc))
+    elif what == "dataset":
+        ds = "community"
+    elif what == "not a run":
+        f.write_text("[]")
+    elif what == "changed run":
+        assert publish.publish([f], ds, work)["pushed"]
+        doc = load(CI1)
+        doc["run"]["reproduce"] += " --runs 2"
+        f.write_text(json.dumps(doc))
+    else:
+        assert publish.publish([f], "pr-valkey-4959-2026-11-30", work)["pushed"]
+    head = git(bare, "rev-parse", "seed")
+    assert cli.main(["publish", "--dataset", ds, "--repo", str(work), str(f)]) == 1
+    assert (
+        git(bare, "rev-parse", "seed") == head
+        and git(work, "status", "--porcelain") == ""
+    )
+
+
+def test_publish_without_push_commits_only(tmp_path):
+    bare, work = results_repo(tmp_path)
+    head = git(bare, "rev-parse", "seed")
+    out = publish.publish([unzip(CI1, tmp_path)], LINEAGE, work, push=False)
+    assert out["commit"] == git(work, "rev-parse", "HEAD") and not out["pushed"]
+    assert git(bare, "rev-parse", "seed") == head
+
+
+def test_pages_name_the_vpb_commit_they_were_built_from(tmp_path):
+    out = tmp_path / "site"
+    assert cli.main(["build", str(unzip(CI1, tmp_path)), "--out", str(out)]) == 0
+    repo, sha = site.pin()
+    for p in ("index.html", "compare.html", "history.html"):
+        page = (out / p).read_text()
+        assert (
+            f'href="https://github.com/{repo}/commit/{sha}"' in page
+            and page.count('class="pin"') == 1
+        )
+    assert (
+        cli.main(
+            [
+                "build",
+                str(unzip(CI1, tmp_path)),
+                "--out",
+                str(tmp_path / "i"),
+                "--inline",
+            ]
+        )
+        == 0
+    )
+    assert sha[:9] in (tmp_path / "i" / "compare.html").read_text()
