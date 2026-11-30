@@ -161,3 +161,19 @@ class TestVerdicts:
         cache = out["shapes"]["cache10"]
         assert cache["memory"]["cache0"]["capture_pct"] == 50.0
         assert set(out["shapes"]["dedup"]["throughput"]) == {"dedup", "dedup-write"}
+
+
+def test_step_config_is_valid_and_reads_latency_after_each_group():
+    import json
+
+    import benchmark
+
+    path = "configs/string-interning-step.json"
+    for cfg in benchmark.load_configs(path):
+        benchmark.validate_config(cfg)
+    groups = json.load(open(path))[0]["test_groups"]
+    assert [g["group"] for g in groups] == [1, 2, 3]
+    for g in groups:
+        assert g["scenarios"][0]["configs"]["latency-monitor-threshold"] == "1"
+        assert "LATENCY LATEST" in g["scenarios"][-1]["post_commands"]
+        assert all("post_commands" not in s for s in g["scenarios"][:-1])
