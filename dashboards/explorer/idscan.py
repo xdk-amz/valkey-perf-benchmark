@@ -52,6 +52,9 @@ PUBLIC_HOSTS = (
 # command lines (set:a:000000000000) are 12 digits of zeros or a 1 and zeros.
 ALLOW = {"127.0.0.1", "0.0.0.0"}
 ALLOW_RX = re.compile(r"^(?:0+|10+)$")
+# A zero-padded key index after a short key prefix (OBJECT ENCODING t:000000000678) is a key name, not an account
+# id: at least four leading zeros, right after one to eight letters and a colon.
+KEY_INDEX = re.compile(r"(?<![\w.])[A-Za-z]{1,8}:$")
 
 
 # Private project names that must not reach a public file, given as the sha256 of the lowercase word so the list
@@ -85,6 +88,10 @@ def scan(path: Path):
     for name, rx in PATTERNS.items():
         for m in rx.finditer(text):
             if m.group(0) in ALLOW or ALLOW_RX.match(m.group(0)):
+                continue
+            if name == "cloud account id" and m.group(0).startswith("0000") and KEY_INDEX.search(
+                text, max(0, m.start() - 9), m.start()
+            ):
                 continue
             yield f"{path}:{line(m.start())}: {name}: {m.group(0)}"
     for pos, word in private_words(text):
