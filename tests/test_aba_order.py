@@ -30,3 +30,11 @@ def test_certification_is_aba_once():
 
 def test_rotate_order_unchanged():
     assert seq(["A", "B"], 3, 0, order="rotate") == "A1 B1 B2 A2 A3 B3"
+
+
+def test_kind_argument_defaults_to_other_and_takes_the_four_kinds():
+    p = argparse.ArgumentParser()
+    M.add_arguments(p)
+    assert p.parse_args([]).kind == "other"
+    for k in ("screen", "certify", "recheck", "other"):
+        assert p.parse_args(["--kind", k]).kind == k

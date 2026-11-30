@@ -709,6 +709,7 @@ class Runner:
             "generator": cell["generator"],
             "point": cell["point"],
             "window_order_slot": slot,
+            "kind": getattr(self.args, "kind", "other"),
             "window_rtt_ms": self.rtt_ms,
         }
         self.stop_server()
@@ -943,6 +944,9 @@ class Runner:
             "gates": self.gates,
             "verdict_rules": self.rules,
             "cells": len(cells),
+            "kind": self.args.kind,
+            "order": getattr(self.args, "order", "rotate"),
+            "aba_rounds": self.args.aba_rounds if getattr(self.args, "order", "rotate") == "aba" else None,
         }
         (self.out / "manifest.json").write_text(
             json.dumps(self.manifest, indent=1) + "\n"
@@ -1151,6 +1155,12 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         type=int,
         default=3,
         help="B groups per cell with --order aba (3 for a screen, 1 for certification)",
+    )
+    p.add_argument(
+        "--kind",
+        choices=("screen", "certify", "recheck", "other"),
+        default="other",
+        help="what the run is for, recorded in manifest.json and on every metrics row",
     )
 
 
