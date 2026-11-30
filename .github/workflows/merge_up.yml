@@ -1,0 +1,158 @@
+name: Merge up valkey-io main
+
+# Keeps explorer-main merged up to valkey-io main. A merge commit, never a rebase, so the line's SHAs stay valid
+# for recorded run.harness.sha. The merge goes to a merge-up/* branch, the four CI workflows run on it, and only
+# when all four pass does explorer-main fast-forward to it. A conflict, a CI failure or a private project name
+# fails this run and changes nothing.
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+    inputs:
+      upstream:
+        description: "Repository to merge from (owner/name)"
+        required: false
+        default: "valkey-io/valkey-perf-benchmark"
+      upstream_ref:
+        description: "Branch of it to merge"
+        required: false
+        default: "main"
+      dry_run:
+        description: "Merge and run CI, but leave explorer-main and the results site alone"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: merge-up
+  cancel-in-progress: false
+
+env:
+  LINE: explorer-main
+  UPSTREAM: ${{ inputs.upstream || 'valkey-io/valkey-perf-benchmark' }}
+  UPSTREAM_REF: ${{ inputs.upstream_ref || 'main' }}
+  DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+  RESULTS: xdk-amz/valkey-perf-results
+  CI_WORKFLOWS: "check_format.yml tests.yml cluster_tls.yml basic.yml"
+
+jobs:
+  merge-up:
+    if: github.repository == 'xdk-amz/valkey-perf-benchmark'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.LINE }}
+          fetch-depth: 0
+
+      - name: Merge
+        id: merge
+        run: |
+          git fetch -q "https://github.com/$UPSTREAM.git" "$UPSTREAM_REF"
+          up=$(git rev-parse FETCH_HEAD)
+          line=$(git rev-parse HEAD)
+          echo "line=$line" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "$up" "$line"; then
+            echo "$LINE ${line:0:9} already has $UPSTREAM $UPSTREAM_REF ${up:0:9}" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "merge=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git -c user.name="Dante Knowles" -c user.email="xdk@amazon.com" \
+            merge --no-ff --signoff -m "Merge valkey-io main ${up:0:9} into $LINE" "$up" || {
+            echo "Merging ${up:0:9} into $LINE conflicts:" | tee -a "$GITHUB_STEP_SUMMARY"
+            git diff --name-only --diff-filter=U | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          merge=$(git rev-parse HEAD)
+          echo "up=$up" >> "$GITHUB_OUTPUT"
+          echo "merge=$merge" >> "$GITHUB_OUTPUT"
+          echo "scratch=merge-up/${up:0:12}-${merge:0:9}" >> "$GITHUB_OUTPUT"
+
+      - name: Scan for private project names
+        if: steps.merge.outputs.merge != ''
+        env:
+          LINE_SHA: ${{ steps.merge.outputs.line }}
+        run: |
+          git log --format=%B "$LINE_SHA..HEAD" > "$RUNNER_TEMP/messages"
+          python3 - "$RUNNER_TEMP/messages" <<'EOF'
+          import subprocess, sys
+          from pathlib import Path
+          from dashboards.explorer import idscan
+          names = subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines()
+          hits = [f"path {n}" for n in names if any(idscan.private_words(n))]
+          for n in names + [sys.argv[1]]:
+              p = Path(n)
+              if p.is_file():
+                  hits += [f"{n}: line {t.count(chr(10), 0, i) + 1}" for t in [p.read_text(errors="replace")]
+                           for i, _ in idscan.private_words(t)]
+          if hits:
+              print("private project names in the merge:\n" + "\n".join(hits[:20]))
+              sys.exit(1)
+          EOF
+
+      - name: Push the merge and run CI on it
+        if: steps.merge.outputs.merge != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE: ${{ steps.merge.outputs.merge }}
+          SCRATCH: ${{ steps.merge.outputs.scratch }}
+        run: |
+          git push -q origin "$MERGE:refs/heads/$SCRATCH"
+          # a push made with this workflow's token starts no workflows, so CI is dispatched on the branch
+          for w in $CI_WORKFLOWS; do gh workflow run "$w" --ref "$SCRATCH"; done
+          echo "Merged as ${MERGE:0:9} on $SCRATCH, CI dispatched" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Wait for CI
+        if: steps.merge.outputs.merge != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE: ${{ steps.merge.outputs.merge }}
+        run: |
+          # the four workflows by name, as gh run list reports them, newest run of each
+          want=$(printf '%s\n' "Python Format checker" "Unit Tests" "Cluster TLS Benchmark Test" "Valkey Benchmark Tests" | sort)
+          for i in $(seq 1 270); do
+            sleep 30
+            runs=$(gh run list --commit "$MERGE" --event workflow_dispatch -L 50 \
+              --json workflowName,status,conclusion -q '.[] | "\(.workflowName)\t\(.status)\t\(.conclusion)"' \
+              | awk -F'\t' '!seen[$1]++' | sort)
+            have=$(echo "$runs" | awk -F'\t' 'NF {print $1}' | sort)
+            [ "$have" = "$want" ] || continue
+            if echo "$runs" | awk -F'\t' '$2 != "completed"' | grep -q .; then continue; fi
+            echo "$runs" | tr '\t' ' ' | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+            if echo "$runs" | awk -F'\t' '$3 != "success"' | grep -q .; then
+              echo "CI failed on ${MERGE:0:9}, $LINE unchanged" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            exit 0
+          done
+          echo "CI did not finish on ${MERGE:0:9}" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: Fast-forward explorer-main
+        if: steps.merge.outputs.merge != '' && env.DRY_RUN != 'true'
+        env:
+          MERGE: ${{ steps.merge.outputs.merge }}
+          LINE_SHA: ${{ steps.merge.outputs.line }}
+        run: |
+          git push -q origin "$MERGE:refs/heads/$LINE"
+          echo "$LINE ${LINE_SHA:0:9} -> ${MERGE:0:9}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Ask the results site to repin
+        if: steps.merge.outputs.merge != '' && env.DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RESULTS_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "No RESULTS_DISPATCH_TOKEN: $RESULTS repins on its scheduled check" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh workflow run pages.yml -R "$RESULTS" --ref seed
+          echo "Asked $RESULTS to repin" | tee -a "$GITHUB_STEP_SUMMARY"
