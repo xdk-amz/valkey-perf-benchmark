@@ -191,11 +191,14 @@ run sits between two A runs, odd groups start with B, and B1..BK rotate by one
 each round. Every slot is one run of one build on a fresh server, with the
 reload and warm-up its scenarios set. Each build keeps one run file in
 `<results-dir>/<sha>/vpb-runs/`, with the label as its ref; an anchor run and
-the runs right after it share a pair id. `<results-dir>/order.json` lists the
-kind (`--kind screen|certify|recheck|other`), order, rounds, builds and every
-slot, and the kind, slot and rep are on every metrics row, per-second sample and post command
-result; a later
-invocation with the same `--results-dir` adds its slots as the next attempt.
+the runs right after it share a pair id. `<results-dir>/order.json` lists every
+invocation (attempt, kind from `--kind screen|certify|recheck|other`, order,
+rounds or reps, builds, groups and scenarios), every build and every slot, and
+the kind, slot and rep are on every metrics row, per-second sample and post
+command result. A later invocation with the same `--results-dir` adds its slots
+as the next attempt; the top-level kind, order and rounds stay the first
+invocation's, so a rerun in another scheme never changes what the session says
+it was.
 
 ## Benchmark Comparison and Analysis
 

@@ -169,3 +169,47 @@ def test_scenario_config_runs_each_group_in_aba_order(tmp_path, monkeypatch):
     assert (
         len(m["slots"]) == 9 and [s["attempt"] for s in m["slots"]] == [1] * 6 + [2] * 3
     )
+
+
+def test_order_json_keeps_the_first_scheme_and_lists_every_invocation(
+    tmp_path, monkeypatch
+):
+    import json
+
+    import benchmark
+
+    monkeypatch.setattr(benchmark, "run_benchmark_matrix", lambda **kw: None)
+    for label in ("unstable", "node"):
+        (tmp_path / label / "src").mkdir(parents=True)
+    a = argparse.Namespace(
+        build=[
+            f"unstable={'a' * 40}:{tmp_path}/unstable/src/valkey-server",
+            f"node={'b' * 40}:{tmp_path}/node/src/valkey-server",
+        ],
+        order="aba",
+        aba_rounds=1,
+        runs=1,
+        kind="certify",
+        pair_id=None,
+        results_dir=tmp_path / "out",
+        config="configs/x.json",
+    )
+    a.results_dir.mkdir()
+    cfg = {
+        "test_groups": [
+            {"group": 1, "scenarios": [{"id": "s1"}]},
+            {"group": 3, "scenarios": [{"id": "s3"}, {"id": "s4"}]},
+        ]
+    }
+    benchmark.run_build_order(cfg, a)  # certification: A B A
+    a.aba_rounds = 3  # a rerun of one cell in the screen scheme
+    benchmark.run_build_order(dict(cfg, groups_to_run={3}, scenario_filter={"s4"}), a)
+    m = json.loads((a.results_dir / "order.json").read_text())
+    assert (m["kind"], m["order"], m["aba_rounds"]) == ("certify", "aba", 1)
+    assert [
+        (i["attempt"], i["aba_rounds"], i["groups"], i["scenarios"])
+        for i in m["invocations"]
+    ] == [(1, 1, [1, 3], None), (2, 3, [3], ["s4"])]
+    assert all(i["finished"] for i in m["invocations"])
+    assert [b["label"] for b in m["builds"]] == ["unstable", "node"]
+    assert [s["attempt"] for s in m["slots"]] == [1] * 6 + [2] * 7

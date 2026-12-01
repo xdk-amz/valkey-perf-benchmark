@@ -1033,10 +1033,13 @@ def run_build_order(cfg: dict, args: argparse.Namespace, module_path=None) -> No
     and every slot is one benchmark run of one build on a fresh server, with the reload and warm-up its
     scenarios set. A build's tree is its binary's ../..; its label is the run file's ref. Each build
     keeps one run file in <results-dir>/<sha>/vpb-runs/, whose reps carry pair ids: an anchor run and
-    the runs right after it share one. <results-dir>/order.json records kind, order, rounds, builds
-    and every slot's unit, build, rep, pair, attempt and times; --kind, the slot and the rep are also on
-    every metrics row and post command result. A later invocation with the same --results-dir adds its
-    slots as the next attempt and continues each build's rep numbers in each group, as its run files do.
+    the runs right after it share one. <results-dir>/order.json records every invocation (its attempt,
+    kind, order, rounds or reps, builds, groups and scenarios), every build, and every slot's unit, build,
+    rep, pair, attempt and times; its top-level kind, order, aba_rounds and reps are the first
+    invocation's (the primary pass), so a rerun in another scheme never changes them. --kind, the slot
+    and the rep are also on every metrics row and post command result. A later invocation with the same
+    --results-dir adds its slots as the next attempt and continues each build's rep numbers in each
+    group, as its run files do.
     """
     builds = [matrix_runner.parse_build(b) for b in args.build]
     anchor = builds[0][0]
@@ -1054,13 +1057,33 @@ def run_build_order(cfg: dict, args: argparse.Namespace, module_path=None) -> No
         done[(s["unit"], s["build"])] = max(
             done.get((s["unit"], s["build"]), 0), s["rep"]
         )
-    manifest = {
+    scheme = {
         "kind": getattr(args, "kind", "other"),
         "order": order,
         "aba_rounds": rounds if order == "aba" else None,
         "reps": args.runs if order != "aba" else None,
-        "config": str(args.config),
-        "builds": [{"label": b[0], "sha": b[1]} for b in builds],
+    }
+    invocation = {
+        "attempt": attempt,
+        **scheme,
+        "builds": [b[0] for b in builds],
+        "groups": selected_groups(cfg),
+        "scenarios": (
+            sorted(cfg["scenario_filter"]) if cfg.get("scenario_filter") else None
+        ),
+        "started": vpb_result.now(),
+        "finished": None,
+    }
+    known = {b["label"]: b for b in old.get("builds", [])}
+    for label, sha, _ in builds:
+        known.setdefault(label, {"label": label, "sha": sha})
+    # the top-level scheme is the first invocation's (the primary pass); every invocation, reruns with another
+    # scheme included, is in invocations, and each slot names its attempt
+    manifest = {
+        **({k: old[k] for k in scheme} if old else scheme),
+        "config": old.get("config", str(args.config)),
+        "builds": list(known.values()),
+        "invocations": old.get("invocations", []) + [invocation],
         "slots": old.get("slots", []),
     }
     for ci, gid in enumerate(selected_groups(cfg)):
@@ -1097,6 +1120,7 @@ def run_build_order(cfg: dict, args: argparse.Namespace, module_path=None) -> No
             )
             rec["finished"] = vpb_result.now()
             manifest["slots"].append(rec)
+            invocation["finished"] = rec["finished"]
             (out / "order.json").write_text(json.dumps(manifest, indent=1) + "\n")
 
 
