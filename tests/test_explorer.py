@@ -11,13 +11,23 @@ import copy
 import gzip
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from dashboards.explorer import cells, cli, fingerprint, idscan, publish, schema, site
+from dashboards.explorer import (
+    cells,
+    cli,
+    fingerprint,
+    idscan,
+    keynames,
+    publish,
+    schema,
+    site,
+)
 
 HERE = Path(__file__).resolve().parent
 FIX = HERE / "fixtures" / "explorer"
@@ -178,23 +188,91 @@ def test_idscan_flags_internal_identifiers_and_allows_key_names(tmp_path):
     assert len(hits) == 2 and "IPv4" in hits[0] and "cloud resource id" in hits[1]
 
 
-def test_idscan_allows_zero_padded_key_indexes_but_not_account_ids(tmp_path):
-    keys = [
-        "OBJECT ENCODING t:000000000678",
-        "g:000000005110",
-        "SMEMBERS set:a:000000000007",
-        "s:000099999999",
-    ]
-    ids = ["987654321098", "acct 000000000678", "x:123456789012", "account:000012345678", "acct:000012345678",
-           "id:000012345678", "aws:000012345678", "T:000012345678", "xa:000012345678", "1a:000012345678",
-           "a.b:000012345678"]  # fmt: skip
-    f = tmp_path / "x.json"
-    f.write_text(json.dumps({"keys": keys, "ids": ids}))
-    hits = list(idscan.scan(f))
-    assert all("cloud account id" in h for h in hits)
-    assert [h.rsplit(": ", 1)[1] for h in hits] == [
-        i.split()[-1].split(":")[-1] for i in ids
-    ]
+def account_hits(tmp_path, texts):
+    """Per text, the 12-digit numbers the scan flags as account ids."""
+    out = []
+    for n, text in enumerate(texts):
+        f = tmp_path / f"t{n}.json"
+        f.write_text(json.dumps({"x": text}))
+        out.append(
+            [h.rsplit(": ", 1)[1] for h in idscan.scan(f) if "cloud account id" in h]
+        )
+    return out
+
+
+def compiled_key_prefixes():
+    """Every key prefix the shipped configs compile to, set and matrix scenarios included."""
+    import benchmark
+    import config_loader
+
+    found = set()
+
+    def walk(o):
+        if isinstance(o, dict):
+            found.update(
+                v for k, v in o.items() if k == "key_prefix" and isinstance(v, str)
+            )
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+
+    root = HERE.parent / "configs"
+    for f in sorted(root.glob("*.json")):
+        walk(benchmark.load_configs(str(f)))
+    for prof in sorted((root / "matrix" / "profiles").glob("*.json")):
+        walk(
+            config_loader.load(
+                str(root / "matrix" / "perf-matrix.json"), profile=prof.stem
+            )
+        )
+    return found
+
+
+def test_idscan_passes_every_key_name_vpb_builds(tmp_path):
+    import generators
+    import preload
+
+    prefixes = compiled_key_prefixes() | set(keynames.KEY_PREFIXES)
+    assert {"set:a:", "set:b:", "key:"} <= prefixes
+    builders = [preload.key_name, generators.get("valkey-benchmark").key_name]
+    indexes = (0, 7, 5110, 99999999, 10**12 - 1)
+    keys = [b(p, i) for p in sorted(prefixes) for b in builders for i in indexes]
+    assert all(k[-keynames.INDEX_DIGITS :].isdigit() for k in keys)
+    assert account_hits(
+        tmp_path, [" ".join(keys), f"SISMEMBER {keys[0]} m000000000007"]
+    ) == [[], []]
+    # a prefix that ends in the separator and could put its index in an account id's place is listed
+    assert {p for p in prefixes if p.endswith(keynames.SEPARATOR)} <= set(
+        keynames.KEY_PREFIXES
+    )
+
+
+def test_idscan_flags_near_misses_of_key_names(tmp_path):
+    texts = {
+        "bare id": "987654321098",
+        "word before": "acct 000000000678",
+        "unknown prefix": "x:123456789012",
+        "one-letter prefix, not VPB's": "OBJECT ENCODING t:000000000678",
+        "another": "g:000000005110",
+        "and another": "s:000099999999",
+        "unknown side": "set:c:000012345678",
+        "account": "account:000012345678",
+        "acct": "acct:000012345678",
+        "id": "id:000012345678",
+        "owner": "owner:000012345678",
+        "aws": "aws:000012345678",
+        "upper case": "SET:A:000012345678",
+        "text before the prefix": "xset:a:000012345678",
+        "segment after the index": "set:a:000012345678:1",
+        "segment before the index": "set:a:1:000012345678",
+        "in a URL": "https://example.invalid/set:a:000012345678",
+        "in an ARN": "arn:aws:iam::000012345678:role/x",
+    }
+    hits = account_hits(tmp_path, list(texts.values()))
+    for (what, text), got in zip(texts.items(), hits):
+        assert got == re.findall(r"\d{12}", text), (what, got)
 
 
 def test_fixtures_hold_no_internal_identifiers(tmp_path):

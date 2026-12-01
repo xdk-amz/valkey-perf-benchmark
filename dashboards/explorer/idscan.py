@@ -9,6 +9,8 @@ import hashlib
 import re
 from pathlib import Path
 
+from . import keynames
+
 PATTERNS = {
     "IPv4 address": re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])"),
     "IPv6 address": re.compile(
@@ -52,10 +54,10 @@ PUBLIC_HOSTS = (
 # command lines (set:a:000000000000) are 12 digits of zeros or a 1 and zeros.
 ALLOW = {"127.0.0.1", "0.0.0.0"}
 ALLOW_RX = re.compile(r"^(?:0+|10+)$")
-# A zero-padded key index (OBJECT ENCODING t:000000000678, members of set:a:) is a key name, not an account id:
-# at least four leading zeros, right after a one-letter key prefix and a colon at the start of a token. Only one
-# letter, because every key index VPB writes uses one, and a word (account:, acct:, owner:, id:) may hold a real id.
-KEY_INDEX = re.compile(r"(?:^|[^\w.])[a-z]:$")
+# A 12-digit number passes as an account id only when its whole token is one of VPB's own key names
+# (keynames.is_key_name): a listed prefix and the padded index, nothing before or after it. A token is a run of
+# text between spaces, quotes and punctuation that cannot be part of a key name.
+TOKEN_STOP = re.compile(r"[\s\"'`,;()\[\]<>=|\\]")
 
 
 # Private project names that must not reach a public file, given as the sha256 of the lowercase word so the list
@@ -83,6 +85,15 @@ def _public(host: str) -> bool:
     return any(host == h or host.endswith("." + h) for h in PUBLIC_HOSTS)
 
 
+def _token(text: str, start: int, end: int) -> str:
+    """The token of text around [start, end)."""
+    while start > 0 and not TOKEN_STOP.match(text[start - 1]):
+        start -= 1
+    while end < len(text) and not TOKEN_STOP.match(text[end]):
+        end += 1
+    return text[start:end]
+
+
 def scan(path: Path):
     text = path.read_text(encoding="utf-8", errors="replace")
     line = lambda pos: text.count("\n", 0, pos) + 1  # noqa: E731
@@ -90,10 +101,8 @@ def scan(path: Path):
         for m in rx.finditer(text):
             if m.group(0) in ALLOW or ALLOW_RX.match(m.group(0)):
                 continue
-            if (
-                name == "cloud account id"
-                and m.group(0).startswith("0000")
-                and KEY_INDEX.search(text[max(0, m.start() - 3) : m.start()])
+            if name == "cloud account id" and keynames.is_key_name(
+                _token(text, m.start(), m.end())
             ):
                 continue
             yield f"{path}:{line(m.start())}: {name}: {m.group(0)}"

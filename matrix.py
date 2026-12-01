@@ -38,6 +38,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 import generators
+from dashboards.explorer import keynames
 
 ORIGIN_FIELD = "matrix_origin"
 
@@ -68,8 +69,8 @@ PROFILE_KEYS = {"name", "description", "run", "values", "scenarios", "id"}
 PARAMETER_TYPES = {"int", "real", "bool", "enum", "range", "map", "shapes", "str"}
 PRELOAD_TYPES = {"string", "hash", "list", "set", "zset", "stream"}
 SELECTORS = {"index", "random_existing", "new", "missing"}
-KEY_BASE = "key:"
-HASH_TAG = "{mk}"
+KEY_BASE = keynames.KEY_BASE
+HASH_TAG = keynames.HASH_TAG
 
 # Run-wide parameters every cell carries (the template parameters come from
 # each template's "uses").

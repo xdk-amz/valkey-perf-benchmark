@@ -17,9 +17,11 @@ key.
 import time
 from typing import Any, Dict, List, Optional, Set
 
-# Members are written into the same 12-digit slot valkey-benchmark fills for
-# __rand_int__, so "m" + __rand_int__ in a command hits "m%012d" members.
-INDEX_DIGITS = 12
+from dashboards.explorer import keynames
+
+# Members are written into the same padded slot valkey-benchmark fills for
+# __rand_int__, so "m" + __rand_int__ in a command hits "m<padded index>" members.
+INDEX_DIGITS = keynames.INDEX_DIGITS
 
 PRELOAD_TYPES = ("set",)
 
@@ -50,7 +52,7 @@ local ttl_seconds, ttl_count = tonumber(ARGV[7]), tonumber(ARGV[8])
 local per_call = tonumber(ARGV[9])
 local members = {}
 for i = 0, count - 1 do
-  members[#members + 1] = prefix .. string.format('%012d', start + i)
+  members[#members + 1] = prefix .. string.format('__INDEX_FORMAT__', start + i)
 end
 local volatile = {}
 for i = 0, ttl_count - 1 do
@@ -58,7 +60,7 @@ for i = 0, ttl_count - 1 do
 end
 local added, expired = 0, 0
 for k = first, last - 1 do
-  local key = key_prefix .. string.format('%012d', k)
+  local key = key_prefix .. string.format('__INDEX_FORMAT__', k)
   for s = 1, #members, per_call do
     added = added + redis.call('SADD', key, unpack(members, s, math.min(s + per_call - 1, #members)))
   end
@@ -72,6 +74,7 @@ for k = first, last - 1 do
 end
 return {added, expired}
 """
+LOAD_SCRIPT = LOAD_SCRIPT.replace("__INDEX_FORMAT__", keynames.INDEX_FORMAT)
 
 # Loads all groups of a key in one pass, interleaved in proportion to their
 # sizes, so a listpack holds the groups spread through it instead of one group
@@ -87,7 +90,7 @@ for g = 0, ngroups - 1 do
   local ttl_seconds, ttl_count = tonumber(ARGV[b + 3]), tonumber(ARGV[b + 4])
   local members = {}
   for i = 0, count - 1 do
-    local m = prefix .. string.format('%012d', start + i)
+    local m = prefix .. string.format('__INDEX_FORMAT__', start + i)
     members[#members + 1] = m
     order[#order + 1] = {(i + 0.5) / count, g, m}
   end
@@ -100,7 +103,7 @@ local names = {}
 for i, e in ipairs(order) do names[i] = e[3] end
 local added, expired = 0, 0
 for k = first, last - 1 do
-  local key = key_prefix .. string.format('%012d', k)
+  local key = key_prefix .. string.format('__INDEX_FORMAT__', k)
   for s = 1, #names, per_call do
     added = added + redis.call('SADD', key, unpack(names, s, math.min(s + per_call - 1, #names)))
   end
@@ -117,6 +120,9 @@ for k = first, last - 1 do
 end
 return {added, expired}
 """
+INTERLEAVED_LOAD_SCRIPT = INTERLEAVED_LOAD_SCRIPT.replace(
+    "__INDEX_FORMAT__", keynames.INDEX_FORMAT
+)
 
 # Gives a group's TTL members a TTL of ARGV[9] ms, so they expire right after
 # the script. ARGV: key_prefix, first, last, per_call, prefix, start, count,
@@ -127,11 +133,11 @@ local per_call, prefix = tonumber(ARGV[4]), ARGV[5]
 local start, count, ttl_count, ms = tonumber(ARGV[6]), tonumber(ARGV[7]), tonumber(ARGV[8]), ARGV[9]
 local v = {}
 for i = 0, ttl_count - 1 do
-  v[#v + 1] = prefix .. string.format('%012d', start + math.floor(i * count / ttl_count))
+  v[#v + 1] = prefix .. string.format('__INDEX_FORMAT__', start + math.floor(i * count / ttl_count))
 end
 local set = 0
 for k = first, last - 1 do
-  local key = key_prefix .. string.format('%012d', k)
+  local key = key_prefix .. string.format('__INDEX_FORMAT__', k)
   for s = 1, #v, per_call do
     local e = math.min(s + per_call - 1, #v)
     local reply = redis.call('SPEXPIRE', key, ms, 'MEMBERS', e - s + 1, unpack(v, s, e))
@@ -142,6 +148,7 @@ for k = first, last - 1 do
 end
 return set
 """
+EXPIRE_SCRIPT = EXPIRE_SCRIPT.replace("__INDEX_FORMAT__", keynames.INDEX_FORMAT)
 
 # Counts the expired group's members that a read still sees as present in the
 # listed keys; 0 means every one of them is expired. ARGV: key_prefix, per_call,
@@ -151,11 +158,11 @@ local key_prefix, per_call, prefix = ARGV[1], tonumber(ARGV[2]), ARGV[3]
 local start, count, ttl_count = tonumber(ARGV[4]), tonumber(ARGV[5]), tonumber(ARGV[6])
 local v = {}
 for i = 0, ttl_count - 1 do
-  v[#v + 1] = prefix .. string.format('%012d', start + math.floor(i * count / ttl_count))
+  v[#v + 1] = prefix .. string.format('__INDEX_FORMAT__', start + math.floor(i * count / ttl_count))
 end
 local visible = 0
 for a = 7, #ARGV do
-  local key = key_prefix .. string.format('%012d', tonumber(ARGV[a]))
+  local key = key_prefix .. string.format('__INDEX_FORMAT__', tonumber(ARGV[a]))
   for s = 1, #v, per_call do
     for _, r in ipairs(redis.call('SMISMEMBER', key, unpack(v, s, math.min(s + per_call - 1, #v)))) do
       visible = visible + r
@@ -164,13 +171,16 @@ for a = 7, #ARGV do
 end
 return visible
 """
+EXPIRED_CHECK_SCRIPT = EXPIRED_CHECK_SCRIPT.replace(
+    "__INDEX_FORMAT__", keynames.INDEX_FORMAT
+)
 
 CHECK_SCRIPT = r"""
 local key_prefix, first, last = ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3])
 local encoding, card = ARGV[4], tonumber(ARGV[5])
 local bad, example = 0, ''
 for k = first, last - 1 do
-  local key = key_prefix .. string.format('%012d', k)
+  local key = key_prefix .. string.format('__INDEX_FORMAT__', k)
   local n = redis.call('SCARD', key)
   local e = n > 0 and redis.call('OBJECT', 'ENCODING', key) or 'missing'
   if e ~= encoding or (card >= 0 and n ~= card) then
@@ -180,11 +190,12 @@ for k = first, last - 1 do
 end
 return {bad, example}
 """
+CHECK_SCRIPT = CHECK_SCRIPT.replace("__INDEX_FORMAT__", keynames.INDEX_FORMAT)
 
 
 def key_name(key_prefix: str, index: int) -> str:
     """Return the name of key ``index`` of a keyspace."""
-    return f"{key_prefix}{index:0{INDEX_DIGITS}d}"
+    return keynames.key_name(key_prefix, index)
 
 
 def ttl_member_count(group: Dict[str, Any]) -> int:
