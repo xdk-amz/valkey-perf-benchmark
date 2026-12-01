@@ -80,6 +80,26 @@
     16,
     "B"
    ]
+  },
+  "mem_values_pct": {
+   "name": "Values in memory after the load, the rest in external storage",
+   "unit": "%",
+   "better": "higher",
+   "bar": [
+    0,
+    3,
+    "%"
+   ]
+  },
+  "mem_values_pct_end": {
+   "name": "Values in memory after the run, the rest in external storage",
+   "unit": "%",
+   "better": "higher",
+   "bar": [
+    0,
+    3,
+    "%"
+   ]
   }
  }
 }

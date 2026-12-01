@@ -1011,6 +1011,19 @@ def _worst(rows, field) -> Optional[float]:
     return max(vals) if vals else None
 
 
+# metrics measure() derives itself from differently named row fields
+BUILTIN_ROW_METRICS = {
+    "ops",
+    "server_ops",
+    "avg_ms",
+    "p50_ms",
+    "p95_ms",
+    "p99_ms",
+    "p999_ms",
+    "bytes_per_key",
+}
+
+
 def measure(
     rows: List[Dict[str, Any]], windowed: bool = False
 ) -> Tuple[Dict[str, Any], bool, Optional[str]]:
@@ -1041,6 +1054,10 @@ def measure(
     # populate_bytes_per_key includes the server's fixed memory, so it means something only over many keys
     if (first.get("populate_keys") or 0) >= 1000:
         vals["bytes_per_key"] = first.get("populate_bytes_per_key")
+    # any other defined metric a scenario step measured onto the row (after_populate, after_run)
+    for k in cells.METRICS:
+        if k not in vals and k not in BUILTIN_ROW_METRICS and first.get(k) is not None:
+            vals[k] = first[k]
     return {k: v for k, v in vals.items() if v is not None}, ok, why
 
 

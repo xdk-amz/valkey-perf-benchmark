@@ -257,3 +257,45 @@ def test_aba_refuses_a_cell_with_one_leg(monkeypatch, tmp_path):
     assert S.main(argv[:-1] + ["--order", "rotate", "--reps", "2", "--dry-run"]) == 0
     reps = json.loads((tmp_path / "summary.json").read_text())["reps"]
     assert [r["pair"] for r in reps] == ["smoke.0", "smoke.1"]
+
+
+def test_hot_pct_with_per_key_bytes_leaves_that_share_of_value_bytes_in_memory():
+    c = lib.expand(lib.load("mixed-rw", "zipf80-hot20"))[0]
+    keys, value = 4000000, 512
+    assert c["root"] == "zipf80" and c["keyspace"] == keys
+    assert c["maxmemory"] == keys * 263 + (20 << 20) + keys * value * 20 // 100
+    # without the measured figure the rule falls back to keysize + 64
+    del c["per_key_bytes"]
+    assert (
+        lib.sized(c)["maxmemory"] == keys * 164 + (20 << 20) + keys * value * 20 // 100
+    )
+
+
+def test_config_steps_reach_every_scenario_and_measure_after_load_and_run():
+    cfg = lib.vpb_config(
+        "mixed-rw", lib.expand(lib.load("mixed-rw", "unif80-hot20"))[0]
+    )
+    benchmark.validate_config(copy.deepcopy(cfg))
+    sc = cfg["test_groups"][0]["scenarios"][0]
+    assert [list(s)[0] for s in sc["after_populate"]] == ["wait_info", "key_states"]
+    assert sc["after_populate"][1]["key_states"]["as"] == "mem_values_pct"
+    assert sc["after_run"][1]["key_states"]["as"] == "mem_values_pct_end"
+    assert (
+        "after_populate"
+        not in lib.vpb_config(
+            "mixed-rw", lib.expand(lib.load("mixed-rw", "unif80"))[0]
+        )["test_groups"][0]["scenarios"][0]
+    )
+
+
+def test_measured_split_reaches_the_run_file_as_metrics():
+    rows = [
+        {
+            "command": "SET",
+            "rps": 1000,
+            "mem_values_pct": 19.8,
+            "mem_values_pct_end": 21.1,
+        }
+    ]
+    vals, ok, _ = vpb_result.measure(rows)
+    assert ok and vals["mem_values_pct"] == 19.8 and vals["mem_values_pct_end"] == 21.1

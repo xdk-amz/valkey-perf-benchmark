@@ -4,6 +4,7 @@ import copy
 import json
 import logging
 import random
+import re
 import shlex
 import subprocess
 import time
@@ -11,7 +12,7 @@ import csv
 import os
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 import valkey
 
@@ -1077,7 +1078,9 @@ class ClientRunner:
                 **configured,
                 **(self._populate_scenario_keyspace(scenario, seed_val) or {}),
             }
-            self._run_after_populate(scenario.get("after_populate", []))
+            populated.update(
+                self._run_steps(scenario.get("after_populate", []), "after_populate")
+            )
 
             self._run_scenario_warmup(scenario, group_id, config_set)
 
@@ -1104,6 +1107,9 @@ class ClientRunner:
                             group_description=group_description,
                         )
                     self._check_preload_after_run(scenario)
+                    populated.update(
+                        self._run_steps(scenario.get("after_run", []), "after_run")
+                    )
                     self._add_server_measurements(metrics_list, populated, measured)
                     return metrics_list if metrics_list else None
 
@@ -1115,6 +1121,9 @@ class ClientRunner:
                         scenario, seed_val
                     )
                 self._check_preload_after_run(scenario)
+                populated.update(
+                    self._run_steps(scenario.get("after_run", []), "after_run")
+                )
 
                 if proc is None and aggregated_row is None:
                     logging.error(f"Benchmark failed for scenario {scenario_id}")
@@ -1902,49 +1911,101 @@ class ClientRunner:
             logging.error(f"Failed to execute setup command '{cmd_str}': {e}")
             raise RuntimeError(f"Setup command {cmd_str!r} failed: {e}") from e
 
-    def _run_after_populate(self, steps: list) -> None:
-        """Run a scenario's after_populate steps, in order, between the populate pass and the measured run.
+    def _run_steps(self, steps: list, stage: str) -> dict:
+        """Run a scenario's after_populate or after_run steps in order and return what they measured.
 
-        ``{"command": "..."}`` runs one server command. ``{"spill_all": {"batch": N}}`` sends every key to the
-        storage engine with DEBUG SPILL, N keys per call, and logs how many the server refused.
-        ``{"wait_info": {"section", "field", "value", "timeout"}}`` polls INFO until the field reads the value,
-        and fails the scenario when it does not within timeout seconds.
+        ``{"command": "..."}`` runs one server command. ``{"spill_all": {"command": "DEBUG SPILL", "batch": N}}``
+        sends every key to the storage engine with that command, N keys per call, and logs how many the
+        server refused. ``{"wait_info": {"section", "field", "value", "timeout"}}`` polls INFO until the
+        field reads the value, and fails the scenario when it does not within timeout seconds.
+        ``{"key_states": {"command": "DEBUG OBJECT", "args": [...], "field", "in_memory": [...], "as"}}``
+        sends the command for every key, reads ``field:<value>`` from each reply, and measures as ``as``
+        the percentage of keys whose value is one of ``in_memory``.
         """
+        measured: dict = {}
         for step in steps:
             if "command" in step:
                 self._execute_setup_command(step["command"])
             elif "spill_all" in step:
-                self._spill_all(int(step["spill_all"].get("batch", 512)))
+                spec = step["spill_all"]
+                self._spill_all(
+                    shlex.split(spec.get("command", "DEBUG SPILL")),
+                    int(spec.get("batch", 512)),
+                )
             elif "wait_info" in step:
                 self._wait_info(**step["wait_info"])
+            elif "key_states" in step:
+                measured.update(self._key_states(**step["key_states"]))
             else:
-                raise ValueError(f"unknown after_populate step {step}")
+                raise ValueError(f"unknown {stage} step {step}")
+        return measured
 
-    def _spill_all(self, batch: int) -> None:
-        sent = refused = 0
-        with self._client_context(socket_timeout=300) as client:
-            keys = []
-            for key in client.scan_iter(count=1000):
-                keys.append(key)
-                if len(keys) == batch:
-                    sent, refused = self._spill_keys(client, keys, sent, refused)
-                    keys = []
-            if keys:
-                sent, refused = self._spill_keys(client, keys, sent, refused)
-        logging.info(f"DEBUG SPILL: {sent - refused} of {sent} keys accepted")
-        if sent and refused == sent:
-            raise RuntimeError("the server refused every DEBUG SPILL")
+    def _each_key(self, client, batch: int, call):
+        """call(pipe, key) for every key, batch keys per pipeline; yields (key, reply)."""
+        keys = []
+        for key in client.scan_iter(count=1000):
+            keys.append(key)
+            if len(keys) == batch:
+                yield from self._pipe(client, keys, call)
+                keys = []
+        if keys:
+            yield from self._pipe(client, keys, call)
 
     @staticmethod
-    def _spill_keys(client, keys, sent, refused):
-        # one call per key: DEBUG SPILL stops at the first key that fails
+    def _pipe(client, keys, call):
         pipe = client.pipeline(transaction=False)
         for k in keys:
-            pipe.execute_command("DEBUG", "SPILL", k)
-        results = pipe.execute(raise_on_error=False)
-        return sent + len(keys), refused + sum(
-            isinstance(r, Exception) for r in results
+            call(pipe, k)
+        return zip(keys, pipe.execute(raise_on_error=False))
+
+    def _spill_all(self, command: List[str], batch: int) -> None:
+        sent = refused = 0
+        with self._client_context(socket_timeout=300) as client:
+            # one call per key: the spill command stops at the first key that fails
+            for _, r in self._each_key(
+                client, batch, lambda p, k: p.execute_command(*command, k)
+            ):
+                sent += 1
+                refused += isinstance(r, Exception)
+        logging.info(f"{' '.join(command)}: {sent - refused} of {sent} keys accepted")
+        if sent and refused == sent:
+            raise RuntimeError(f"the server refused every {' '.join(command)}")
+
+    def _key_states(
+        self,
+        field: str,
+        in_memory: list,
+        command: str = "DEBUG OBJECT",
+        args: Optional[list] = None,
+        batch: int = 1000,
+        **kw,
+    ) -> dict:
+        name = kw.get("as") or f"{field}_in_memory_pct"
+        words, extra = shlex.split(command), [str(a) for a in (args or [])]
+        want = {str(v) for v in in_memory}
+        counts: Dict[str, int] = {}
+        with self._client_context(socket_timeout=300) as client:
+            for key, r in self._each_key(
+                client, batch, lambda p, k: p.execute_command(*words, k, *extra)
+            ):
+                if isinstance(r, Exception):
+                    raise RuntimeError(f"{command} {key!r} failed: {r}")
+                if isinstance(r, dict):  # valkey-py parses DEBUG OBJECT into a dict
+                    got = r.get(field, r.get(field.encode()))
+                    state = "none" if got is None else str(got)
+                else:
+                    text = r.decode() if isinstance(r, bytes) else str(r)
+                    m = re.search(rf"(?:^|\s){re.escape(field)}:(\S+)", text)
+                    state = m.group(1) if m else "none"
+                counts[state] = counts.get(state, 0) + 1
+        total = sum(counts.values())
+        pct = (
+            round(100 * sum(n for s, n in counts.items() if s in want) / total, 2)
+            if total
+            else None
         )
+        logging.info(f"{name}: {pct}% of {total} keys, {field} counts {counts}")
+        return {name: pct, f"{name}_keys": total}
 
     def _wait_info(self, section: str, field: str, value, timeout: float = 120) -> None:
         deadline = time.monotonic() + float(timeout)

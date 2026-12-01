@@ -56,6 +56,9 @@ FIELDS = set(DEFAULTS) | {
     "maxmemory_mb",
     "overhead_mb",
     "maxmemory_override",
+    "per_key_bytes",
+    "after_populate",
+    "after_run",
     "io_threads",
     "sweep",
     # mixed-size
@@ -65,6 +68,7 @@ FIELDS = set(DEFAULTS) | {
     "value_size",
     "rps",
     "spill",
+    "spill_command",
 }
 
 DATATYPES = ("string", "hash", "list", "set", "zset", "stream")
@@ -190,12 +194,13 @@ def sized(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
     dataset_bytes sets keyspace = dataset_bytes / value bytes per key. maxmemory_mb holds maxmemory fixed and sets
     keyspace = (maxmemory - overhead) / (per-key bytes + hot_pct% of value bytes). Else hot_pct sets maxmemory =
-    keyspace x per-key bytes + overhead + hot_pct% of the data set. Per-key bytes are keysize + 64, overhead
+    keyspace x per-key bytes + overhead + hot_pct% of the data set. Per-key bytes are per_key_bytes, a figure
+    measured on the build (the memory a key costs with its value elsewhere), else keysize + 64. Overhead is
     overhead_mb (20). maxmemory_override then sets maxmemory and leaves keyspace alone: an in-memory config gets the
     keyspace of its tiering sibling with maxmemory_override 0.
     """
     c = dict(cfg)
-    per_key = int(c.get("keysize") or 0) + 64
+    per_key = int(c.get("per_key_bytes") or int(c.get("keysize") or 0) + 64)
     overhead = int(c.get("overhead_mb", 20)) << 20
     if c.get("dataset_bytes"):
         c["keyspace"] = max(1, int(c["dataset_bytes"]) // value_bytes(c))
@@ -419,6 +424,17 @@ def run_length(cfg: Dict[str, Any], share: Optional[int] = None) -> Dict[str, in
 
 
 # ---------------------------------------------------------------- VPB config
+def with_steps(
+    cfg: Dict[str, Any], scenarios: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """The config's after_populate and after_run steps on every scenario a runner returned."""
+    for sc in scenarios:
+        for k in ("after_populate", "after_run"):
+            if cfg.get(k):
+                sc[k] = list(sc.get(k, [])) + copy.deepcopy(cfg[k])
+    return scenarios
+
+
 def cell_id(cfg: Dict[str, Any]) -> str:
     """The cell of a config: its root and sweep point. Legs of one cell share a data set."""
     return cfg["root"] + (f".{cfg['point']}" if cfg.get("point") else "")
@@ -450,7 +466,7 @@ def vpb_config(
             {
                 "group": 1,
                 "description": cfg.get("description") or cell_id(cfg),
-                "scenarios": runner(scenario).vpb_scenarios(cfg),
+                "scenarios": with_steps(cfg, runner(scenario).vpb_scenarios(cfg)),
             }
         ],
     }

@@ -50,7 +50,12 @@ def vpb_scenarios(cfg):
         sc["benchmark_args"] = args
     if cfg.get("spill"):
         sc["after_populate"] = [
-            {"spill_all": {"batch": 512}},
+            {
+                "spill_all": {
+                    "command": cfg.get("spill_command") or "DEBUG SPILL",
+                    "batch": 512,
+                }
+            },
             {
                 "wait_info": {
                     "section": "ext_storage",

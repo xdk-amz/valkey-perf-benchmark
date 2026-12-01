@@ -101,11 +101,13 @@ and what each build's probe returned.
 | `server` | Other server settings, on the start line | {} |
 | `io_threads` | Server io-threads | |
 | `sweep` | `{field: [values]}`: one cell per combination, named `<root>.<field>-<value>` | |
+| `after_populate`, `after_run` | Steps between the load and the run, and after the run: `command`, `spill_all`, `wait_info`, `key_states` (the share of keys whose value is in memory, recorded in the run file as the step's `as` metric) | |
+| `spill_command` | tiering-latency: the command that sends one key to the storage engine | `DEBUG SPILL` |
 
 Sizing rules, in this order. `dataset_bytes` sets keyspace to `dataset_bytes` over the value bytes of a key.
 `maxmemory_mb` holds maxmemory there and sets keyspace to (maxmemory - overhead) / (keysize + 64 + `hot_pct`% of
 the value bytes of a key). Without it, `hot_pct` sets maxmemory to keyspace x (keysize + 64) + overhead +
-`hot_pct`% of the data set. Overhead is `overhead_mb` (20). `maxmemory_override` then sets maxmemory and leaves the
+`hot_pct`% of the data set. Per-key bytes are `per_key_bytes`, the memory one key costs on the build with its value in external storage (measured, see `-hot20`), else keysize + 64. Overhead is `overhead_mb` (20). `maxmemory_override` then sets maxmemory and leaves the
 keyspace alone, so an in-memory config can keep the keyspace of the cap it was sized for.
 
 ## mixed-rw
@@ -128,6 +130,7 @@ rest write (SET, HSET, LSET, SADD, ZADD, XADD) at the same time, with the config
 | `size-sweep` | 500 B, 5 KB, 500 KB, 5 MB values, keyspace so 10% fits in 512mb | 512mb cap, 10gb |
 | `size-sweep-large` | 500 KB and 5 MB values, keyspace so half fits in 512mb, 50 clients | 512mb cap, 10gb |
 | `smoke` | 20K keys of 512 B for 5 s, to check a host | 4mb cap, 1gb |
+| `zipf80-hot20`, `unif80-hot20` | zipf80 and unif80 with maxmemory = 4M x 263 B + 20 MiB + 20% of the value bytes (1414 MiB), so about 20% of the values stay in DRAM. 263 B is the fork's memory per key with its value on flash, from a 1gb run where almost every value was spilled. They count every key's `storage_state` with `DEBUG OBJECT` after the load and after the run (`mem_values_pct`, `mem_values_pct_end`) | FlashCache 8gb |
 
 ## mixed-size
 
