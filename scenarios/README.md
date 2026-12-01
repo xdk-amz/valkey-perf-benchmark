@@ -41,6 +41,22 @@ and with `--skip-unsupported` that leg is left out and listed under `unsupported
 looks at the settings, never at the build's name. The `ext-storage-*` settings can't be changed at runtime, so
 they go on the server's start line.
 
+Tiering needs the host's local NVMe under the tiering path. `scripts/host_setup_tiering.sh` prepares it as
+the host setup step before `scenario.py`, with the same scenario, configs and `--tiering-path`:
+
+```bash
+scripts/host_setup_tiering.sh --scenario mixed-rw --config zipf80,zipf80-tier --tiering-path /mnt/nvme/flashcache
+```
+
+The mount is the directory holding the tiering path (`/mnt/nvme`), and the space it needs is the largest
+tiering capacity of the configs, since the storage file is removed before every server start. A mount already
+there is left alone. Otherwise the script finds the instance-store disk by its model, `Amazon EC2 NVMe Instance
+Storage`. A disk with no filesystem gets XFS labelled `vpb-tier`, and a disk with that label is mounted as it is.
+It mounts the disk `noatime`, gives it to the run user and checks the free space covers the capacity. It refuses
+any disk that has another filesystem, has partitions, is mounted elsewhere or holds the root filesystem, and
+changes nothing then. In-memory configs need no disk and the script exits without touching one. Instance store is
+wiped when a host stops, so the step runs after every start.
+
 `--tiering-path` replaces the configs' tiering path with the host's NVMe directory. `--client` is the one
 `valkey-benchmark` every leg runs, and the run file records its `--version`. The scenarios use `--zipfian`,
 `--keysize` and `--rps`, so it has to be a client that has them, such as the tiering fork's.

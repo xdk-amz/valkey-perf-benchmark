@@ -236,6 +236,27 @@ def tiering_settings(cfg: Dict[str, Any], path: Optional[str] = None) -> Dict[st
     return out
 
 
+def tiering_needs(
+    scenario: str, names: List[str], path: Optional[str] = None
+) -> Optional[Tuple[str, int]]:
+    """(mount, bytes) the configs' tiering needs on the host: the directory holding the tiering path, and the
+    largest tiering capacity, since the storage file is removed before every server start. None when no config
+    tiers."""
+    mounts, need = set(), 0
+    for name in names:
+        for point in expand(load(scenario, name)):
+            t = tiering_settings(point, path)
+            if not t:
+                continue
+            mounts.add(str(Path(t[TIERING_PREFIX + "path"]).parent))
+            need = max(need, size_bytes(t.get(TIERING_PREFIX + "capacity", "1gb")))
+    if not mounts:
+        return None
+    if len(mounts) > 1:
+        raise ValueError(f"tiering paths span mounts {sorted(mounts)}")
+    return mounts.pop(), need
+
+
 def server_settings(
     cfg: Dict[str, Any], tiering_path: Optional[str] = None
 ) -> Dict[str, Any]:
@@ -440,3 +461,27 @@ def vpb_config(
     if client_cpus:
         out["client_cpu_range"] = client_cpus
     return out
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """python -m scenarios.lib tiering-needs --scenario S --config A,B [--tiering-path P]: prints
+    '<mount> <bytes>', or nothing when no config tiers (scripts/host_setup_tiering.sh reads it).
+    """
+    import argparse
+
+    p = argparse.ArgumentParser(prog="python -m scenarios.lib")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    n = sub.add_parser("tiering-needs")
+    n.add_argument("--scenario", required=True)
+    n.add_argument("--config", required=True)
+    n.add_argument("--tiering-path")
+    args = p.parse_args(argv)
+    names = [c.strip() for c in args.config.split(",") if c.strip()]
+    got = tiering_needs(args.scenario, names, args.tiering_path)
+    if got:
+        print(f"{got[0]} {got[1]}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
