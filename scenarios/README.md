@@ -94,7 +94,7 @@ and what each build's probe returned.
 | `warmup` | Seconds of load before the measured run | 0 |
 | `ttl` | Seconds every write expires after, 0 for none | 0 |
 | `keyspace`, `item_size`, `keysize`, `items_per_key` | Keys, bytes per value or item, key length, items of a compound key | 500000, 400, 0, 10 |
-| `dataset_bytes`, `hot_pct`, `maxmemory_mb`, `overhead_mb`, `maxmemory_override` | Sizing rules, below | |
+| `dataset_bytes`, `hot_pct`, `maxmemory_mb`, `overhead_mb`, `maxmemory_override`, `per_key_bytes`, `value_mem_bytes` | Sizing rules, below | |
 | `populate_clients`, `populate_retries` | String populate connections, and how often it is retried until `DBSIZE` is the keyspace | 50, 20 |
 | `maxmemory`, `maxmemory_policy` | Memory cap (0 is in memory, left off the start line) and its policy | 0, `noeviction` |
 | `tiering` | null, or `engine`, `path`, `capacity`, `spill_policy`, `throttle_*`: each becomes `ext-storage-<name>` | null |
@@ -107,7 +107,7 @@ and what each build's probe returned.
 Sizing rules, in this order. `dataset_bytes` sets keyspace to `dataset_bytes` over the value bytes of a key.
 `maxmemory_mb` holds maxmemory there and sets keyspace to (maxmemory - overhead) / (keysize + 64 + `hot_pct`% of
 the value bytes of a key). Without it, `hot_pct` sets maxmemory to keyspace x (keysize + 64) + overhead +
-`hot_pct`% of the data set. Per-key bytes are `per_key_bytes`, the memory one key costs on the build with its value in external storage (measured, see `-hot20`), else keysize + 64. Overhead is `overhead_mb` (20). `maxmemory_override` then sets maxmemory and leaves the
+`hot_pct`% of the data set. Per-key bytes are `per_key_bytes`, the memory one key costs on the build with its value in external storage (measured, see `-hot20`), else keysize + 64. With `value_mem_bytes`, what one value costs in memory (measured), the data set is keyspace x `value_mem_bytes`. Overhead is `overhead_mb` (20). `maxmemory_override` then sets maxmemory and leaves the
 keyspace alone, so an in-memory config can keep the keyspace of the cap it was sized for.
 
 ## mixed-rw
@@ -130,7 +130,8 @@ rest write (SET, HSET, LSET, SADD, ZADD, XADD) at the same time, with the config
 | `size-sweep` | 500 B, 5 KB, 500 KB, 5 MB values, keyspace so 10% fits in 512mb | 512mb cap, 10gb |
 | `size-sweep-large` | 500 KB and 5 MB values, keyspace so half fits in 512mb, 50 clients | 512mb cap, 10gb |
 | `smoke` | 20K keys of 512 B for 5 s, to check a host | 4mb cap, 1gb |
-| `zipf80-hot20`, `unif80-hot20` | zipf80 and unif80 with maxmemory = 4M x 263 B + 20 MiB + 20% of the value bytes (1414 MiB), so about 20% of the values stay in DRAM. 263 B is the fork's memory per key with its value on flash, from a 1gb run where almost every value was spilled. They count every key's `storage_state` with `DEBUG OBJECT` after the load and after the run (`mem_values_pct`, `mem_values_pct_end`) | FlashCache 8gb |
+| `zipf80-hot20`, `unif80-hot20` | zipf80 and unif80 with maxmemory = 4M x (130 B + 20% x 655 B) + 20 MiB, so about 20% of the values stay in DRAM. On the tiering fork a key costs 130 B with its value on flash and a 512 B value costs 655 B in DRAM, worked out from a 1414 MiB cap that kept 35.9% of values in DRAM and the 785.5 B per key of the in-memory load. They count every key's `storage_state` with `DEBUG OBJECT` after the load and after the run (`mem_values_pct`, `mem_values_pct_end`) | FlashCache 8gb |
+| `zipf80-tier-split` | zipf80-tier with the share of values in DRAM counted the same way | |
 
 ## mixed-size
 

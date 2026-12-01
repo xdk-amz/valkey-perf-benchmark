@@ -2,7 +2,8 @@
   "extends": "unif80",
   "description": "Uniform 80/20 mixed read/write over 4M keys, maxmemory sized so 20% of the value bytes stay in DRAM and the rest go to FlashCache",
   "hot_pct": 20,
-  "per_key_bytes": 263,
+  "per_key_bytes": 130,
+  "value_mem_bytes": 655,
   "overhead_mb": 20,
   "maxmemory_policy": "allkeys-lru",
   "tiering": {

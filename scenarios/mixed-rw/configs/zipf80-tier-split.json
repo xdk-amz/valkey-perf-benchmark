@@ -1,0 +1,55 @@
+{
+  "extends": "zipf80-tier",
+  "description": "zipf80-tier (1gb cap) with the share of values in DRAM counted after the load and after the run",
+  "server": {
+    "enable-debug-command": "local"
+  },
+  "after_populate": [
+    {
+      "wait_info": {
+        "section": "ext_storage",
+        "field": "ext_storage_num_items_spilling_to_storage",
+        "value": 0,
+        "timeout": 300
+      }
+    },
+    {
+      "key_states": {
+        "command": "DEBUG OBJECT",
+        "args": [
+          "fast"
+        ],
+        "field": "storage_state",
+        "in_memory": [
+          0,
+          1
+        ],
+        "as": "mem_values_pct"
+      }
+    }
+  ],
+  "after_run": [
+    {
+      "wait_info": {
+        "section": "ext_storage",
+        "field": "ext_storage_num_items_spilling_to_storage",
+        "value": 0,
+        "timeout": 300
+      }
+    },
+    {
+      "key_states": {
+        "command": "DEBUG OBJECT",
+        "args": [
+          "fast"
+        ],
+        "field": "storage_state",
+        "in_memory": [
+          0,
+          1
+        ],
+        "as": "mem_values_pct_end"
+      }
+    }
+  ]
+}

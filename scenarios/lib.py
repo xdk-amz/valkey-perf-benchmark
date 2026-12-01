@@ -57,6 +57,7 @@ FIELDS = set(DEFAULTS) | {
     "overhead_mb",
     "maxmemory_override",
     "per_key_bytes",
+    "value_mem_bytes",
     "after_populate",
     "after_run",
     "io_threads",
@@ -195,8 +196,9 @@ def sized(cfg: Dict[str, Any]) -> Dict[str, Any]:
     dataset_bytes sets keyspace = dataset_bytes / value bytes per key. maxmemory_mb holds maxmemory fixed and sets
     keyspace = (maxmemory - overhead) / (per-key bytes + hot_pct% of value bytes). Else hot_pct sets maxmemory =
     keyspace x per-key bytes + overhead + hot_pct% of the data set. Per-key bytes are per_key_bytes, a figure
-    measured on the build (the memory a key costs with its value elsewhere), else keysize + 64. Overhead is
-    overhead_mb (20). maxmemory_override then sets maxmemory and leaves keyspace alone: an in-memory config gets the
+    measured on the build (the memory a key costs with its value elsewhere), else keysize + 64.
+    value_mem_bytes, also measured, is what one value costs in memory, and replaces the value bytes in the data
+    set when set. Overhead is overhead_mb (20). maxmemory_override then sets maxmemory and leaves keyspace alone: an in-memory config gets the
     keyspace of its tiering sibling with maxmemory_override 0.
     """
     c = dict(cfg)
@@ -217,6 +219,9 @@ def sized(cfg: Dict[str, Any]) -> Dict[str, Any]:
             if c.get("dataset_bytes")
             else int(c["keyspace"]) * value_bytes(c)
         )
+        if c.get("value_mem_bytes"):
+            # a value held in memory costs its allocation, not its length
+            data = int(c["keyspace"]) * int(c["value_mem_bytes"])
         c["maxmemory"] = (
             int(c["keyspace"]) * per_key + overhead + data * int(c["hot_pct"]) // 100
         )
