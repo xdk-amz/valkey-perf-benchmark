@@ -452,6 +452,27 @@ variants (insert/delete/substitute) match under fuzzy search.
 See `configs/module-test-arm.json` for a runnable example that includes a
 mixed workload and per-cluster-execution options.
 
+### Steps after the load and after the run (`after_populate`, `after_run`)
+
+A scenario can list steps to run between its load and its measured run, and after the run:
+
+| Step | Effect |
+|---|---|
+| `{"command": "..."}` | One server command |
+| `{"spill_all": {"command": "DEBUG EXT-STORAGE SPILL", "batch": 512}}` | Sends every key to the storage engine with that command, `batch` keys per pipeline (default `DEBUG SPILL`) |
+| `{"wait_info": {"section", "field", "value", "timeout"}}` | Waits until the INFO field reads the value, or fails the scenario |
+| `{"key_states": {"command": "DEBUG OBJECT", "args": ["fast"], "field": "storage_state", "in_memory": [0, 1], "as": "mem_values_pct"}}` | Sends the command for every key and records the percentage whose `field` is one of `in_memory`, as the metric named by `as` (`mem_values_pct` after the load, `mem_values_pct_end` after the run) |
+
+A step's metric reaches the run file when `metrics.json` defines it.
+
+### Sizing maxmemory by the share of values in memory (`maxmemory_sizing`)
+
+`"maxmemory_sizing": {"hot_pct": 20, "per_key_bytes": 140, "value_mem_bytes": 640}` sets
+`custom-server-configs.maxmemory` to keys x `per_key_bytes` + `overhead_mb` MiB + `hot_pct`% x keys x
+`value_mem_bytes`, so about `hot_pct`% of the values stay in memory and the rest go to external storage.
+`per_key_bytes` (what a key costs with its value elsewhere) and `value_mem_bytes` (what one value costs in memory)
+are measured on the build. `keys` defaults to the first `keyspacelen` and `overhead_mb` to 1.
+
 ### Post-run Commands (`post_commands`)
 
 `post_commands` is a list of Valkey commands that runs **after** a benchmark run

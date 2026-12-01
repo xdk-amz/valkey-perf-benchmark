@@ -80,6 +80,7 @@ OPTIONAL_CONF_KEYS = [
     "custom-server-config-file",
     "build_args",
     "key_names",
+    "maxmemory_sizing",
 ]
 
 BUILD_ARG_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
@@ -473,8 +474,44 @@ def compile_simple_config(cfg: dict) -> None:
     cfg["test_groups"] = groups
 
 
+SIZING_KEYS = {"hot_pct", "per_key_bytes", "value_mem_bytes", "overhead_mb", "keys"}
+
+
+def compile_maxmemory_sizing(cfg: dict) -> None:
+    """Set custom-server-configs.maxmemory from the config's maxmemory_sizing block, so a share of the values stays
+    in memory and the rest go to external storage:
+
+        maxmemory = keys x per_key_bytes + overhead_mb MiB + hot_pct% x keys x value_mem_bytes
+
+    per_key_bytes is what a key costs in memory with its value elsewhere and value_mem_bytes what one value costs
+    in memory, both measured on the build. keys defaults to the config's first keyspacelen, overhead_mb to 1.
+    """
+    s = cfg["maxmemory_sizing"]
+    if not isinstance(s, dict) or set(s) - SIZING_KEYS:
+        raise ValueError(
+            f"'maxmemory_sizing' takes {', '.join(sorted(SIZING_KEYS))}, got {s!r}"
+        )
+    keys = s.get("keys", (cfg.get("keyspacelen") or [None])[0])
+    for name in ("hot_pct", "per_key_bytes", "value_mem_bytes"):
+        _validate_positive_int(s.get(name), f"maxmemory_sizing.{name}")
+    _validate_positive_int(keys, "maxmemory_sizing.keys")
+    if s["hot_pct"] > 100:
+        raise ValueError("'maxmemory_sizing.hot_pct' must be at most 100")
+    overhead = s.get("overhead_mb", 1)
+    _validate_non_negative_int(overhead, "maxmemory_sizing.overhead_mb")
+    custom = cfg.setdefault("custom-server-configs", {})
+    if "maxmemory" in custom:
+        raise ValueError(
+            "set maxmemory in 'custom-server-configs' or 'maxmemory_sizing', not both"
+        )
+    hot = keys * s["value_mem_bytes"] * s["hot_pct"] // 100
+    custom["maxmemory"] = str(keys * s["per_key_bytes"] + (overhead << 20) + hot)
+
+
 def validate_config(cfg: dict) -> None:
     """Validate config (commands, set_matrix or test_groups format)."""
+    if "maxmemory_sizing" in cfg:
+        compile_maxmemory_sizing(cfg)
     if "key_names" in cfg:
         cfg["key_names"] = keynames.declaration(cfg["key_names"])
     if "scenarios" in cfg and "test_groups" not in cfg:
