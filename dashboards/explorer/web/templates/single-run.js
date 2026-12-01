@@ -4,14 +4,19 @@
 // ---------- state <-> URL ----------
 let S = null;
 let lastHash = "";
+let notes = []; // what the link named that the published data no longer has
 
+// a run id no longer published opens its republished run (resolveRun) and says so
 function parseHash(hash) {
   const q = new URLSearchParams(hash.replace(/^#/, ""));
   const fs = families();
-  const given = entry(q.get("run"));
+  notes = [];
+  const res = resolveRun(q.get("run"));
+  if (res.note) notes.push(res.note + (res.id ? "" : " Showing the newest run instead."));
+  const given = res.id && entry(res.id);
   const s = fs.includes(q.get("s")) ? q.get("s") : given ? given.families[0] : fs[0];
   const rs = runsOf(s).map((r) => r.id);
-  const r = rs.includes(q.get("run")) ? q.get("run") : rs[0];
+  const r = given && rs.includes(given.id) ? given.id : rs[0];
   const cell = /^[0-9a-f]{8}$/.test(q.get("cell") || "") ? q.get("cell") : "";
   return { s, r, m: parseTab(q), cell };
 }
@@ -46,14 +51,15 @@ function runOf(doc) {
 }
 
 // ---------- render ----------
-function renderSelectors(run) {
-  const fill = (id, values, cur, lab) => {
-    const el = document.getElementById(id);
-    el.replaceChildren(...values.map((v) => h("option", { value: v }, lab(v))));
-    el.value = cur;
-  };
-  fill("sel-scenario", families(), S.s, (v) => v);
-  fill("sel-run", runsOf(S.s).map((r) => r.id), S.r, (v) => runLabel(entry(v)));
+// the scenario, then the run: repository, branch and run, each a type-to-filter list (runPicker)
+let picker = null;
+const runItems = (s) => runsOf(s).map((e) => ({ repo: e.build.repo, branch: e.build.ref, value: e.id, label: runShort(e),
+  hint: e.id, search: `${e.build.sha} ${e.data_set}` }));
+function renderSelectors() {
+  const el = document.getElementById("sel-scenario");
+  el.replaceChildren(...families().map((v) => h("option", { value: v }, v)));
+  el.value = S.s;
+  picker.set(runItems(S.s), S.r);
 }
 
 function runHeader(run) {
@@ -65,6 +71,7 @@ function runHeader(run) {
       r.started ? ` · run ${r.started.slice(0, 10)}` : "",
       ` · valkey-perf-benchmark `, h("span", { class: "mono" }, (r.harness.sha || "").slice(0, 7))),
     fingerprintLine(fingerprint(r)),
+    h("p", { class: "note" }, h("a", { href: `compare.html#${new URLSearchParams({ a: r.id })}`, target: "_self" }, "Compare this run with another")),
   ];
 }
 
@@ -98,7 +105,7 @@ function sectionTables(run, sec) {
               const tip = r.value == null ? `missing: ${r.missing}`
                 : `${exact(r.value, md.unit)}, median of ${r.n} reps` + (r.spread && r.spread.cv != null ? `, CV ${(r.spread.cv * 100).toFixed(1)}%` : "");
               return h("td", { class: cls }, h("button", { type: "button", class: r.value == null ? "cellbtn miss" : "cellbtn", title: tip,
-                onclick: () => { S.cell = c.hash; commit(); window.scrollTo(0, 0); } }, compact(r.value, md.unit)));
+                onclick: () => openCell(c) }, exactNum(r.value, md.unit)));
             })))))),
         null);
     }));
@@ -182,7 +189,7 @@ function panel(rows, metric, title) {
         (sp ? `\nrange ${exact(sp.min, md.unit)} to ${exact(sp.max, md.unit)}${sp.cv != null ? `, CV ${(sp.cv * 100).toFixed(1)}%` : ""}` : "")
       : r.rec ? `missing: ${r.rec.missing}` : "not measured");
     const hit = svg("rect", { class: "hit", x: L + step * i, y: TOP, width: step, height: PH + xlab, tabindex: r.cell ? 0 : null,
-      role: r.cell ? "button" : null, "aria-label": tip.replace(/\n/g, "; ") }, svg("title", {}, tip));
+      role: r.cell ? "button" : null, "data-cell": r.cell ? r.cell.hash : null, "aria-label": tip.replace(/\n/g, "; ") }, svg("title", {}, tip));
     if (r.cell) {
       hit.addEventListener("click", () => openCell(r.cell));
       hit.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openCell(r.cell); } });
@@ -192,26 +199,32 @@ function panel(rows, metric, title) {
   });
   return h("figure", { class: "panel" },
     h("figcaption", {}, title),
-    svg("svg", { class: "bars", viewBox: `0 0 ${W} ${H}`, width: "100%", role: "img", "aria-label": `${title}: ${mlabel(metric)}` }, kids));
+    svg("svg", { class: "bars", viewBox: `0 0 ${W} ${H}`, width: "100%", role: "group", "aria-label": `${title}: ${mlabel(metric)}` }, kids));
 }
-function openCell(cell) { S.cell = cell.hash; commit(); window.scrollTo(0, 0); }
+// opening a cell keeps where the run view was, so Back returns there
+let backTo = null;
+function openCell(cell) { backTo = { y: window.scrollY, cell: cell.hash }; S.cell = cell.hash; commit(); window.scrollTo(0, 0); }
 
 function sectionPanels(run, sec, m) {
-  const cs = [...run.cells.values()].filter((c) => sec.test(c.mix) && c.by[m]);
+  // TPS is the server-side rate; a command none of whose cells has it shows the client rate
+  const all = [...run.cells.values()].filter((c) => sec.test(c.mix));
+  const rowMetric = new Map([...new Set(all.map((c) => c.row))].map((row) => [row,
+    m === "server_ops" && !all.some((c) => c.row === row && c.by.server_ops) ? "ops" : m]));
+  const cs = all.filter((c) => c.by[rowMetric.get(c.row)]);
   if (!cs.length) return null;
-  const md = DATA.metrics[m];
   const names = [...new Set(cs.map((c) => c.row))].sort(panelOrder);
   const shapes = [...new Set(cs.map((c) => c.shape))].sort(panelShapeOrder);
   const figs = names.map((name) => {
+    const mm = rowMetric.get(name);
     const mine = cs.filter((c) => c.row === name);
     const rows = [];
     for (const s of shapes) {
       const ms = mine.filter((c) => c.shape === s).sort((a, b) => mixOrder(a.mix, b.mix));
       ms.forEach((c, j) => rows.push({ label: sec.head ? `${shapeShort(s)} · ${mixShort(c.mix)}` : shapeShort(s),
         shape: s, group: shapeShort(s), sub: sec.head ? mixShort(c.mix) : null,
-        rec: c.by[m], cell: c, gstart: j === 0 && ms.length > 1 }));
+        rec: c.by[mm], cell: c, gstart: j === 0 && ms.length > 1 }));
     }
-    return panel(rows, m, panelName(name));
+    return panel(rows, mm, panelName(name) + (mm !== m ? " (client ops/s)" : ""));
   }).filter(Boolean);
   if (!figs.length) return null;
   const w = words(m);
@@ -234,7 +247,7 @@ function renderRun(run) {
   });
   // the top: the run's title and the metric tabs; the run's identity and fingerprint close the page
   const top = h("section", { class: "block", id: "run" }, h("h2", { class: "run-title" }, `${S.s} · ${runLabel(entry(S.r))}`),
-    tabBar(S.m, (tab) => { S.m = tab; S.cell = ""; commit(); }));
+    noticeBlock(notes), tabBar(S.m, (tab) => { S.m = tab; S.cell = ""; commit(); }));
   const fp = h("section", { class: "block", id: "fingerprint" }, h("h2", {}, "Fingerprint"), runHeader(run));
   if (![...run.cells.values()].some((c) => c.by[run.m])) return [top, h("p", { class: "note" }, "no data"), appendix, fp];
   return [top, ...sectionsOf(S.s).map((sec) => sectionPanels(run, sec, run.m)), appendix, fp];
@@ -249,7 +262,7 @@ function renderCell(run, cell) {
   const sec = sectionsOf(S.s).find((s) => s.test(cell.mix));
   return [h("section", { class: "block", id: "cell" },
     back,
-    h("h2", { style: "margin-top: 12px" }, [cell.row, shapeLabel(cell.shape), sec.head ? `${sec.head}: ${MIX_LABEL[cell.mix] || cell.mix}` : sec.title].filter(Boolean).join(" · ")),
+    h("h2", { style: "margin-top: 12px", tabindex: "-1", class: "cell-title" }, [cell.row, shapeLabel(cell.shape), sec.head ? `${sec.head}: ${MIX_LABEL[cell.mix] || cell.mix}` : sec.title].filter(Boolean).join(" · ")),
     h("dl", { class: "kv" }, [
       ["Scenario", S.s], ["Run", r.id], ["Branch", `${r.build.repo} ${r.build.ref}`], ["Commit", r.build.sha],
       ["Mix id", c.mix], ["Pipeline", c.pipeline], ["Clients", c.clients], ["io-threads", fp.io_threads ?? "not recorded"],
@@ -258,7 +271,7 @@ function renderCell(run, cell) {
       ["Harness", `${r.harness.repo} ${r.harness.sha || "not recorded"}`], ["Data set", r.data_set],
     ].map(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))])),
     h("h3", {}, "Values"),
-    h("table", {},
+    h("div", { class: "scroll" }, h("table", {},
       h("thead", {}, h("tr", {}, ["Metric", "Median", "Valid reps", "Min", "Max", "CV"].map((x, i) => h("th", { scope: "col", class: i ? "num" : "" }, x)))),
       h("tbody", {}, ms.map((m) => {
         const v = cell.by[m], u = DATA.metrics[m].unit, sp = v.spread;
@@ -266,7 +279,7 @@ function renderCell(run, cell) {
           h("td", { class: "num" }, v.value == null ? `missing: ${v.missing}` : exact(v.value, u)), h("td", { class: "num" }, v.n),
           h("td", { class: "num" }, sp ? exact(sp.min, u) : ""), h("td", { class: "num" }, sp ? exact(sp.max, u) : ""),
           h("td", { class: "num" }, sp && sp.cv != null ? `${(sp.cv * 100).toFixed(1)}%` : ""));
-      }))),
+      })))),
     c.missing ? h("p", { class: "note" }, `Missing: ${c.missing}`) : null,
     strip(cell.by[run.m] || cell.by[run.shown[0]] || cell.by[ms[0]]),
     h("h3", { style: "margin-top: 20px" }, "Rerun"),
@@ -276,18 +289,35 @@ function renderCell(run, cell) {
 }
 
 async function render() {
-  const want = S.r;
-  const doc = want ? await getRun(want) : null;
+  const want = S.r, out = document.getElementById("out");
+  renderSelectors();
+  out.setAttribute("aria-busy", "true");
+  let doc = null;
+  try {
+    doc = want ? await getRun(want) : null;
+  } catch (e) {
+    if (S.r === want) { out.removeAttribute("aria-busy"); out.replaceChildren(...[noticeBlock(notes), loadError(e, render)].filter(Boolean)); }
+    return;
+  }
   if (S.r !== want) return; // a newer selection is rendering
+  out.removeAttribute("aria-busy");
   const run = doc ? runOf(doc) : null;
-  renderSelectors(run);
   closeDrawer();
-  document.getElementById("out").replaceChildren(...(run ? renderRun(run) : [h("p", {}, "No runs.")]).filter(Boolean));
+  out.replaceChildren(...(run ? renderRun(run) : [h("p", {}, "No runs.")]).filter(Boolean));
+  const t = S.cell && out.querySelector(".cell-title");
+  if (t) t.focus({ preventScroll: true });
+  if (!S.cell && backTo) {
+    const b = backTo;
+    backTo = null;
+    window.scrollTo(0, b.y);
+    const el = out.querySelector(`[data-cell="${b.cell}"]`);
+    if (el) el.focus({ preventScroll: true });
+  }
 }
 
 function wire() {
   document.getElementById("sel-scenario").addEventListener("change", (e) => { S = parseHash(toHash({ s: e.target.value, r: "", m: S.m })); commit(); });
-  document.getElementById("sel-run").addEventListener("change", (e) => { S = { s: S.s, r: e.target.value, m: S.m, cell: "" }; commit(); });
+  picker = runPicker(document.getElementById("pick-run"), "", (v) => { S = { s: S.s, r: v, m: S.m, cell: "" }; commit(); });
   window.addEventListener("hashchange", () => {
     if (location.hash === lastHash) return;
     lastHash = location.hash;

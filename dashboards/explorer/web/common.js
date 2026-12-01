@@ -76,6 +76,12 @@ function compact(v, unit) {
   if (a >= 1e3) return `${+(v / 1e3).toPrecision(3)}k`;
   return String(+v.toPrecision(3));
 }
+// the stored value in full: latency to the microsecond, anything else to the unit (or 6 digits below 1000)
+function exactNum(v, unit) {
+  if (v == null) return "missing";
+  if (unit === "ms") return v.toFixed(3);
+  return Number.isInteger(v) || Math.abs(v) >= 1000 ? Math.round(v).toLocaleString("en-US") : String(+v.toPrecision(6));
+}
 function exact(v, unit) {
   if (v == null) return "missing";
   if (unit === "ms") return `${v < 1 ? v.toFixed(3) : v.toFixed(2)} ms`;
@@ -104,10 +110,25 @@ function tabMetric(tab, docs) {
   if (tab === "mem") return "bytes_per_key";
   return docs.some((d) => d.cells.some((c) => c.metrics.server_ops)) ? "server_ops" : "ops";
 }
+// One Tab stop (the chosen tab); arrows, Home and End move along the tabs and choose. The page re-renders on a
+// choice, so the new bar takes the focus back when the old one had it.
 function tabBar(cur, pick) {
-  return h("div", { class: "tabs", role: "tablist", "aria-label": "Metric" }, TABS.map(([t, label]) =>
+  const go = (t) => { tabBar.refocus = true; pick(t); };
+  const keys = (e) => {
+    const i = TABS.findIndex(([t]) => t === cur);
+    const n = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: TABS.length - 1 }[e.key];
+    if (n === undefined) return;
+    e.preventDefault();
+    go(TABS[(n + TABS.length) % TABS.length][0]);
+  };
+  const bar = h("div", { class: "tabs", role: "tablist", "aria-label": "Metric", onkeydown: keys }, TABS.map(([t, label]) =>
     h("button", { type: "button", role: "tab", class: "tab", "aria-selected": t === cur ? "true" : "false",
-      onclick: () => pick(t) }, label)));
+      tabindex: t === cur ? "0" : "-1", onclick: () => go(t) }, label)));
+  if (tabBar.refocus) {
+    tabBar.refocus = false;
+    requestAnimationFrame(() => { const b = bar.querySelector('[aria-selected="true"]'); if (b && bar.isConnected) b.focus(); });
+  }
+  return bar;
 }
 
 // ---------- data ----------
@@ -144,16 +165,27 @@ async function load() {
   FP.fields = spec.fields;
 }
 
-// one run file, fetched once
+// one run file, fetched once; a failed fetch is forgotten, so the next render tries again
 function getRun(id) {
   if (!DATA.files.has(id)) {
-    const e = DATA.runs.find((r) => r.id === id);
-    DATA.files.set(id, fetch(`data/${e.file}`).then((r) => r.json()).then((d) => {
+    const e = entry(id);
+    if (!e) return Promise.reject(new Error(`run ${id} is not in the manifest`));
+    const p = fetch(`data/${e.file}`).then((r) => {
+      if (!r.ok) throw new Error(`${e.file}: HTTP ${r.status}`);
+      return r.json();
+    }).then((d) => {
       if (d.schema !== "vpb-result") throw new Error(`${e.file}: unknown schema ${d.schema}`);
       return d;
-    }));
+    });
+    p.catch(() => DATA.files.delete(id));
+    DATA.files.set(id, p);
   }
   return DATA.files.get(id);
+}
+// what a page shows when its run files did not load: the error and a retry
+function loadError(e, retry) {
+  return h("div", { class: "error", role: "alert" }, h("p", {}, `A run file did not load: ${e.message}`),
+    h("button", { type: "button", class: "copy", onclick: retry }, "Retry"));
 }
 
 // newest first; times carry their own zone offsets, so compare them as instants
@@ -161,15 +193,161 @@ const when = (t) => Date.parse(t || "") || 0;
 const newest = (a, b) => when(b.started) - when(a.started) || when(b.build.time) - when(a.build.time) || a.id.localeCompare(b.id);
 const families = () => [...new Set(DATA.runs.flatMap((r) => r.families))].sort((a, b) => (a === "set commands" ? -1 : b === "set commands" ? 1 : a.localeCompare(b)));
 const runsOf = (f) => DATA.runs.filter((r) => !f || r.families.includes(f)).sort(newest);
-const entry = (id) => DATA.runs.find((r) => r.id === id);
-// a run's label: branch, commit, start, plus the setup facts that tell it apart from runs of the same commit
-function runLabel(e) {
-  const base = `${e.build.ref} · ${e.build.sha.slice(0, 9)}${e.started ? ` · ${e.started.slice(0, 10)}` : ""}`;
-  const twins = DATA.runs.filter((r) => r.build.sha === e.build.sha && r.id !== e.id && r.families.join() === e.families.join());
+// runs by id and by commit, rebuilt when the run list grows
+const IDX = { n: -1, id: new Map(), sha: new Map() };
+function index() {
+  if (IDX.n !== DATA.runs.length) {
+    IDX.n = DATA.runs.length;
+    IDX.id = new Map(DATA.runs.map((r) => [r.id, r]));
+    IDX.sha = new Map();
+    for (const r of DATA.runs) IDX.sha.set(r.build.sha, [...(IDX.sha.get(r.build.sha) || []), r]);
+  }
+  return IDX;
+}
+const entry = (id) => index().id.get(id);
+// a run without its branch: commit, start, plus the setup facts (or its data set) that tell it apart from runs of
+// the same commit
+function runShort(e) {
+  const base = `${e.build.sha.slice(0, 9)}${e.started ? ` · ${e.started.slice(0, 10)}` : ""}`;
+  const twins = index().sha.get(e.build.sha).filter((r) => r.id !== e.id && r.families.join() === e.families.join());
   if (!twins.length) return base;
-  const keys = [["io_threads", "io-threads"], ["cores", "cores"], ["server", "server"], ["client", "client"], ["network_path", ""]];
-  const diff = keys.filter(([k]) => twins.some((t) => t.fingerprint[k] !== e.fingerprint[k])).map(([k, n]) => `${n} ${e.fingerprint[k] ?? "not recorded"}`.trim());
-  return `${base} · ${diff.length ? diff.join(", ") : e.fingerprint.hash.slice(0, 8)}`;
+  const keys = [["io_threads", "io-threads"], ["cores", "cores"], ["server", "server"], ["client", "client"], ["network_path", ""]]
+    .filter(([k]) => twins.some((t) => t.fingerprint[k] !== e.fingerprint[k]));
+  const setSplit = twins.some((t) => t.data_set !== e.data_set);
+  const tell = (r) => [...keys.map(([k, n]) => `${n} ${r.fingerprint[k] ?? "not recorded"}`.trim()), ...(setSplit ? [r.data_set] : [])].join(", ");
+  const mine = tell(e);
+  // a twin told the same way (two runs of one data set) adds the fingerprint
+  return `${base} · ${!mine ? e.fingerprint.hash.slice(0, 8) : twins.some((t) => tell(t) === mine) ? `${mine} · ${e.fingerprint.hash.slice(0, 8)}` : mine}`;
+}
+// a run's label: branch, commit, start and what tells it apart from its commit's other runs
+const runLabel = (e) => `${e.build.ref} · ${runShort(e)}`;
+
+// ---------- links ----------
+// A run id is <date>-<data set and branch words>-<commit, 9 hex>-<fingerprint, 8 hex>. A link to an id that is no
+// longer published opens the run of the same date, commit and fingerprint whose words hold the link's words in
+// order, the one with the fewest other words first, then by id; the page says which run it opened.
+const RUN_ID = /^(\d{4}-\d\d-\d\d)-(.+)-([0-9a-f]{9})-([0-9a-f]{8})$/;
+const inOrder = (xs, ys) => { let i = 0; for (const y of ys) if (i < xs.length && xs[i] === y) i++; return i === xs.length; };
+function resolveRun(id) {
+  if (!id) return { id: null };
+  if (entry(id)) return { id };
+  const m = RUN_ID.exec(id);
+  const cands = !m ? [] : DATA.runs.map((r) => [r, RUN_ID.exec(r.id)])
+    .filter(([, n]) => n && n[1] === m[1] && n[3] === m[3] && n[4] === m[4]).map(([r, n]) => [r, n[2].split("-")]);
+  const close = cands.filter(([, w]) => inOrder(m[2].split("-"), w));
+  const pick = (close.length ? close : cands).sort(([a, x], [b, y]) => x.length - y.length || a.id.localeCompare(b.id))[0];
+  if (!pick) return { id: null, note: `The link's run ${id} is not in the published data.` };
+  return { id: pick[0].id, note: `The link's run ${id} is published as ${pick[0].id}, the run of the same commit and fingerprint.` };
+}
+// a build key with a shortened commit (7 hex or more) names the one published commit it starts
+function resolveBuild(key) {
+  const m = /^([\w.-]+\/[\w.-]+)@([0-9a-f]{7,40})$/.exec(key || "");
+  if (!m) return null;
+  const shas = [...new Set(DATA.runs.filter((r) => r.build.repo === m[1] && r.build.sha.startsWith(m[2])).map((r) => r.build.sha))];
+  return shas.length === 1 ? `${m[1]}@${shas[0]}` : null;
+}
+const noticeBlock = (notes) => (notes.length ? h("div", { class: "notice", role: "status" }, notes.map((n) => h("p", {}, n))) : null);
+
+// ---------- run pickers ----------
+// A run picker is three type-to-filter lists: repository, then its branches, then that branch's runs. items:
+// [{ repo, branch, value, label, hint, search }], newest first. A pick at one level takes the newest item below it.
+function cascade(items, value) {
+  const at = items.find((i) => i.value === value) || items[0];
+  if (!at) return { repo: null, branch: null, repos: [], branches: [], runs: [] };
+  const count = (xs, key) => { const c = new Map(); for (const x of xs) c.set(key(x), (c.get(key(x)) || 0) + 1); return c; };
+  const repos = count(items, (i) => i.repo);
+  const mine = items.filter((i) => i.repo === at.repo);
+  const branches = count(mine, (i) => i.branch);
+  return { repo: at.repo, branch: at.branch, value: at.value,
+    repos: [...repos].map(([r, n]) => ({ value: r, label: r, hint: `${n} ${n === 1 ? "choice" : "choices"}` })),
+    branches: [...branches].map(([b, n]) => ({ value: b, label: b, hint: `${n} ${n === 1 ? "choice" : "choices"}` })),
+    runs: mine.filter((i) => i.branch === at.branch) };
+}
+const firstOf = (items, repo, branch) => items.find((i) => i.repo === repo && (branch == null || i.branch === branch));
+// every word typed must appear in the option's label, hint or search text
+function filterOptions(opts, q) {
+  const words = (q || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return opts;
+  return opts.filter((o) => { const t = `${o.label} ${o.hint || ""} ${o.search || ""}`.toLowerCase(); return words.every((w) => t.includes(w)); });
+}
+// A combobox (the WAI-ARIA pattern, list autocomplete): typing narrows the list, Down and Up move, Enter picks,
+// Escape closes and restores the choice. The list shows the first COMBO_MAX matches and says how many more.
+const COMBO_MAX = 100;
+let comboSeq = 0;
+function combobox(label, onpick) {
+  const id = `combo${++comboSeq}`;
+  const input = h("input", { type: "text", id: `${id}-in`, class: "combo-in", role: "combobox", "aria-autocomplete": "list",
+    "aria-expanded": "false", "aria-controls": `${id}-list`, autocomplete: "off", spellcheck: "false" });
+  const list = h("ul", { id: `${id}-list`, role: "listbox", class: "combo-list", "aria-label": label, hidden: true });
+  const status = h("div", { class: "combo-status", "aria-live": "polite" });
+  const toggle = h("button", { type: "button", class: "combo-btn", tabindex: "-1", "aria-label": `Show ${label} choices` }, "\u25be");
+  const el = h("div", { class: "control combo" }, h("label", { for: input.id }, label), h("div", { class: "combo-box" }, input, toggle), list, status);
+  let opts = [], cur = null, shown = [], active = -1;
+  const text = () => { const o = opts.find((x) => x.value === cur); return o ? o.label : ""; };
+  const mark = () => {
+    [...list.children].forEach((li, i) => li.classList.toggle("active", i === active));
+    if (active >= 0 && list.children[active]) {
+      input.setAttribute("aria-activedescendant", list.children[active].id);
+      list.children[active].scrollIntoView({ block: "nearest" });
+    } else input.removeAttribute("aria-activedescendant");
+  };
+  const draw = (q) => {
+    const all = filterOptions(opts, q);
+    shown = all.slice(0, COMBO_MAX);
+    active = Math.max(0, shown.findIndex((o) => o.value === cur));
+    if (!shown.length) active = -1;
+    list.replaceChildren(...shown.map((o, i) => h("li", { id: `${id}-o${i}`, role: "option", "aria-selected": o.value === cur ? "true" : "false",
+      onmousedown: (e) => { e.preventDefault(); pick(o); } }, h("span", { class: "combo-label" }, o.label), o.hint ? h("span", { class: "combo-hint" }, o.hint) : null)));
+    status.textContent = !all.length ? "No match" : all.length > shown.length ? `${all.length - shown.length} more: type to narrow` : "";
+    mark();
+  };
+  const open = (q) => { list.hidden = false; status.hidden = false; input.setAttribute("aria-expanded", "true"); draw(q); };
+  const close = () => {
+    list.hidden = true; status.hidden = true; input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant");
+    input.value = text();
+  };
+  const pick = (o) => { const changed = o.value !== cur; cur = o.value; close(); if (changed) onpick(o.value); };
+  const move = (d) => { if (!shown.length) return; active = Math.min(shown.length - 1, Math.max(0, active + d)); mark(); };
+  input.addEventListener("input", () => open(input.value));
+  input.addEventListener("click", () => { if (list.hidden) { input.select(); open(""); } });
+  input.addEventListener("blur", close);
+  input.addEventListener("keydown", (e) => {
+    const isOpen = !list.hidden;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!isOpen) open(e.altKey || input.value === text() ? "" : input.value);
+      else if (e.altKey && e.key === "ArrowUp") close();
+      else move(e.key === "ArrowDown" ? 1 : -1);
+    } else if (e.key === "PageDown" || e.key === "PageUp") { if (isOpen) { e.preventDefault(); move(e.key === "PageDown" ? 10 : -10); } }
+    else if (e.key === "Enter") { if (isOpen && shown[active]) { e.preventDefault(); pick(shown[active]); } }
+    else if (e.key === "Escape") { if (isOpen) { e.preventDefault(); e.stopPropagation(); close(); } else if (input.value !== text()) input.value = text(); }
+  });
+  toggle.addEventListener("mousedown", (e) => { e.preventDefault(); if (list.hidden) { input.focus(); open(""); } else close(); });
+  close();
+  return { el, input, set(options, value) {
+    opts = options; cur = value;
+    if (document.activeElement !== input) input.value = text();
+    input.title = text();
+    if (!list.hidden) draw(input.value === text() ? "" : input.value);
+  } };
+}
+// one side's three combo boxes in a container, wired to a pick of an item value
+function runPicker(box, name, onpick) {
+  let items = [], curRepo = null;
+  const lab = (x) => (name ? `${name} ${x}` : x[0].toUpperCase() + x.slice(1));
+  const repo = combobox(lab("repository"), (r) => onpick(firstOf(items, r).value));
+  const branch = combobox(lab("branch"), (b) => onpick(firstOf(items, curRepo, b).value));
+  const run = combobox(lab("run"), onpick);
+  run.el.classList.add("combo-run");
+  box.prepend(repo.el, branch.el, run.el);
+  return { set(all, value) {
+    items = all;
+    const c = cascade(items, value);
+    curRepo = c.repo;
+    repo.set(c.repos, c.repo);
+    branch.set(c.branches, c.branch);
+    run.set(c.runs, c.value);
+  } };
 }
 
 // The view of one cell: per metric its summary and the reps' values, the shape the panels and verdicts read.
@@ -231,6 +409,7 @@ function words(metric) {
 }
 
 function strip(r) {
+  if (!r) return h("p", { class: "note" }, "No measurements to plot.");
   const vals = r.runs.filter((x) => x.v != null);
   if (!vals.length) return null;
   const md = DATA.metrics[r.metric];
@@ -290,7 +469,7 @@ function reproBlock(run) {
       h("dt", {}, "Build"), h("dd", {}, h("a", { href: `https://github.com/${b.repo}` }, b.repo), ` at ${b.sha} (${b.ref})`),
       h("dt", {}, "Config"), h("dd", {}, hs.config || "inline, below")),
     h("div", { class: "note" }, "Command"), pre, cmd && copy, status,
-    hs.config_inline ? [h("div", { class: "note" }, "Config"), h("pre", {}, JSON.stringify(hs.config_inline, null, 2))] : null);
+    hs.config_inline ? h("details", {}, h("summary", { class: "note" }, "Config"), h("pre", {}, JSON.stringify(hs.config_inline, null, 2))) : null);
 }
 
 // ---------- benchmark fingerprint ----------
@@ -334,13 +513,15 @@ function fieldsTable(rows) {
     h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Field"), h("th", { scope: "col" }, "Value"))),
     h("tbody", {}, rows.map((f) => h("tr", {}, h("th", { scope: "row" }, fieldName(f.field)), h("td", {}, fieldValue(f.value))))));
 }
+let drawerOpener = null;
 function openDrawer(fp, title) {
   const d = document.getElementById("drawer");
+  drawerOpener = document.activeElement;
   const groups = [...new Set(fp.fields.map((f) => f.group))];
   const missing = fp.fields.filter((f) => f.value === undefined);
   // replaceChildren takes nodes, not arrays of them: flatten the groups first
   d.replaceChildren(...[
-    h("div", { class: "drawer-head" }, h("h2", {}, title),
+    h("div", { class: "drawer-head" }, h("h2", { id: "drawer-title" }, title),
       h("button", { type: "button", class: "copy", onclick: closeDrawer, "aria-label": "Close" }, "Close")),
     h("p", {}, h("code", { class: "fp-full" }, fp.hash)),
     groups.map((g) => {
@@ -349,11 +530,70 @@ function openDrawer(fp, title) {
     }),
     missing.length ? [h("h3", {}, "Not recorded"), h("p", { class: "note" }, missing.map((f) => fieldName(f.field)).join(", "))] : null,
     h("h3", {}, "Hashed JSON"), h("pre", { class: "mono raw fp-json" }, canonical(Object.fromEntries(fp.fields.map((f) => [f.field, f.value ?? null]))))].flat(Infinity).filter(Boolean));
+  d.setAttribute("aria-modal", "true");
+  d.setAttribute("aria-labelledby", "drawer-title");
   d.hidden = false;
   d.querySelector("button").focus();
 }
-function closeDrawer() { const d = document.getElementById("drawer"); if (d) d.hidden = true; }
-addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+// closing gives the focus back to the button that opened the drawer
+function closeDrawer() {
+  const d = document.getElementById("drawer");
+  if (!d || d.hidden) return;
+  d.hidden = true;
+  if (drawerOpener && drawerOpener.isConnected) drawerOpener.focus();
+  drawerOpener = null;
+}
+// while the drawer is open, Escape closes it and Tab stays inside it
+addEventListener("keydown", (e) => {
+  const d = document.getElementById("drawer");
+  if (!d || d.hidden) return;
+  if (e.key === "Escape") { closeDrawer(); return; }
+  if (e.key !== "Tab") return;
+  const f = [...d.querySelectorAll("button, a[href], summary")];
+  if (!f.length) return;
+  const i = f.indexOf(document.activeElement);
+  if (i < 0 || (e.shiftKey && i === 0) || (!e.shiftKey && i === f.length - 1)) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0].focus(); }
+});
+// ---------- A against B, key by key ----------
+// a value's leaves as [path, text]: objects by key, arrays of objects by index, any other array as one list
+function leaves(v, path = "", out = []) {
+  const deep = v && typeof v === "object" && Object.keys(v).length && !(Array.isArray(v) && v.every((x) => x === null || typeof x !== "object"));
+  if (!deep) out.push([path, v === undefined || v === null ? undefined : typeof v === "string" ? v
+    : Array.isArray(v) ? v.map((x) => (typeof x === "string" ? x : canonical(x))).join(", ") : canonical(v)]);
+  else if (Array.isArray(v)) v.forEach((x, i) => leaves(x, `${path}[${i}]`, out));
+  else for (const k of Object.keys(v)) leaves(v[k], path ? `${path}.${k}` : k, out);
+  return out;
+}
+// rows of an A/B table: every key either side has, in the order they first appear; a key one side lacks is undefined
+function diffRows(a, b) {
+  const ma = new Map(a || []), mb = new Map(b || []);
+  return [...new Set([...ma.keys(), ...mb.keys()])].map((k) => ({ key: k, a: ma.get(k), b: mb.get(k), same: ma.get(k) === mb.get(k) }));
+}
+// A table of key | A | B with the differing rows marked, and a toggle that hides the rest (on when any differ)
+function diffTable(rows, names = ["A", "B"]) {
+  const nd = rows.filter((r) => !r.same).length;
+  const val = (v) => (v === undefined ? h("span", { class: "nr" }, "not recorded") : h("span", { class: "mono" }, v));
+  const table = h("table", { class: `difftable${nd ? " only-diff" : ""}` },
+    h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Key"), names.map((n) => h("th", { scope: "col" }, n)))),
+    h("tbody", {}, rows.map((r) => h("tr", { class: r.same ? "same" : "diff" },
+      h("th", { scope: "row" }, r.same ? null : h("span", { class: "mark", "aria-hidden": "true" }, "\u2260 "), r.same ? null : h("span", { class: "sr" }, "differs: "), r.key),
+      h("td", {}, val(r.a)), h("td", {}, val(r.b))))));
+  const only = h("input", { type: "checkbox", checked: nd > 0 });
+  only.addEventListener("change", () => table.classList.toggle("only-diff", only.checked));
+  return h("div", { class: "diff" },
+    nd ? h("label", { class: "diff-only" }, only, ` Differences only (${nd} of ${rows.length} keys differ)`)
+      : h("p", { class: "note" }, `A and B match on all ${rows.length} keys.`),
+    h("div", { class: "scroll" }, table));
+}
+// a <details> whose body is built the first time it opens
+function lazyDetails(summary, body, attrs) {
+  const d = h("details", attrs || {}, h("summary", {}, summary));
+  d.addEventListener("toggle", () => { if (d.open && d.childElementCount === 1) d.append(body()); });
+  return d;
+}
+// every fingerprint field as table rows, object fields spread into their keys
+const fingerprintLeaves = (fp) => fp.fields.flatMap((f) => leaves(f.value, f.field));
+
 // fields that differ between two fingerprints, ignoring the ones that name the build
 function fingerprintDiff(a, b, ignore) {
   return FP.fields.map((f) => f.field).filter((k) => !ignore.includes(k) && canonical(a.values[k] ?? null) !== canonical(b.values[k] ?? null));
@@ -379,10 +619,33 @@ function splitFields(docs, family) {
   return FP.fields.map((f) => f.field).filter((k) => out.has(k));
 }
 const setupLabel = (run, split) => { const v = fingerprint(run).values; return split.map((k) => fieldLabel(k, v[k])).join(", "); };
+// The short form of setupLabel for a page: a plain field as "name value"; an object field (an inline config) as the
+// one key that varies across these runs, is set on all of them and has the shortest values ("config big-values");
+// "setup <fingerprint>" when no key does. A field the same on all of these runs adds nothing.
+function setupShort(runs, split) {
+  const out = new Map(runs.map((r) => [r.id, []]));
+  const vals = runs.map((r) => fingerprint(r).values);
+  for (const k of split) {
+    if (new Set(vals.map((v) => canonical(v[k] ?? null))).size < 2) continue; // the same on all of these runs
+    const plain = vals.every((v) => v[k] == null || typeof v[k] !== "object");
+    if (plain) { runs.forEach((r, i) => out.get(r.id).push(fieldLabel(k, vals[i][k]))); continue; }
+    const ls = vals.map((v) => new Map(leaves(v[k])));
+    const keys = [...new Set(ls.flatMap((m) => [...m.keys()]))]
+      .filter((p) => ls.every((m) => m.get(p) !== undefined) && new Set(ls.map((m) => m.get(p))).size > 1)
+      .map((p) => [p, Math.max(...ls.map((m) => m.get(p).length))]).filter(([, n]) => n <= 32)
+      .sort((x, y) => x[1] - y[1] || x[0].length - y[0].length || x[0].localeCompare(y[0]));
+    runs.forEach((r, i) => out.get(r.id).push(keys.length ? `${keys[0][0].split(".").pop()} ${ls[i].get(keys[0][0])}` : `setup ${r.fingerprint.hash.slice(0, 8)}`));
+  }
+  return new Map([...out].map(([id, xs]) => [id, xs.join(", ")]));
+}
 
 // load the run list, then hand over to the page's template
 function start(init) {
-  load().then(init).catch((e) => {
+  load().then(() => {
+    if (DATA.runs.length) return init();
+    document.getElementById("meta").textContent = "0 runs";
+    document.getElementById("out").replaceChildren(h("p", {}, "No runs are published yet."));
+  }).catch((e) => {
     document.getElementById("out").replaceChildren(h("p", {}, `The data did not load: ${e.message}`));
   });
 }

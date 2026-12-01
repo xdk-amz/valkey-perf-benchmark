@@ -1,6 +1,7 @@
 // Runs the explorer's own template code (web/common.js plus one template) in node, with no DOM, over vpb-result
 // run files, and prints what the template computes as JSON. Used by tests/test_explorer.py.
 // usage: node explorer_harness.js compare|single-run|history <query JSON> <run file>...
+//        node explorer_harness.js eval:<template> <{name: JS expression} JSON> <run file>...  (each expression's value)
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -9,7 +10,8 @@ const zlib = require("zlib");
 
 const EXPLORER = path.join(__dirname, "..", "dashboards", "explorer");
 const WEB = path.join(EXPLORER, "web");
-const [template, queryJson, ...files] = process.argv.slice(2);
+const [mode, queryJson, ...files] = process.argv.slice(2);
+const template = mode.replace(/^eval:/, "");
 const read = (f) => JSON.parse(f.endsWith(".gz") ? zlib.gunzipSync(fs.readFileSync(f)).toString("utf8") : fs.readFileSync(f, "utf8"));
 const noop = () => {};
 const ctx = vm.createContext({ console, URLSearchParams, Promise, addEventListener: noop, location: { hash: "" }, history: { replaceState: noop } });
@@ -31,11 +33,12 @@ const COMPARE = `(async () => {
   const out = {};
   for (const [name, hash] of Object.entries(__query)) {
     S = parseHash(hash);
+    const said = notes; // the round trip below parses again
     const { docs, m, cells } = await compareState();
     const counts = { fail: 0, pass: 0, exceed: 0, nodata: 0, notOnBoth: 0 };
     for (const c of cells.values()) {
       if (!(c.a && c.b)) { counts.notOnBoth++; continue; }
-      counts[judge(c.a[m], c.b[m], m).status]++;
+      counts[verdict(c, m).status]++;
     }
     const setups = setupsOf(docs);
     const p = setups.find((x) => x.a && x.b) || setups[0];
@@ -46,7 +49,8 @@ const COMPARE = `(async () => {
       roundTrip: JSON.stringify(back) === JSON.stringify(S), runs: [docs.a.length, docs.b.length],
       setups: setups.map((x) => [x.a && x.a.run.id, x.b && x.b.run.id]),
       rows: [...new Set(both.map((c) => c.row))].sort(),
-      verdicts: Object.fromEntries(both.map((c) => [c.ca.id + (c.row.includes("io-threads") ? " " + c.row : ""), judge(c.a[m], c.b[m], m).status])),
+      verdicts: Object.fromEntries(both.map((c) => [c.ca.id + (c.row.includes("io-threads") ? " " + c.row : ""), verdict(c, m).status])),
+      notes: said, panelRows: [...new Set(both.map((c) => c.row + " | " + c.shape))].length, matched: both.length,
       diff: fa && fb ? fingerprintDiff(fa, fb, ["repository", "commit", "build_version", "build_binary_sha256"]) : null };
   }
   return JSON.stringify(out);
@@ -81,7 +85,12 @@ const HISTORY = `(async () => {
   }
   return JSON.stringify(out);
 })()`;
-run({ compare: COMPARE, history: HISTORY }[template] || SINGLE, "query").then((s) => process.stdout.write(s)).catch((e) => {
+const EVAL = `(async () => {
+  const out = {};
+  for (const [name, expr] of Object.entries(__query)) out[name] = await eval(expr);
+  return JSON.stringify(out);
+})()`;
+run(mode.startsWith("eval:") ? EVAL : { compare: COMPARE, history: HISTORY }[template] || SINGLE, "query").then((s) => process.stdout.write(s)).catch((e) => {
   console.error(e.stack || e);
   process.exit(1);
 });

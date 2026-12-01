@@ -1186,3 +1186,217 @@ def test_declared_key_names_pass_build_check_and_publish(tmp_path):
         )
         == 1
     )
+
+
+# ---------- links, pickers, A against B ----------
+def renamed(doc, run_id):
+    d = copy.deepcopy(doc)
+    d["run"]["id"] = run_id
+    return d
+
+
+# Compare links as they were sent, and the run ids each side named then. The first two name runs still published
+# under those ids; the mixed-rw ones name ids since republished with the data set's config in them.
+SENT = {
+    "hot20": "#a=2026-12-01-mixed-rw-session2-unif80-unstable-5804dbfa4-ebdaef8f"
+    "&b=2026-12-01-mixed-rw-session2-unif80-hot20-data-tiering-unstable-7d134bd82-d985a626",
+    "785c": "#a=2026-12-01-string-interning-requirements-fast-unstable-5804dbfa4-28911d7e"
+    "&b=2026-12-01-string-interning-requirements-fast-intern-v2-offzero-785c30ef7-c1263287&m=tps",
+    "renamed": "#a=2026-12-01-mixed-rw-unstable-5804dbfa4-68ad213d"
+    "&b=2026-12-01-mixed-rw-data-tiering-unstable-7d134bd82-1be43458",
+}
+PUBLISHED = [
+    "2026-12-01-mixed-rw-session2-unif80-unstable-5804dbfa4-ebdaef8f",
+    "2026-12-01-mixed-rw-session2-unif80-hot20-data-tiering-unstable-7d134bd82-d985a626",
+    "2026-12-01-string-interning-requirements-fast-unstable-5804dbfa4-28911d7e",
+    "2026-12-01-string-interning-requirements-fast-intern-v2-offzero-785c30ef7-c1263287",
+    # one fingerprint, two data sets: the link opens the one whose name adds the fewest words to the link's
+    "2026-12-01-mixed-rw-session2-zipf80-unstable-5804dbfa4-68ad213d",
+    "2026-12-01-mixed-rw-zipf80-unstable-5804dbfa4-68ad213d",
+    "2026-12-01-mixed-rw-session2-zipf80-data-tiering-unstable-7d134bd82-1be43458",
+    "2026-12-01-mixed-rw-zipf80-data-tiering-unstable-7d134bd82-1be43458",
+]
+
+
+@node
+def test_every_sent_compare_link_still_opens(tmp_path):
+    ci = load(CI1)
+    files = write(tmp_path, *(renamed(ci, i) for i in PUBLISHED))
+    base, pr = load(BASE)["run"]["build"], load(PR)["run"]["build"]
+    q = dict(SENT)
+    # the first link format: a scenario, then each side's branch and short commit
+    q["first"] = (
+        "#s=set+commands&ab=unstable&ac=8c82072a6&al=none&bb=set-member-ttl&bc=2605393f2&bl=none&rel=2&abs=20"
+    )
+    # a build key with a shortened commit
+    q["short"] = (
+        f"#a=valkey-io%2Fvalkey%40{ci['run']['build']['sha'][:12]}&af=continuous&b={CI9_ID}"
+    )
+    q["gone"] = (
+        "#a=2026-12-01-nothing-like-this-0123456789-abcdef01&b=2026-12-01-mixed-rw-zipf80-unstable-5804dbfa4-68ad213d"
+    )
+    got = harness("compare", q, BASE, PR, CI9, *files)
+    for k in ("hot20", "785c"):
+        a, b = (dict(x.split("=", 1) for x in SENT[k][1:].split("&"))[s] for s in "ab")
+        assert (got[k]["a"]["r"], got[k]["b"]["r"], got[k]["notes"]) == (a, b, [])
+        assert got[k]["counts"]["pass"] == 12
+    r = got["renamed"]
+    assert (r["a"]["r"], r["b"]["r"]) == (PUBLISHED[5], PUBLISHED[7])
+    assert len(r["notes"]) == 2 and PUBLISHED[5] in r["notes"][0]
+    f = got["first"]
+    assert f["a"] == {
+        "r": f"{base['repo']}@{base['sha']}",
+        "f": "set commands",
+        "sl": "none",
+    }
+    assert f["b"] == {
+        "r": f"{pr['repo']}@{pr['sha']}",
+        "f": "set commands",
+        "sl": "none",
+    }
+    c = f["counts"]
+    assert (c["fail"], c["pass"], c["exceed"]) == (2, 60, 9) and f["notes"] == []
+    s = got["short"]
+    assert (
+        s["a"]["r"] == f"valkey-io/valkey@{ci['run']['build']['sha']}"
+        and s["notes"] == []
+    )
+    g = got["gone"]
+    assert g["notes"] and "not in the published data" in g["notes"][0]
+    assert g["b"]["r"] == PUBLISHED[5]
+    for k, x in got.items():
+        assert x["roundTrip"], k
+
+
+@node
+def test_a_single_run_link_to_a_republished_id_opens_it(tmp_path):
+    files = write(tmp_path, *(renamed(load(CI1), i) for i in PUBLISHED[4:6]))
+    got = harness(
+        "single-run",
+        {
+            "old": "#run=2026-12-01-mixed-rw-unstable-5804dbfa4-68ad213d",
+            "now": f"#run={PUBLISHED[4]}",
+        },
+        *files,
+    )
+    assert got["old"]["r"] == PUBLISHED[5] and got["now"]["r"] == PUBLISHED[4]
+
+
+@node
+def test_run_pickers_cascade_repository_branch_run():
+    ci = load(CI1)["run"]["build"]
+    key = f"{ci['repo']}@{ci['sha']}"
+    q = {
+        "build": f'cascade(compareItems(), JSON.stringify({{ r: "{key}", f: "continuous" }}))',
+        "file": f'cascade(compareItems(), JSON.stringify({{ r: "{CI9_ID}", f: "continuous" }}))',
+        "other": 'firstOf(compareItems(), "xdk-amz/valkey").value',
+        "filter": f'filterOptions(compareItems(), "CONTINUOUS {ci["sha"][:7]} iot9").map((o) => o.value)',
+        "none": 'filterOptions(compareItems(), "no such words").length',
+    }
+    got = harness("eval:compare", q, BASE, PR, CI1, CI9)
+    b = got["build"]
+    assert [r["value"] for r in b["repos"]] == ["valkey-io/valkey", "xdk-amz/valkey"]
+    assert (b["repo"], b["branch"]) == ("valkey-io/valkey", "unstable")
+    # the build, then each of its two run files; the set run of unstable is a build of its own
+    runs = [json.loads(r["value"]) for r in b["runs"]]
+    assert runs[:3] == [
+        {"r": key, "f": "continuous"},
+        {"r": CI1_ID, "f": "continuous"},
+        {"r": CI9_ID, "f": "continuous"},
+    ]
+    assert {
+        "r": f"valkey-io/valkey@{load(BASE)['run']['build']['sha']}",
+        "f": "set commands",
+    } in runs
+    assert got["file"]["value"] == json.dumps(
+        {"r": CI9_ID, "f": "continuous"}, separators=(",", ":")
+    )
+    pr = load(PR)["run"]["build"]
+    assert json.loads(got["other"]) == {
+        "r": f"{pr['repo']}@{pr['sha']}",
+        "f": "set commands",
+    }
+    assert [json.loads(v)["r"] for v in got["filter"]] == [CI9_ID]
+    assert got["none"] == 0
+    single = harness(
+        "eval:single-run",
+        {"items": 'runItems("continuous").map((i) => [i.repo, i.branch, i.value])'},
+        CI1,
+        CI9,
+    )
+    assert sorted(single["items"]) == [
+        ["valkey-io/valkey", "unstable", CI1_ID],
+        ["valkey-io/valkey", "unstable", CI9_ID],
+    ]
+
+
+@node
+def test_a_b_tables_mark_what_differs():
+    q = {
+        "leaves": 'leaves({ a: { b: 1, c: [1, 2] }, d: [{ x: "y" }], e: null })',
+        "rows": 'diffRows([["k", "1"], ["same", "x"]], [["same", "x"], ["k", "2"], ["new", "3"]])',
+        "fp": f"(async () => {{ const a = fingerprint((await getRun('{CI1_ID}')).run), b = fingerprint((await getRun('{CI9_ID}')).run);"
+        " return diffRows(fingerprintLeaves(a), fingerprintLeaves(b)).filter((r) => !r.same).map((r) => [r.key, r.a, r.b]); })()",
+    }
+    got = harness("eval:compare", q, CI1, CI9)
+    assert got["leaves"] == [
+        ["a.b", "1"],
+        ["a.c", "1, 2"],
+        ["d[0].x", "y"],
+        ["e", None],
+    ]
+    assert got["rows"] == [
+        {"key": "k", "a": "1", "b": "2", "same": False},
+        {"key": "same", "a": "x", "b": "x", "same": True},
+        {"key": "new", "b": "3", "same": False},  # A has no such key
+    ]
+    assert got["fp"] == [["io_threads", "1", "9"]]
+
+
+def configured(doc, run_id, sha, name, big):
+    """A run whose inline config names its data set, with a long value besides."""
+    d = as_build(doc, run_id, sha, 1.0) if sha else renamed(doc, run_id)
+    d["run"]["harness"]["config_inline"] = {
+        "scenario_model": {"config": name},
+        "notes": big * 300,
+    }
+    return schema.finish(d)
+
+
+@node
+def test_rows_name_an_inline_config_by_its_short_key(tmp_path):
+    ci = load(CI1)
+    sha = ci["run"]["build"]["sha"]
+    # each build ran the same cells under two inline configs; the rows must tell them apart in a few words
+    docs = [
+        configured(ci, "a-plain", None, "plain", "x"),
+        configured(ci, "a-tier", None, "tier", "y"),
+        configured(ci, "b-plain", "e" * 40, "plain", "x"),
+        configured(ci, "b-tier", "e" * 40, "tier", "y"),
+    ]
+    h = f"#a=valkey-io%2Fvalkey%40{sha}&af=continuous&b=valkey-io%2Fvalkey%40{'e' * 40}&bf=continuous"
+    g = harness("compare", {"g": h}, *write(tmp_path, *docs))["g"]
+    assert sorted(g["setups"]) == [["a-plain", "b-plain"], ["a-tier", "b-tier"]]
+    assert all("{" not in r and len(r) < 60 for r in g["rows"]), g["rows"]
+    assert {r.split(" · ")[-1] for r in g["rows"]} == {"config plain", "config tier"}
+    assert g["matched"] == 24 and g["panelRows"] == 24 and g["counts"]["pass"] == 24
+
+
+@node
+def test_tps_judges_the_client_rate_where_the_server_rate_is_missing(tmp_path):
+    a = scaled(load(CI1), "a-run", {})
+    b = scaled(load(CI1), "b-run", {"ops": 2})
+    for d in (a, b):
+        for c in d["cells"][:4]:
+            for r in c["runs"]:
+                r["server_ops"] = r["ops"]
+        schema.finish(d)
+    got = harness("compare", {"t": "#a=a-run&b=b-run&m=tps"}, *write(tmp_path, a, b))[
+        "t"
+    ]
+    # the server rate where both have it, the client rate on the other 8 cells: none is left as no data
+    assert (
+        got["m"] == "server_ops"
+        and got["counts"]["nodata"] == 0
+        and got["counts"]["exceed"] == 12
+    )

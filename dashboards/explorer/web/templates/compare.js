@@ -7,6 +7,7 @@
 
 let S = null;
 let lastHash = "";
+let notes = []; // what the link named that the published data no longer has, shown above the comparison
 
 // ---------- series ----------
 const buildKey = (b) => `${b.repo}@${b.sha}`;
@@ -34,6 +35,7 @@ function buildsAll() {
 // setup facts), unstable first, else any other build
 function defaults() {
   const bs = buildsAll().filter(([f]) => f === families()[0]);
+  if (!bs.length) return null;
   const b = bs.find(([, , r]) => r.build.ref !== "unstable") || bs[0];
   const setup = (r) => JSON.stringify([r.fingerprint.io_threads, r.fingerprint.cores, r.fingerprint.server, r.fingerprint.client, r.fingerprint.network_path]);
   const ofB = new Set(DATA.runs.filter((r) => buildKey(r.build) === b[1]).map(setup));
@@ -42,21 +44,42 @@ function defaults() {
     bs.find(([, k, r]) => r.build.ref === "unstable" && k !== b[1]) || bs.find(([, k]) => k !== b[1]) || b;
   return { a: { r: a[1], f: a[0] }, b: { r: b[1], f: b[0] } };
 }
+// Every link the page has made still opens: a side is a build key (a shortened commit names the one it starts), a
+// run id (one no longer published opens its republished run, resolveRun), or, in the first format, a scenario (s),
+// a branch (ab, bb) and a short commit (ac, bc). What does not resolve shows the default and says so.
 function parseHash(hash) {
   const q = new URLSearchParams(hash.replace(/^#/, ""));
   const d = defaults();
-  const side = (rk, fk, lk, def, slDefault) => {
-    const r = q.get(rk), f = q.get(fk);
-    let x;
-    if (entry(r)) x = { r, f: entry(r).families[0] }; // one run file
-    else if (BUILD_KEY.test(r || "") && DATA.runs.some((e) => buildKey(e.build) === r && e.families.includes(f))) x = { r, f };
-    else x = def;
-    const sls = slicesOf(x);
-    const sl = !sls.length ? null : sls.includes(q.get(lk)) ? q.get(lk) : sls.includes(slDefault) ? slDefault : sls[0];
+  notes = [];
+  const legacy = (k) => {
+    const ref = q.get(`${k}b`), sha = q.get(`${k}c`) || "", f = q.get("s");
+    const r = sha && DATA.runs.find((e) => e.build.ref === ref && e.build.sha.startsWith(sha) && (!f || e.families.includes(f)));
+    return r ? { r: buildKey(r.build), f: f && r.families.includes(f) ? f : r.families[0] } : null;
+  };
+  const side = (k, def, slDefault) => {
+    const want = q.get(k), f = q.get(`${k}f`), K = k.toUpperCase();
+    let x = null;
+    if (want) {
+      const key = BUILD_KEY.test(want) ? want : resolveBuild(want);
+      const of = key ? DATA.runs.filter((e) => buildKey(e.build) === key) : [];
+      if (of.length) x = { r: key, f: of.some((e) => e.families.includes(f)) ? f : of[0].families[0] };
+      else {
+        const run = resolveRun(want); // one run file
+        if (run.id) x = { r: run.id, f: entry(run.id).families[0] };
+        if (run.note) notes.push(`${K}: ${run.note}`);
+        if (!run.id) notes.push(`${K} shows the default: the link's ${want} is not in the published data.`);
+      }
+    } else if (q.has(`${k}b`)) {
+      x = legacy(k);
+      if (!x) notes.push(`${K} shows the default: the link's ${q.get(`${k}b`)} ${q.get(`${k}c`) || ""} is not in the published data.`);
+    }
+    x = x || def;
+    const sls = slicesOf(x), lk = q.get(`${k}l`);
+    const sl = !sls.length ? null : sls.includes(lk) ? lk : sls.includes(slDefault) ? slDefault : sls[0];
     return { ...x, sl };
   };
-  const a = side("a", "af", "al", d.a, "none");
-  const b = side("b", "bf", "bl", d.b, a.sl); // B's slice defaults to A's
+  const a = side("a", d.a, "none");
+  const b = side("b", d.b, a.sl); // B's slice defaults to A's
   const cell = /^[0-9a-f]{8}$/.test(q.get("cell") || "") ? q.get("cell") : "";
   const num = (k) => { const v = Number(q.get(k)); return q.has(k) && Number.isFinite(v) && v >= 0 ? v : null; };
   return { a, b, m: parseTab(q), bar: [num("rel"), num("abs")], cell };
@@ -73,9 +96,10 @@ function toHash(st) {
   if (st.cell) q.set("cell", st.cell);
   return "#" + q.toString();
 }
-function commit() {
+// replace: change the URL without a new history entry (the bar, typed a digit at a time)
+function commit(replace) {
   const hsh = toHash(S);
-  if (hsh !== location.hash) { lastHash = hsh; location.hash = hsh; }
+  if (hsh !== location.hash) { lastHash = hsh; if (replace) history.replaceState(null, "", hsh); else location.hash = hsh; }
   render();
 }
 
@@ -103,27 +127,43 @@ function setupsOf(docs) {
     ...docs.b.filter((_, j) => !usedB.has(j)).map((d) => ({ a: null, b: d }))];
 }
 
-function cellsOf(docs) {
-  const setups = setupsOf(docs);
+function cellsOf(docs, setups = setupsOf(docs)) {
   // runs of one build that hold the same cell on two setups (CI at io-threads 1 and 9) keep their rows apart
   const split = [...new Set([...splitFields(docs.a, S.a.f), ...splitFields(docs.b, S.b.f)])];
-  const cs = setups.flatMap((p, g) => ["a", "b"].filter((k) => p[k]).flatMap((k) =>
-    seriesCells(p[k], S[k]).map((c) => ({ c, side: k, g, doc: p[k], setup: setupLabel(p.a ? p.a.run : p.b.run, split) }))));
+  const cs = setups.flatMap((p, g) => ["a", "b"].filter((k) => p[k]).flatMap((k) => {
+    const own = p.a ? p.a.run : p.b.run;
+    return seriesCells(p[k], S[k]).map((c) => ({ c, side: k, g, doc: p[k], own, setup: setupLabel(own, split) }));
+  }));
   const varying = ROW_DIMS.filter(([, , get]) => new Set(cs.map((x) => get(x.c))).size > 1);
-  const rowOf = (x) => [x.c.command, ...varying.map(([, name, get]) => `${name} ${get(x.c)}`), ...(x.setup ? [x.setup] : [])].join(" · ");
+  const base = (x) => [x.c.command, ...varying.map(([, name, get]) => `${name} ${get(x.c)}`)].join(" · ");
   const cells = new Map();
   for (const x of cs) {
-    // a cell id is one cell per setup; one run file a side keeps its old key, so its cell links still open
+    // a cell id is one cell per setup (the full setup text, so cell links keep opening); one run file a side keeps
+    // its old key, so its cell links still open
     const key = `${x.c.family}\u0001${unslice(x.c.id, S[x.side].sl)}${x.setup ? `\u0001${x.setup}` : ""}`;
     const k = `${key}\u0001${x.g}`;
     let y = cells.get(k);
-    if (!y) { y = { key, hash: fnv(key), row: rowOf(x), shape: shapeKey(x.c), a: null, b: null, ca: null, cb: null, da: null, db: null }; cells.set(k, y); }
+    if (!y) { y = { key, hash: fnv(key), row: base(x), own: x.own, shape: shapeKey(x.c), a: null, b: null, ca: null, cb: null, da: null, db: null }; cells.set(k, y); }
     // shortcut: two runs of one side on one setup holding the same cell keep the first; merge their reps if
     // such runs are ever published apart
     if (y[x.side]) continue;
     y[x.side] = cellView(x.c);
     y[`c${x.side}`] = x.c;
     y[`d${x.side}`] = x.doc;
+  }
+  // The row a page shows is the command and what varies; only cells that would share a row and shape add what
+  // tells them apart: the short setup label among those cells' setups, then the data set, then the run, then the
+  // cell id, as far as it takes.
+  const tells = [(ys) => { const m = setupShort([...new Set(ys.map((y) => y.own))], split); return (y) => m.get(y.own.id); },
+    () => (y) => (y.da || y.db).run.data_set, () => (y) => (y.da || y.db).run.id, () => (y) => (y.ca || y.cb).id];
+  for (const of of tells) {
+    const at = new Map();
+    for (const y of cells.values()) { const k = `${y.row}\u0001${y.shape}`; at.set(k, [...(at.get(k) || []), y]); }
+    for (const ys of at.values()) {
+      if (ys.length < 2) continue;
+      const tell = of(ys);
+      if (new Set(ys.map(tell)).size > 1) for (const y of ys) if (tell(y)) y.row = `${y.row} · ${tell(y)}`;
+    }
   }
   return cells;
 }
@@ -165,13 +205,17 @@ function judge(ra, rb, m) {
   let band;
   if (perCall) {
     const t = 1e9 / ref;
-    band = [Math.min(1 - relBar / 100, t / (t + absBar)), Math.max(1 + relBar / 100, t > absBar ? t / (t - absBar) : 99)];
+    band = [Math.max(0.01, Math.min(1 - relBar / 100, t / (t + absBar))), Math.max(1 + relBar / 100, t > absBar ? t / (t - absBar) : 99)];
   } else {
     band = [Math.max(0.01, Math.min(1 - relBar / 100, 1 - absBar / ref)), Math.max(1 + relBar / 100, 1 + absBar / ref)];
   }
   return { status: flag ? (worse ? "fail" : "exceed") : "pass", pct, dabs, pairs, band, how, a: ra.value, b: rb.value, na: ra.n, nb: rb.n };
 }
 const compared = (j) => ["pass", "fail", "exceed"].includes(j.status);
+// The metric a cell is judged on: the tab's, except that TPS takes both sides' client rate where the two do not
+// both have the server-side one (a cell the server rate was not sampled for), so such a cell is still judged.
+const cellMetric = (c, m) => (m === "server_ops" && !(c.a.server_ops && c.b.server_ops) && c.a.ops && c.b.ops ? "ops" : m);
+const verdict = (c, m) => { const mm = cellMetric(c, m); return { ...judge(c.a[mm], c.b[mm], mm), metric: mm }; };
 
 // ---------- formatting ----------
 const pctText = (v) => `${v >= 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(1)}%`;
@@ -192,8 +236,8 @@ const STATUS_TEXT = { fail: "Fail", exceed: "Exceed", pass: "Pass", nodata: "no 
 
 // ---------- panels (the #4959 report's per-command panels) ----------
 const TICKS = [-75, -50, -25, -10, -5, -2, 0, 2, 5, 10, 25, 50, 100, 200, 300];
-function cmpPanel(rows, title, m) {
-  const W = 440, LW = 150, RW = 120, RH = 17, TOP = 6, PX0 = LW, PX1 = W - RW;
+function cmpPanel(rows, title, m, below) {
+  const W = 440, LW = 150, RW = 120, RH = 22, TOP = 6, PX0 = LW, PX1 = W - RW;
   let lim = Math.log2(1.06);
   for (const r of rows) {
     if (!compared(r.j)) continue;
@@ -233,54 +277,78 @@ function cmpPanel(rows, title, m) {
       g.append(svg("path", { class: `med ${j.status}`, d: `M${x},${y - 5}l5,5l-5,5l-5,-5z` }));
       g.append(svg("text", { class: `val ${j.status}`, x: PX1 + 12, y: y + 4 }, `${pctText(j.pct)} ${absText(m, j.dabs).replace(" per call", "")}`));
       tip += `A ${exact(j.a, DATA.metrics[m].unit)} (n ${j.na}) · B ${exact(j.b, DATA.metrics[m].unit)} (n ${j.nb})\n` +
-        `${pctText(j.pct)}, ${absText(m, j.dabs)}, ${j.how}\n${STATUS_TEXT[j.status]}`;
+        `${pctText(j.pct)}, ${absText(m, j.dabs)}, ${j.how}\n${STATUS_TEXT[j.status]}` +
+        (j.metric && j.metric !== m ? "\nclient ops/s: the server-side rate is not on both sides" : "");
     }
     const hit = svg("rect", { class: "hit", x: 0, y: TOP + RH * i, width: W, height: RH, tabindex: 0, role: "button",
-      "aria-label": tip.replace(/\n/g, "; ") }, svg("title", {}, tip));
+      "data-cell": r.cell.hash, "aria-label": tip.replace(/\n/g, "; ") }, svg("title", {}, tip));
     hit.addEventListener("click", () => openCell(r.cell));
     hit.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openCell(r.cell); } });
     g.append(hit);
     kids.push(g);
   });
-  return h("figure", { class: "panel" }, h("figcaption", {}, title),
-    svg("svg", { class: "bars dots", viewBox: `0 0 ${W} ${H}`, width: "100%", role: "img", "aria-label": `${title}: B vs A` }, kids));
+  const client = rows.some((r) => r.j.metric && r.j.metric !== m);
+  return h("figure", { class: "panel" }, h("figcaption", {}, title, client ? h("span", { class: "sub" }, "client ops/s: no server-side rate") : null),
+    svg("svg", { class: "bars dots", viewBox: `0 0 ${W} ${H}`, width: "100%", role: "group", "aria-label": `${title}: B against A` }, kids),
+    below);
 }
-function openCell(cell) { S.cell = cell.hash; commit(); window.scrollTo(0, 0); }
+// opening a cell keeps where the overview was, so Back returns there
+let backTo = null;
+function openCell(cell) { backTo = { y: window.scrollY, cell: cell.hash }; S.cell = cell.hash; commit(); window.scrollTo(0, 0); }
+
+// The scenario config of a panel's A and B runs, key by key, in a fold under the panel; the summary also names the
+// other setup fields the two runs differ in (the Fingerprint section has them all).
+const scenarioLeaves = (fp) => fp.fields.filter((f) => f.group === "scenario").flatMap((f) => leaves(f.value, f.field));
+const BUILD_ONLY = ["repository", "commit", "build_version", "build_binary_sha256"];
+function panelConfig(rows) {
+  const pairs = [...new Map(rows.map((r) => [`${r.cell.da ? r.cell.da.run.id : ""}\u0001${r.cell.db ? r.cell.db.run.id : ""}`, r.cell])).values()];
+  const scen = new Set(FP.fields.filter((f) => f.group === "scenario").map((f) => f.field));
+  return pairs.map((c) => {
+    const fa = c.da && fingerprint(c.da.run), fb = c.db && fingerprint(c.db.run);
+    const ds = diffRows(fa && scenarioLeaves(fa), fb && scenarioLeaves(fb));
+    const nd = ds.filter((x) => !x.same).length;
+    const more = fa && fb ? fingerprintDiff(fa, fb, BUILD_ONLY).filter((k) => !scen.has(k)) : [];
+    const head = `Config: ${nd ? `${nd} of ${ds.length} keys differ` : "the same"}${more.length ? `; setups also differ in ${more.map(fieldName).join(", ")}` : ""}` +
+      (pairs.length > 1 ? ` (${(c.da || c.db).run.id})` : "");
+    return lazyDetails(head, () => diffTable(ds), { class: "cfg" });
+  });
+}
 
 const onBoth = (c) => c.a && c.b;
 function panels(cells, m) {
-  const cs = [...cells.values()].filter(onBoth).map((c) => ({ c, j: judge(c.a[m], c.b[m], m) }));
+  const cs = [...cells.values()].filter(onBoth).map((c) => ({ c, j: verdict(c, m) }));
   const names = [...new Set(cs.map((x) => x.c.row))].sort(panelOrder);
   const shapes = [...new Set(cs.map((x) => x.c.shape))].sort(panelShapeOrder);
   const figs = names.map((name) => {
-    const rows = shapes.map((s) => cs.find((x) => x.c.row === name && x.c.shape === s)).filter(Boolean)
+    const rows = shapes.flatMap((s) => cs.filter((x) => x.c.row === name && x.c.shape === s))
       .map((x) => ({ label: shapeShort(x.c.shape), j: x.j, cell: x.c, gstart: false }));
-    return rows.length ? cmpPanel(rows, panelName(name), m) : null;
+    return rows.length ? cmpPanel(rows, panelName(name), m, panelConfig(rows)) : null;
   }).filter(Boolean);
+  if (!figs.length) return null;
   const [rel, abs] = S.bar, unit = DATA.metrics[m].bar[2];
   return h("section", { class: "block", id: "panels" },
     h("p", { class: "legend" },
       h("span", { class: "sw worse" }), "Fail",
       h("span", { class: "sw inside" }), "Pass",
       h("span", { class: "sw better" }), "Exceed",
-      h("span", { class: "sw cband" }), `${rel}% and ${abs} ${unit}`,
-      h("span", { class: "sw pairdot" }), "pairs"),
+      h("span", { class: "sw cband" }), `bar: ${rel}% and ${abs} ${unit}`,
+      h("span", { class: "sw pairdot" }), "pairs, B against A"),
     h("div", { class: "panels" }, figs));
 }
 
 // Fail / Pass / Exceed over the cells on both series, one total row
+// (and No data, when a cell on both lacks the metric on a side)
 function tally(cells, m) {
   const both = [...cells.values()].filter(onBoth);
-  if (!both.length) return null;
-  const cs = both.map((c) => ({ c, j: judge(c.a[m], c.b[m], m) })).filter((x) => compared(x.j));
-  const k = (xs) => Object.fromEntries(["fail", "pass", "exceed"].map((s) => [s, xs.filter((x) => x.j.status === s).length]));
-  const row = (label, t, cls) => h("tr", { class: cls }, h("th", { scope: "row" }, label),
-    ["fail", "pass", "exceed"].map((s) => h("td", { class: `num v-${s}` }, t[s])));
+  if (!both.length) return h("section", { class: "block", id: "tally" },
+    h("p", { class: "empty" }, "A and B have no cell in common, so there is nothing to judge. The cells each one has are listed below."));
+  const js = both.map((c) => verdict(c, m));
+  const t = Object.fromEntries(Object.keys(STATUS_TEXT).map((s) => [s, js.filter((j) => j.status === s).length]));
+  const cols = [["fail", "Fail"], ["pass", "Pass"], ["exceed", "Exceed"], ...(t.nodata ? [["nodata", "No data"]] : [])];
   return h("section", { class: "block", id: "tally" },
     h("table", { class: "coverage tally" },
-      h("thead", {}, h("tr", {}, h("td", {}),
-        ["Fail", "Pass", "Exceed"].map((x) => h("th", { scope: "col", class: "num" }, x)))),
-      h("tbody", {}, row("Total", k(cs), "total"))));
+      h("thead", {}, h("tr", {}, h("td", {}), cols.map(([, x]) => h("th", { scope: "col", class: "num" }, x)))),
+      h("tbody", {}, h("tr", { class: "total" }, h("th", { scope: "row" }, "Total"), cols.map(([s]) => h("td", { class: `num v-${s}` }, t[s]))))));
 }
 
 // cells only one series has, listed once
@@ -290,11 +358,9 @@ function notOnBoth(cells) {
     .map((c) => `${panelName(c.row)} · ${shapeShort(c.shape)}`);
   const a = only("a"), b = only("b");
   if (!a.length && !b.length) return null;
-  return h("section", { class: "block", id: "not-on-both" },
-    h("h2", {}, "Not on both"),
-    h("table", { class: "fptable" }, h("tbody", {},
-      a.length ? h("tr", {}, h("th", { scope: "row" }, `Only on A (${a.length})`), h("td", {}, a.join(", "))) : null,
-      b.length ? h("tr", {}, h("th", { scope: "row" }, `Only on B (${b.length})`), h("td", {}, b.join(", "))) : null)));
+  const list = (name, xs) => (xs.length ? h("details", { class: "only", open: xs.length <= 12 },
+    h("summary", {}, `Only on ${name}: ${xs.length} ${xs.length === 1 ? "cell" : "cells"}`), h("ul", { class: "cells" }, xs.map((x) => h("li", {}, x)))) : null);
+  return h("section", { class: "block", id: "not-on-both" }, h("h2", {}, "Not on both"), list("A", a), list("B", b));
 }
 
 const buildName = (b) => `${b.repo === "valkey-io/valkey" ? "" : `${b.repo} `}${b.ref} · ${b.sha.slice(0, 9)}`;
@@ -303,36 +369,48 @@ const seriesLabel = (side) => {
   const name = e ? runLabel(e) : rs.length ? buildName(rs[0].build) : side.r;
   return [side.f, name, side.sl && sliceOf(side.f).label(side.sl)].filter(Boolean).join(" · ");
 };
-// each setup both series ran on: the two runs' identity and fingerprints, and the fields they differ in
-function header(docs) {
+// a run in the Single run view
+const runHref = (f, id) => `index.html#${new URLSearchParams({ s: f, run: id })}`;
+// each setup both series ran on: the two runs' identity and fingerprints, and the fields they differ in, A against
+// B in a fold
+function header(setups) {
   const id = (name, doc, sd) => {
-    if (!doc) return [`${name}: not on this setup`];
     const b = doc.run.build;
-    return [`${name}: `, h("a", { href: `https://github.com/${b.repo}/tree/${b.ref}` }, `${b.repo} ${b.ref}`), " ",
+    return h("p", { class: "ids" }, `${name}: `, h("a", { href: `https://github.com/${b.repo}/tree/${b.ref}` }, `${b.repo} ${b.ref}`), " ",
       h("a", { href: `https://github.com/${b.repo}/commit/${b.sha}`, class: "mono" }, b.sha.slice(0, 9)),
-      sd.sl ? ` · ${sliceOf(sd.f).label(sd.sl)}` : "", ` · run ${doc.run.id}`];
+      sd.sl ? ` · ${sliceOf(sd.f).label(sd.sl)}` : "", " · run ", h("a", { href: runHref(sd.f, doc.run.id), target: "_self", class: "mono" }, doc.run.id));
   };
   // a differing slice is named once; a scenario without slices has none to name
   const sl = sliceOf(S.a.f) || sliceOf(S.b.f);
   const same = ["repository", "commit", ...(sl && S.a.sl !== S.b.sl ? [sl.name] : [])];
   const sameText = same.length > 2 ? `${same.slice(0, -1).join(", ")} and ${same[same.length - 1]}` : same.join(" and ");
-  return setupsOf(docs).map((p) => {
-    const fa = p.a && fingerprint(p.a.run), fb = p.b && fingerprint(p.b.run);
+  // setups only one side ran on are listed together, after the ones both did
+  const one = (k) => {
+    const ps = setups.filter((p) => !p[k === "a" ? "b" : "a"]);
+    const name = k.toUpperCase();
+    return ps.length ? h("details", { class: "only" }, h("summary", {}, `Setups only ${name} ran on: ${ps.length}`),
+      ps.map((p) => h("div", { class: "fprun" }, id(name, p[k], S[k]), fingerprintLine(fingerprint(p[k].run), `${name} Benchmark Fingerprint`)))) : null;
+  };
+  return [...setups.filter((p) => p.a && p.b).map((p) => {
+    const fa = fingerprint(p.a.run), fb = fingerprint(p.b.run);
     // the binary and its version follow the commit
-    const diff = fa && fb ? fingerprintDiff(fa, fb, ["repository", "commit", "build_version", "build_binary_sha256"]) : [];
-    return h("div", { class: "fprun" }, h("p", { class: "ids" }, id("A", p.a, S.a), " · ", id("B", p.b, S.b)),
-      fa ? fingerprintLine(fa, "A Benchmark Fingerprint") : null, fb ? fingerprintLine(fb, "B Benchmark Fingerprint") : null,
-      fa && fb ? h("p", { class: "fp-match" }, diff.length
+    const diff = fingerprintDiff(fa, fb, BUILD_ONLY);
+    const rows = diffRows(fingerprintLeaves(fa), fingerprintLeaves(fb));
+    return h("div", { class: "fprun" }, id("A", p.a, S.a), id("B", p.b, S.b),
+      fingerprintLine(fa, "A Benchmark Fingerprint"), fingerprintLine(fb, "B Benchmark Fingerprint"),
+      h("p", { class: "fp-match" }, diff.length
         ? `Fingerprints differ beyond ${sameText}: ${diff.map(fieldName).join(", ")}`
-        : `Fingerprints match on every field except ${sameText}`) : null);
-  });
+        : `Fingerprints match on every field except ${sameText}`),
+      lazyDetails(`Fields, A against B: ${rows.filter((r) => !r.same).length} of ${rows.length} differ`, () => diffTable(rows), { class: "cfg" }));
+  }), one("a"), one("b")];
 }
 
 // ---------- cell detail ----------
 function renderCell(m, cell) {
   const back = h("button", { type: "button", class: "back", onclick: () => { S.cell = ""; commit(); } }, "\u2190 Back to the comparison");
   if (!cell) return [back, h("p", {}, "This cell is not in the selected series.")];
-  const j = judge(cell.a && cell.a[m], cell.b && cell.b[m], m);
+  const mm = cell.a && cell.b ? cellMetric(cell, m) : m;
+  const j = judge(cell.a && cell.a[mm], cell.b && cell.b[mm], mm);
   const unit = DATA.metrics[m].unit;
   const any = cell.cb || cell.ca;
   const side = (name, st, by, c, doc) => {
@@ -340,40 +418,72 @@ function renderCell(m, cell) {
     const ms = METRIC_ORDER.filter((x) => by[x]);
     return h("div", { class: "side" },
       h("h3", {}, `${name}: ${seriesLabel(st)}`),
-      h("p", { class: "note mono" }, c.id),
-      strip(by[m] || by[ms[0]]),
+      h("p", { class: "note" }, h("span", { class: "mono" }, c.id), " · run ", h("a", { href: runHref(st.f, doc.run.id), target: "_self", class: "mono" }, doc.run.id)),
+      strip(by[mm] || (mm === "server_ops" ? by.ops : null)),
       runsTable(c, ms),
       h("h3", { style: "margin-top: 16px" }, `Rerun ${name}`),
       reproBlock(doc.run));
   };
   return [h("section", { class: "block", id: "cell" },
     back,
-    h("h2", { style: "margin-top: 12px" }, [panelName(cell.row), shapeLabel(cell.shape)].join(" · ")),
+    h("h2", { style: "margin-top: 12px", tabindex: "-1", class: "cell-title" }, [panelName(cell.row), shapeLabel(cell.shape)].join(" · ")),
     h("dl", { class: "kv" }, [
       ["Scenario", any.family], ["A", seriesLabel(S.a)], ["B", seriesLabel(S.b)], ["Command sent", any.command_line || "not recorded"],
     ].map(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))])),
-    h("table", {},
-      h("thead", {}, h("tr", {}, [mlabel(m), "A", "B", "Change", "Absolute", "Pairs", "Verdict"].map((x, i) => h("th", { scope: "col", class: i && i < 5 ? "num" : "" }, x)))),
+    h("div", { class: "scroll" }, h("table", {},
+      h("thead", {}, h("tr", {}, [mm === m ? mlabel(m) : "Client throughput (ops/s)", "A", "B", "Change", "Absolute", "Pairs", "Verdict"].map((x, i) => h("th", { scope: "col", class: i && i < 5 ? "num" : "" }, x)))),
       h("tbody", {}, h("tr", {}, h("th", { scope: "row" }, "median"),
-        h("td", { class: "num" }, cell.a && cell.a[m] ? exact(cell.a[m].value, unit) : "not on A"),
-        h("td", { class: "num" }, cell.b && cell.b[m] ? exact(cell.b[m].value, unit) : "not on B"),
+        h("td", { class: "num" }, cell.a && cell.a[mm] ? exact(cell.a[mm].value, unit) : "not on A"),
+        h("td", { class: "num" }, cell.b && cell.b[mm] ? exact(cell.b[mm].value, unit) : "not on B"),
         h("td", { class: `num v-${j.status}` }, compared(j) ? pctText(j.pct) : ""),
         h("td", { class: "num" }, compared(j) ? absText(m, j.dabs) : ""),
-        h("td", {}, compared(j) ? j.how : ""), h("td", {}, j.why || STATUS_TEXT[j.status])))),
+        h("td", {}, compared(j) ? j.how : ""), h("td", {}, j.why || STATUS_TEXT[j.status]))))),
     compared(j) && j.pairs.length ? h("details", { open: j.pairs.length <= 12, style: "margin-top: 12px" }, h("summary", {}, `Pairs (${j.pairs.length})`),
-      h("table", {}, h("thead", {}, h("tr", {}, ["Pair", "A", "B", "Change"].map((x, i) => h("th", { scope: "col", class: i ? "num" : "" }, x)))),
+      h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Pair", "A", "B", "Change"].map((x, i) => h("th", { scope: "col", class: i ? "num" : "" }, x)))),
         h("tbody", {}, j.pairs.map((p) => h("tr", {}, h("th", { scope: "row" }, p.p), h("td", { class: "num" }, compact(p.a, unit)),
-          h("td", { class: "num" }, compact(p.b, unit)), h("td", { class: "num" }, pctText(100 * (p.b / p.a - 1)))))))) : null,
+          h("td", { class: "num" }, compact(p.b, unit)), h("td", { class: "num" }, pctText(100 * (p.b / p.a - 1))))))))) : null,
     h("div", { class: "sides" }, side("A", S.a, cell.a, cell.ca, cell.da), side("B", S.b, cell.b, cell.cb, cell.db)))];
 }
 
 // ---------- render ----------
-function renderSelectors(m) {
-  const fill = (id, values, cur, lab) => {
-    const el = document.getElementById(id);
-    el.replaceChildren(...values.map((v) => h("option", { value: v }, lab(v))));
-    el.value = cur;
-  };
+// What a side can pick: every build of each scenario and, under a build of several run files, each of them, newest
+// first, as run picker items (cascade). A link to one run file of a one-file build adds that file.
+function compareItems() {
+  if (compareItems.n !== DATA.runs.length) {
+    const out = [];
+    for (const [f, k, r] of buildsAll().sort(([, , x], [, , y]) => newest(x, y))) {
+      const runs = sideRuns({ r: k, f }), b = r.build;
+      out.push({ repo: b.repo, branch: b.ref, value: JSON.stringify({ r: k, f }),
+        label: `${f} · ${b.sha.slice(0, 9)}${r.started ? ` · ${r.started.slice(0, 10)}` : ""}`,
+        hint: runs.length > 1 ? `every run file (${runs.length})` : "", search: b.sha });
+      if (runs.length > 1) for (const e of runs) out.push(runItem(e, f));
+    }
+    compareItems.n = DATA.runs.length;
+    compareItems.v = out;
+  }
+  return compareItems.v;
+}
+const runItem = (e, f) => ({ repo: e.build.repo, branch: e.build.ref, value: JSON.stringify({ r: e.id, f }),
+  label: `${f} · ${runShort(e)}`, hint: e.id, search: e.build.sha });
+
+let pickers = null;
+function renderPickers() {
+  for (const k of ["a", "b"]) {
+    const v = JSON.stringify({ r: S[k].r, f: S[k].f });
+    let items = compareItems();
+    if (!items.some((i) => i.value === v) && entry(S[k].r)) items = [runItem(entry(S[k].r), S[k].f), ...items];
+    pickers[k].set(items, v);
+    const sl = sliceOf(S[k].f);
+    const box = document.getElementById(`sel-${k}-slice`);
+    box.closest("label").style.display = sl ? "" : "none";
+    if (sl) {
+      box.replaceChildren(...slicesOf(S[k]).map((x) => h("option", { value: x }, sl.label(x))));
+      box.value = S[k].sl;
+      box.previousElementSibling.textContent = `${k.toUpperCase()} ${sl.name}`;
+    }
+  }
+}
+function renderBar(m) {
   const [ir, ia] = [document.getElementById("bar-rel"), document.getElementById("bar-abs")];
   if (document.activeElement !== ir) ir.value = S.bar[0];
   if (document.activeElement !== ia) ia.value = S.bar[1];
@@ -381,47 +491,69 @@ function renderSelectors(m) {
   const unit = DATA.metrics[m].bar[2];
   ia.previousElementSibling.textContent = `Bar (${unit})`;
   ia.step = unit === "ms" ? "0.01" : unit === "B" ? "1" : "5";
-  // a series is a build; a link to one run file keeps that file as its own choice
-  const builds = buildsAll().map(([f, k, r]) => [JSON.stringify({ r: k, f }), `${f} · ${buildName(r.build)}`]);
-  for (const k of ["a", "b"]) {
-    const el = document.getElementById(`sel-${k}-run`);
-    const run = entry(S[k].r) ? [[JSON.stringify({ r: S[k].r, f: S[k].f }), `${S[k].f} · ${runLabel(entry(S[k].r))}`]] : [];
-    el.replaceChildren(...[...run, ...builds].map(([v, label]) => h("option", { value: v }, label)));
-    el.value = JSON.stringify({ r: S[k].r, f: S[k].f });
-    const sl = sliceOf(S[k].f);
-    const box = document.getElementById(`sel-${k}-slice`);
-    box.closest("label").style.display = sl ? "" : "none";
-    if (sl) {
-      fill(`sel-${k}-slice`, slicesOf(S[k]), S[k].sl, sl.label);
-      box.previousElementSibling.textContent = `${k.toUpperCase()} ${sl.name}`;
-    }
-  }
 }
 
-// the comparison of the selected series: every run file of each, the metric, the matched cells
+// The comparison of the selected series: every run file of each, the metric, the matched cells. Null when the
+// selection changed while its files loaded (the newer one renders). The setups and cells of a pair are kept, so
+// a change of the bar only judges again.
+const memo = { key: null, value: null };
 async function compareState() {
+  const want = JSON.stringify([S.a, S.b]);
   const load = (side) => Promise.all(sideRuns(side).map((r) => getRun(r.id)));
   const [a, b] = await Promise.all([load(S.a), load(S.b)]);
+  if (JSON.stringify([S.a, S.b]) !== want) return null;
   const docs = { a, b };
   const m = tabMetric(S.m, [...a, ...b]);
   if (S.bar[0] == null) S.bar = DATA.metrics[m].bar.slice(0, 2);
-  return { docs, m, cells: cellsOf(docs) };
+  if (memo.key !== want) {
+    const setups = setupsOf(docs);
+    memo.key = want;
+    memo.value = { docs, setups, cells: cellsOf(docs, setups) };
+  }
+  return { ...memo.value, m };
 }
 
+let renders = 0;
 async function render() {
-  const { docs, m, cells } = await compareState();
+  const my = ++renders;
+  renderPickers();
+  const out = document.getElementById("out");
+  out.setAttribute("aria-busy", "true");
+  let st;
+  try {
+    st = await compareState();
+  } catch (e) {
+    if (my === renders) { out.removeAttribute("aria-busy"); out.replaceChildren(...[noticeBlock(notes), loadError(e, render)].filter(Boolean)); }
+    return;
+  }
+  if (my !== renders || !st) return; // a newer selection is rendering
+  out.removeAttribute("aria-busy");
+  const { m, cells, setups } = st;
   const hsh = toHash(S); // a new tab takes its own metric's bar: keep it in the URL too
   if (hsh !== location.hash) { lastHash = hsh; history.replaceState(null, "", hsh); }
-  renderSelectors(m);
+  renderBar(m);
   closeDrawer();
-  const out = document.getElementById("out");
-  if (S.cell) out.replaceChildren(...renderCell(m, [...cells.values()].find((c) => c.hash === S.cell)).filter(Boolean));
-  // the top: the comparison's title and the metric tabs; both runs' identity and fingerprints close the page
-  else out.replaceChildren(...[h("section", { class: "block", id: "summary" },
+  if (S.cell) {
+    out.replaceChildren(...renderCell(m, [...cells.values()].find((c) => c.hash === S.cell)).filter(Boolean));
+    const t = out.querySelector(".cell-title");
+    if (t) t.focus({ preventScroll: true });
+    return;
+  }
+  // the top: the comparison's title, what the link named that is gone, and the metric tabs; both runs' identity
+  // and fingerprints close the page
+  out.replaceChildren(...[h("section", { class: "block", id: "summary" },
     h("h2", { class: "run-title" }, `${seriesLabel(S.a)} vs ${seriesLabel(S.b)}`),
+    noticeBlock(notes),
     tabBar(S.m, (tab) => { S.m = tab; S.bar = [null, null]; S.cell = ""; commit(); })),
     tally(cells, m), panels(cells, m), notOnBoth(cells),
-    h("section", { class: "block", id: "fingerprint" }, h("h2", {}, "Fingerprint"), header(docs))].filter(Boolean));
+    h("section", { class: "block", id: "fingerprint" }, h("h2", {}, "Fingerprint"), header(setups))].filter(Boolean));
+  if (backTo) {
+    const b = backTo;
+    backTo = null;
+    window.scrollTo(0, b.y);
+    const t = out.querySelector(`[data-cell="${b.cell}"]`);
+    if (t) t.focus({ preventScroll: true });
+  }
 }
 
 function wire() {
@@ -430,12 +562,13 @@ function wire() {
       const v = Number(e.target.value);
       if (e.target.value === "" || !Number.isFinite(v) || v < 0) return;
       S.bar = i ? [S.bar[0], v] : [v, S.bar[1]];
-      commit();
+      commit(true);
     });
   }
+  pickers = {};
   for (const k of ["a", "b"]) {
-    document.getElementById(`sel-${k}-run`).addEventListener("change", (e) => {
-      const x = JSON.parse(e.target.value), sls = slicesOf(x);
+    pickers[k] = runPicker(document.getElementById(`pick-${k}`), k.toUpperCase(), (v) => {
+      const x = JSON.parse(v), sls = slicesOf(x);
       S[k] = { ...x, sl: sls.includes(S[k].sl) ? S[k].sl : sls.includes("none") ? "none" : sls[0] || null }; S.cell = ""; commit();
     });
     document.getElementById(`sel-${k}-slice`).addEventListener("change", (e) => { S[k] = { ...S[k], sl: e.target.value }; S.cell = ""; commit(); });
@@ -450,10 +583,11 @@ function wire() {
 
 start(async () => {
   S = parseHash(location.hash);
-  await compareState(); // sets the default bar, so the URL always carries the full state and a copied link keeps it
+  wire();
+  // sets the default bar, so the URL always carries the full state and a copied link keeps it
+  try { await compareState(); } catch { /* render shows the error */ }
   lastHash = toHash(S);
   if (location.hash !== lastHash) history.replaceState(null, "", lastHash);
   document.getElementById("meta").textContent = `${DATA.runs.length} runs · ${families().length} scenarios`;
-  wire();
   return render();
 });

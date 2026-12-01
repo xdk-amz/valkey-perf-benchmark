@@ -1,18 +1,21 @@
 /* Compare template: the #4959 report's rows (bar band, pair dots, median diamond, change at the right) */
-:root { --inside: oklch(62% 0.01 260); --cband: oklch(91% 0.004 260); --pairdot: oklch(55% 0.01 260); }
-@media (prefers-color-scheme: dark) { :root { --inside: oklch(66% 0.01 260); --cband: oklch(30% 0.006 260); --pairdot: oklch(66% 0.01 260); } }
+:root { --inside: oklch(62% 0.01 260); --cband: oklch(91% 0.004 260); --cband-edge: oklch(60% 0.01 260); --pairdot: oklch(55% 0.01 260);
+  /* Fail text at 4.5:1 on paper; the diamonds keep the brighter --worse */
+  --worse-text: oklch(53% 0.15 45); }
+@media (prefers-color-scheme: dark) { :root { --inside: oklch(66% 0.01 260); --cband: oklch(30% 0.006 260); --cband-edge: oklch(55% 0.01 260);
+  --pairdot: oklch(66% 0.01 260); --worse-text: var(--worse); } }
 .sw.inside { background: var(--inside); width: 9px; height: 9px; transform: rotate(45deg); }
-.sw.cband { background: var(--cband); width: 22px; }
+.sw.cband { background: var(--cband); width: 22px; box-shadow: inset 0 0 0 1px var(--cband-edge); }
 .sw.pairdot { background: var(--pairdot); width: 6px; height: 6px; border-radius: 50%; }
 .legend .sw.worse, .legend .sw.better { width: 9px; height: 9px; transform: rotate(45deg); }
-svg.dots .cband { fill: var(--cband); }
+svg.dots .cband { fill: var(--cband); stroke: var(--cband-edge); stroke-width: 0.75; }
 svg.dots .pair { fill: var(--pairdot); fill-opacity: 0.65; }
 svg.dots .med { stroke: var(--paper); stroke-width: 1; }
 svg.dots .med.fail { fill: var(--worse); } svg.dots .med.exceed { fill: var(--better); } svg.dots .med.pass { fill: var(--inside); }
 svg.dots .val { font-size: 10.5px; }
-svg.dots .val.fail { fill: var(--worse); font-weight: 600; } svg.dots .val.exceed { fill: var(--better); font-weight: 600; }
+svg.dots .val.fail { fill: var(--worse-text); font-weight: 600; } svg.dots .val.exceed { fill: var(--better); font-weight: 600; }
 svg.dots .val.pass { fill: var(--mute); }
-td.v-fail { color: var(--worse); font-weight: 600; } td.v-exceed { color: var(--better); font-weight: 600; }
+td.v-fail { color: var(--worse-text); font-weight: 600; } td.v-exceed { color: var(--better); font-weight: 600; }
 table.coverage caption { text-align: left; font-weight: 600; margin: var(--s4) 0 var(--s1); }
 .sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr)); gap: var(--s5); margin-top: var(--s4); }
 .side { min-width: 0; }
