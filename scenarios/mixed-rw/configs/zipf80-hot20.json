@@ -4,7 +4,7 @@
   "hot_pct": 20,
   "per_key_bytes": 140,
   "value_mem_bytes": 640,
-  "overhead_mb": 20,
+  "overhead_mb": 1,
   "maxmemory_policy": "allkeys-lru",
   "tiering": {
     "engine": "flashcache",

@@ -130,7 +130,7 @@ rest write (SET, HSET, LSET, SADD, ZADD, XADD) at the same time, with the config
 | `size-sweep` | 500 B, 5 KB, 500 KB, 5 MB values, keyspace so 10% fits in 512mb | 512mb cap, 10gb |
 | `size-sweep-large` | 500 KB and 5 MB values, keyspace so half fits in 512mb, 50 clients | 512mb cap, 10gb |
 | `smoke` | 20K keys of 512 B for 5 s, to check a host | 4mb cap, 1gb |
-| `zipf80-hot20`, `unif80-hot20` | zipf80 and unif80 with maxmemory = 4M x (140 B + 20% x 640 B) + 20 MiB, so about 20% of the values stay in DRAM. On the tiering fork a key costs about 140 B in memory with its value on flash, its share of the hashtable included, and a 512 B value held in memory takes jemalloc's 640 B size class (fits of used_memory at the cap). They count every key's `storage_state` with `DEBUG OBJECT` after the load and after the run (`mem_values_pct`, `mem_values_pct_end`) | FlashCache 8gb |
+| `zipf80-hot20`, `unif80-hot20` | zipf80 and unif80 with maxmemory = 4M x (140 B + 20% x 640 B) + 1 MiB, so about 20% of the values stay in DRAM. On the tiering fork a key costs about 140 B in memory with its value on flash, its share of the hashtable included, and a 512 B value held in memory takes jemalloc's 640 B size class (fits of used_memory at the cap). They count every key's `storage_state` with `DEBUG OBJECT` after the load and after the run (`mem_values_pct`, `mem_values_pct_end`) | FlashCache 8gb |
 | `zipf80-tier-split` | zipf80-tier with the share of values in DRAM counted the same way | |
 
 ## mixed-size
