@@ -434,8 +434,10 @@ def run_length(cfg: Dict[str, Any], share: Optional[int] = None) -> Dict[str, in
 def with_steps(
     cfg: Dict[str, Any], scenarios: List[Dict[str, Any]]
 ) -> List[Dict[str, Any]]:
-    """The config's after_populate and after_run steps on every scenario a runner returned."""
+    """The config's after_populate, after_run and post_commands on every scenario a runner returned, with
+    phase times on (seconds per phase of every rep, phase_<name>_s)."""
     for sc in scenarios:
+        sc["phase_times"] = True
         for k in ("after_populate", "after_run", "post_commands"):
             if cfg.get(k):
                 sc[k] = list(sc.get(k, [])) + copy.deepcopy(cfg[k])

@@ -366,3 +366,71 @@ def test_value_size_cells_keep_20pct_in_1023_mib(v, keys):
         sc = lib.vpb_config("mixed-rw", tier)["test_groups"][0]["scenarios"][0]
         assert sc["post_commands"] == ["INFO storage_engine"]
         assert sc["after_run"][1]["key_states"]["as"] == "mem_values_pct_end"
+
+
+def test_shards_take_whole_cells_and_balance_the_load():
+    b = fake_builds()
+    names = []
+    for v in (128, 256, 512, 1024):
+        for r in ("zipf80", "unif80"):
+            names += [f"{r}-v{v}", f"{r}-v{v}-hot20"]
+    cells = S.plan("mixed-rw", names, b)
+    import matrix_runner
+
+    order = [
+        (cid, matrix_runner.build_order(legs, ci, "aba", 1, 3), None)
+        for ci, (cid, legs) in enumerate(cells)
+    ]
+    hosts = S.shard_cells(order, 3)
+    assert set(hosts.values()) == {1, 2, 3} and len(hosts) == 8
+    load = {
+        h: sum(S.cell_weight(o[1]) for o in order if hosts[o[0]] == h)
+        for h in (1, 2, 3)
+    }
+    assert max(load.values()) / min(load.values()) < 1.5
+    assert S.shard_cells(order, 1) == {o[0]: 1 for o in order}
+
+
+def test_shard_argument_and_dry_run_keep_cell_positions(monkeypatch, tmp_path):
+    b = fake_builds()
+    monkeypatch.setattr(S, "builds", lambda specs: copy.deepcopy(b))
+    monkeypatch.setattr(lib, "probe", lambda *a, **k: {})
+    argv = [
+        "--scenario",
+        "mixed-rw",
+        "--config",
+        "zipf80-v128,unif80-v128,zipf80-v1024,unif80-v1024",
+    ]
+    argv += [
+        "--build",
+        "unstable=/x",
+        "--build",
+        "tiering=/y",
+        "--client",
+        "/c",
+        "--dry-run",
+    ]
+    seen = {}
+    for k in (1, 2):
+        out = tmp_path / str(k)
+        assert S.main(argv + ["--shard", f"{k}/2", "--results-dir", str(out)]) == 0
+        s = json.loads((out / "summary.json").read_text())
+        seen[k] = {r["cell"] for r in s["reps"]}
+        assert s["shard"] == f"{k}/2"
+    assert seen[1] and seen[2] and not seen[1] & seen[2]
+    assert seen[1] | seen[2] == {
+        "zipf80-v128",
+        "unif80-v128",
+        "zipf80-v1024",
+        "unif80-v1024",
+    }
+    with pytest.raises(SystemExit):
+        S.parse_args(argv + ["--shard", "3/2", "--results-dir", "x"])
+
+
+def test_last_phases_reads_the_last_rep(tmp_path):
+    (tmp_path / "metrics.json").write_text(
+        json.dumps([{"phase_run_s": 1}, {"phase_run_s": 61.5, "rps": 1}])
+    )
+    assert S.last_phases(tmp_path) == {"phase_run_s": 61.5}
+    assert S.last_phases(tmp_path / "none") == {}

@@ -1306,6 +1306,8 @@ python scenario.py --scenario mixed-rw --config zipf80,zipf80-tier \
   --results-dir results/tiering-baseline
 ```
 
+A scenario's `phase_times` records each rep's seconds per phase as `phase_<name>_s`. A `key_states` step reads a seeded 1% sample of the keys unless it sets `sample` (1 for every key), and records the 95% interval as `<as>_lo` and `<as>_hi`.
+
 ## Data tiering benchmarks
 
 Every test below is also a `mixed-rw` scenario pair, an in-memory config and its `-tier` sibling, which

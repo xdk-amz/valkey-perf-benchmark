@@ -102,6 +102,7 @@ def test_key_states_measures_the_share_of_values_in_memory(minimal_client_runner
             "field": "storage_state",
             "in_memory": [0, 1],
             "as": "mem_values_pct",
+            "sample": 1,
         }
     }
     assert r._run_steps([step], "after_run") == {
@@ -116,7 +117,7 @@ def test_key_states_fails_on_an_error_reply(minimal_client_runner):
         ["a"], reply=lambda a: RuntimeError("ERR DEBUG command not allowed")
     )
     r = with_client(minimal_client_runner, client)
-    step = {"key_states": {"field": "storage_state", "in_memory": [0]}}
+    step = {"key_states": {"field": "storage_state", "in_memory": [0], "sample": 1}}
     with pytest.raises(RuntimeError, match="not allowed"):
         r._run_steps([step], "after_run")
 
@@ -126,5 +127,44 @@ def test_key_states_reads_a_parsed_reply(minimal_client_runner):
         ["a", "b"], reply=lambda a: {"storage_state": 2 if a[2] == "a" else 0}
     )
     r = with_client(minimal_client_runner, client)
-    step = {"key_states": {"field": "storage_state", "in_memory": [0, 1], "as": "m"}}
+    step = {
+        "key_states": {
+            "field": "storage_state",
+            "in_memory": [0, 1],
+            "as": "m",
+            "sample": 1,
+        }
+    }
     assert r._run_steps([step], "after_run")["m"] == 50.0
+
+
+def test_key_states_sample_reads_a_seeded_share_and_gives_an_interval(
+    minimal_client_runner,
+):
+    keys = [f"key:{i:012d}" for i in range(20000)]
+    states = {k: (0 if i % 5 == 0 else 2) for i, k in enumerate(keys)}  # 20% in memory
+    client = FakeClient(keys, reply=lambda a: {"storage_state": states[a[2]]})
+    r = with_client(minimal_client_runner, client)
+    step = {
+        "key_states": {
+            "field": "storage_state",
+            "in_memory": [0, 1],
+            "as": "m",
+            "sample": 0.05,
+            "seed": 7,
+        }
+    }
+    got = r._run_steps([step], "after_run")
+    assert 0.04 * 20000 < got["m_keys"] < 0.06 * 20000
+    assert got["m_lo"] <= got["m"] <= got["m_hi"] and got["m_lo"] < 20 < got["m_hi"]
+    first = [a[2] for a in client.sent]
+    client.sent.clear()
+    r._run_steps([step], "after_run")
+    assert [a[2] for a in client.sent] == first  # one seed, one sample
+
+
+def test_wilson_interval():
+    from valkey_benchmark import wilson
+
+    lo, hi = wilson(200, 1000)
+    assert round(lo, 4) == 0.1764 and round(hi, 4) == 0.2259
