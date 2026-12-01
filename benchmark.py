@@ -738,6 +738,14 @@ def _validate_server_measurement_keys(scenario: dict, location: str, cfg: dict) 
             )
     if "preload" in scenario:
         preload.validate(scenario["preload"], f"{location}.preload")
+    if "info_before_configs" in scenario:
+        _validate_string_list(
+            scenario["info_before_configs"], f"{location}.info_before_configs"
+        )
+    if "populate_memory_bytes" in scenario and not isinstance(
+        scenario["populate_memory_bytes"], bool
+    ):
+        raise ValueError(f"{location} 'populate_memory_bytes' must be true or false")
     if "check_after_run" in scenario and not isinstance(
         scenario["check_after_run"], bool
     ):
