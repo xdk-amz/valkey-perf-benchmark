@@ -531,6 +531,9 @@ class ClientRunner:
             )
             if result:
                 rows = result if isinstance(result, list) else [result]
+                if several:
+                    for row in rows:
+                        row["run"] = self.current_run
                 info = self.result_info or {}
                 for key in (
                     "kind",
@@ -1276,7 +1279,24 @@ class ClientRunner:
         """Run a scenario's setup commands, then set its ``configs``; returns what that recorded."""
         for setup_cmd in scenario.get("setup_commands", []):
             self._execute_setup_command(setup_cmd)
-        return self._apply_scenario_configs(scenario.get("configs"))
+        before = {}
+        fields = scenario.get("info_before_configs")
+        if fields:
+            samples = []
+            for port in self._get_active_ports():
+                client = self._create_client(port)
+                try:
+                    info = client.info("all")
+                    samples.append({k: info[k] for k in fields if k in info})
+                except Exception as e:
+                    logging.warning(
+                        f"Could not read INFO before scenario configs on {port}: {e}"
+                    )
+                    samples.append({})
+                finally:
+                    client.close()
+            before["info_before_configs"] = samples
+        return {**before, **self._apply_scenario_configs(scenario.get("configs"))}
 
     def _apply_scenario_configs(self, configs: Optional[dict]) -> dict:
         """CONFIG SET a scenario's ``configs`` on every active port.
@@ -1351,6 +1371,8 @@ class ClientRunner:
             "populate_keys": keys,
             "populate_used_memory_mb": round(delta / 1e6, 3),
         }
+        if scenario.get("populate_memory_bytes"):
+            loaded["populate_memory_bytes"] = {"before": before[1], "after": after[1]}
         if keys > 0:
             loaded["populate_bytes_per_key"] = round(delta / keys, 1)
         if "expired_members" in written:
@@ -1927,6 +1949,10 @@ class ClientRunner:
                 logging.info(f"Executing post command: {cmd_str}")
                 # The scenario id tells apart the results of each scenario.
                 entry = {"scenario": scenario["id"]} if "id" in scenario else {}
+                if self.io_threads is not None:
+                    entry["io_threads"] = self.io_threads
+                if self._get_effective_runs() > 1:
+                    entry["run"] = self.current_run
                 # benchmark.py --build: which slot of the order the result belongs to
                 for key in ("kind", "order_slot", "order_rep"):
                     if (self.result_info or {}).get(key) is not None:
