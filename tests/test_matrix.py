@@ -496,3 +496,17 @@ def test_server_args_reach_the_server_command(monkeypatch, tmp_path):
     cell = {"io_threads": 2, "cluster_mode": False}
     r.start_server("/x/valkey-server", cell)
     assert "--tcp-backlog 65535 --maxclients 60000" in seen[0]
+
+
+def test_end_memory_bytes_per_key_over_every_db():
+    info = matrix_runner.parse_info(
+        "# Memory\r\nused_memory:250000000\r\nused_memory_dataset:200000000\r\n"
+        "# Keyspace\r\ndb0:keys=1500000,expires=0,avg_ttl=0\r\ndb9:keys=500000,expires=10,avg_ttl=5\r\n"
+    )
+    m = matrix_runner.end_memory(info)
+    assert m == {"used_memory": 250000000, "used_memory_dataset": 200000000, "keys": 2000000, "bytes_per_key": 100.0}
+
+
+def test_end_memory_without_keys_has_no_bytes_per_key():
+    m = matrix_runner.end_memory(matrix_runner.parse_info("used_memory:900000\r\nused_memory_dataset:10\r\n"))
+    assert m["keys"] == 0 and m["bytes_per_key"] is None and m["used_memory"] == 900000

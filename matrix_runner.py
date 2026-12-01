@@ -194,6 +194,24 @@ def command_calls(info: Dict[str, str]) -> Dict[str, int]:
     return calls
 
 
+def end_memory(info: Dict[str, str]) -> Dict[str, Any]:
+    """Memory after the load from INFO memory and keyspace: used_memory, used_memory_dataset, the keys of every
+    db, and bytes per key (used_memory_dataset over the keys, None with no keys)."""
+    keys = 0
+    for k, v in info.items():
+        if k.startswith("db") and k[2:].isdigit():
+            fields = dict(f.split("=", 1) for f in v.split(",") if "=" in f)
+            keys += int(fields.get("keys", 0))
+    used = int(info["used_memory"]) if "used_memory" in info else None
+    dataset = int(info["used_memory_dataset"]) if "used_memory_dataset" in info else None
+    return {
+        "used_memory": used,
+        "used_memory_dataset": dataset,
+        "keys": keys,
+        "bytes_per_key": round(dataset / keys, 2) if keys and dataset is not None else None,
+    }
+
+
 def window_throughput(first: Dict[str, str], second: Dict[str, str]) -> Dict[str, Any]:
     """Server ops/s between two INFO readings, without this runner's commands."""
     seconds = (int(second["server_time_usec"]) - int(first["server_time_usec"])) / 1e6
@@ -784,6 +802,12 @@ class Runner:
             }
             for t in threads_:
                 t.join()
+            try:  # memory per key at the end of the run; a failed reading leaves the rep valid
+                row["window_end_memory"] = end_memory(
+                    parse_info(ic.call("INFO", "memory", "keyspace"))
+                )
+            except (OSError, RuntimeError, ValueError, KeyError) as e:
+                logging.warning(f"end memory reading: {e}")
             ic.close()
             through = window_throughput(info0, info1)
             connected = int(info1.get("connected_clients", 0)) - 1  # minus this reading
