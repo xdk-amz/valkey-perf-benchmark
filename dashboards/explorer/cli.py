@@ -56,7 +56,7 @@ def cmd_build(a) -> int:
         print("\n".join(errors[:50]), file=sys.stderr)
         return 1
     written = site.write_site([d for _, d in docs], a.out, metrics, inline=a.inline)
-    hits = site.scan(written)
+    hits = site.scan(written, [d for _, d in docs])
     for h in hits[:50]:
         print(h, file=sys.stderr)
     n = sum(len(d["cells"]) for _, d in docs)

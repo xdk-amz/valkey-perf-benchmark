@@ -35,7 +35,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from dashboards.explorer import cells, idscan, schema
+from dashboards.explorer import cells, idscan, keynames, schema
 
 RUNS_DIR = "vpb-runs"
 HARNESS_REPO = "valkey-io/valkey-perf-benchmark"
@@ -905,8 +905,10 @@ def run_doc(
     started: Optional[str],
     finished: Optional[str],
     id_parts: List[str] = (),
+    key_names: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """A vpb-result run file. run_id None: '<started date>-<id parts>-<fingerprint hash prefix>'."""
+    """A vpb-result run file. run_id None: '<started date>-<id parts>-<fingerprint hash prefix>'. key_names: the
+    config's declaration of the key names it writes itself (keynames.declaration)."""
     run = {
         "id": run_id,
         "data_set": data_set,
@@ -928,6 +930,7 @@ def run_doc(
         },
         "fingerprint": fingerprint_of(facts),
         "reproduce": reproduce,
+        "key_names": keynames.declaration(key_names),
     }
     doc = schema.finish({"schema": schema.SCHEMA, "run": run, "cells": cells_})
     if run_id is None:
@@ -966,9 +969,10 @@ def rewrite(
     doc: Dict[str, Any],
     entry: Optional[Dict[str, Any]] = None,
     pair: Optional[str] = None,
+    key_names: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """A run file written again: with its server's facts from a server-facts entry, and with pair as the pair id of
-    its reps (<pair>.<rep> in a cell with several). Its fingerprint, and so its id, follow the new facts.
+    its reps (<pair>.<rep> in a cell with several), and with key_names as its declared key names. Its fingerprint, and so its id, follow the new facts.
     """
     r = doc["run"]
     facts = facts_of(r)
@@ -997,6 +1001,7 @@ def rewrite(
         started=r["started"],
         finished=r["finished"],
         id_parts=[fam, build["ref"], build["sha"][:9]],
+        key_names=key_names if key_names is not None else r.get("key_names"),
     )
 
 
@@ -1160,6 +1165,7 @@ def benchmark_run(
         started=min(times) if times else None,
         finished=now(),
         id_parts=[family(cfg), build["ref"], build["sha"][:9]],
+        key_names=cfg.get("key_names"),
     )
 
 
@@ -1317,6 +1323,7 @@ def matrix_runs(
                 started=min(g["t"]) if g["t"] else None,
                 finished=max(g["t"]) if g["t"] else None,
                 id_parts=[fam, g["label"], g["sha"][:9]],
+                key_names=cfg.get("key_names"),
             )
         )
     return out
@@ -1417,6 +1424,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     w.add_argument("runs", nargs="+", type=Path)
     w.add_argument("--server-facts", default=None, type=Path)
     w.add_argument("--pair-id", default=None, type=_pair_id)
+    w.add_argument(
+        "--key-names",
+        default=None,
+        type=Path,
+        help="a config whose key_names declaration the run files get, for files written before they carried it",
+    )
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     if a.cmd == "server-facts":
@@ -1434,6 +1447,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         facts = read_server_facts(a.server_facts) if a.server_facts else None
     except ValueError as e:
         p.error(str(e))
+    declared = None
+    if a.key_names:
+        try:
+            cfg = json.loads(a.key_names.read_text(encoding="utf-8"))
+            found = {
+                json.dumps(keynames.declaration(c.get("key_names")), sort_keys=True)
+                for c in (cfg if isinstance(cfg, list) else [cfg])
+                if isinstance(c, dict) and c.get("key_names")
+            }
+        except (OSError, ValueError) as e:
+            p.error(f"{a.key_names}: {e}")
+        if len(found) != 1:
+            p.error(
+                f"{a.key_names}: needs one key_names declaration, found {len(found)}"
+            )
+        declared = json.loads(found.pop())
     docs = []
     for path in a.runs:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -1445,7 +1474,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             if entry is None:
                 p.error(f"{path}: {a.server_facts} has no entry for its commit")
         try:
-            docs.append(rewrite(doc, entry, a.pair_id))
+            docs.append(rewrite(doc, entry, a.pair_id, declared))
         except ValueError as e:
             p.error(f"{path}: {e}")
     for doc in docs:

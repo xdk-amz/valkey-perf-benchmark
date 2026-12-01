@@ -1069,3 +1069,98 @@ def test_pages_name_the_vpb_commit_they_were_built_from(tmp_path):
         == 0
     )
     assert sha[:9] in (tmp_path / "i" / "compare.html").read_text()
+
+
+# ---------- declared key names ----------
+DECLARED = {"prefixes": ["t:", "g:", "set:x:"], "index_digits": 12}
+
+
+def declaring(doc, run_id, key_names, text):
+    """A copy of a run that declares key_names and names text in its reproduce command."""
+    d = copy.deepcopy(doc)
+    d["run"]["id"] = run_id
+    d["run"]["key_names"] = key_names
+    d["run"]["reproduce"] += " " + text
+    return schema.finish(d)
+
+
+def test_a_declaration_is_checked():
+    assert keynames.declaration(None) is None
+    assert keynames.declaration({"prefixes": ["t:", "t:", "g:"]}) == {
+        "prefixes": ["g:", "t:"],
+        "index_digits": 12,
+    }
+    for bad in ([], {"prefixes": []}, {"prefixes": ["t"]}, {"prefixes": ["t:x"]}, {"prefixes": ["account:"]},
+                {"prefixes": ["set:id:"]}, {"prefixes": ["Owner:"]}, {"prefixes": ["a b:"]}, {"prefixes": [3]},
+                {"prefixes": ["t:"], "index_digits": True}, {"prefixes": ["t:"], "index_digits": 0},
+                {"prefixes": ["t:"], "width": 12}):  # fmt: skip
+        with pytest.raises(ValueError):
+            keynames.declaration(bad)
+
+
+def test_idscan_passes_only_what_a_run_file_declares(tmp_path):
+    text = ("OBJECT ENCODING t:000000000678 g:000000005110 set:x:000000000001 | q:000000000678 "
+            "account:000012345678 987654321098")  # fmt: skip
+    doc = declaring(load(CI1), "r-declared", DECLARED, text)
+    assert (
+        schema.check_doc(doc, "x") == []
+        and doc["run"]["key_names"]["index_digits"] == 12
+    )
+    f = tmp_path / "declared.json"
+
+    def hits(d):
+        f.write_text(json.dumps(d))
+        return [h.rsplit(": ", 1)[1] for h in idscan.scan(f) if "account id" in h]
+
+    assert hits(doc) == ["000000000678", "000012345678", "987654321098"]
+    # a declared prefix with another width: flagged
+    narrow = declaring(load(CI1), "r-narrow", dict(DECLARED, index_digits=10), text)
+    assert len(hits(narrow)) == 6
+    # the same text in a run that declares nothing, or a file that is no run: every one flagged
+    for other in (declaring(load(CI1), "r-none", None, text), {"x": text}):
+        assert len(hits(other)) == 6
+    # a declaration of an identifier prefix is refused by check and ignored by the scan
+    bad = declaring(
+        load(CI1), "r-bad", {"prefixes": ["account:"]}, "account:000012345678"
+    )
+    f.write_text(json.dumps(bad))
+    assert any("names an identifier" in e for e in schema.check_doc(bad, "x"))
+    assert any("000012345678" in h for h in idscan.scan(f))
+
+
+def test_declared_key_names_pass_build_check_and_publish(tmp_path):
+    doc = declaring(load(CI1), "r-declared", DECLARED, "OBJECT ENCODING t:000000000678")
+    (run,) = write(tmp_path, doc)
+    assert cli.main(["check", str(run)]) == 0
+    for flags in ([], ["--inline"]):
+        assert (
+            cli.main(
+                [
+                    "build",
+                    str(run),
+                    "--out",
+                    str(tmp_path / f"site{len(flags)}"),
+                    *flags,
+                ]
+            )
+            == 0
+        )
+    bare, work = results_repo(tmp_path)
+    assert (
+        cli.main(["publish", "--dataset", LINEAGE, "--repo", str(work), str(run)]) == 0
+    )
+    # without the declaration the same run is refused
+    plain = declaring(load(CI1), "r-plain", None, "OBJECT ENCODING t:000000000678")
+    assert (
+        cli.main(
+            [
+                "publish",
+                "--dataset",
+                LINEAGE,
+                "--repo",
+                str(work),
+                str(write(tmp_path, plain)[0]),
+            ]
+        )
+        == 1
+    )

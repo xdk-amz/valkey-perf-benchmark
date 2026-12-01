@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import cells, fingerprint
+from . import cells, fingerprint, keynames
 
 SCHEMA = "vpb-result"
 DOC_KEYS = {"schema", "run", "cells"}
@@ -98,9 +98,17 @@ def _keys(obj: Any, want, where: str) -> List[str]:
 
 
 def _check_run(run: Dict[str, Any], name: str) -> List[str]:
-    errors = _keys(run, RUN_KEYS, f"{name} run")
+    # key_names came after the other fields: a run file written before it has none
+    want = RUN_KEYS | (
+        {"key_names"} if isinstance(run, dict) and "key_names" in run else set()
+    )
+    errors = _keys(run, want, f"{name} run")
     if errors:
         return errors
+    try:
+        keynames.declaration(run.get("key_names"))
+    except ValueError as e:
+        errors.append(f"{name}: run.{e}")
     if not RUN_ID.match(str(run["id"])):
         errors.append(f"{name}: run.id {run['id']!r} is not a lowercase id")
     if not DATA_SET.match(str(run["data_set"])):

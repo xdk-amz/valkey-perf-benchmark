@@ -924,3 +924,48 @@ def test_source_date_epoch_is_an_integer_or_null():
     assert schema.check_doc(doc, "x") == [
         "x: run.build.source_date_epoch is not an integer"
     ]
+
+
+def test_a_config_declares_its_key_names_and_the_run_file_records_them(tmp_path):
+    cfg = benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0]
+    cfg["key_names"] = {"prefixes": ["t:"], "index_digits": 12}
+    benchmark.validate_config(cfg)
+    doc, _ = emit("sampler-smoke.json", cfg)
+    assert doc["run"]["key_names"] == {"prefixes": ["t:"], "index_digits": 12}
+    assert schema.check_doc(doc, "x") == []
+    plain, _ = emit(
+        "sampler-smoke.json",
+        benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0],
+    )
+    assert plain["run"]["key_names"] is None
+    # not a fingerprint field: the same run either way
+    assert plain["run"]["fingerprint"]["hash"] == doc["run"]["fingerprint"]["hash"]
+    bad = dict(cfg, key_names={"prefixes": ["id:"]})
+    with pytest.raises(ValueError):
+        benchmark.validate_config(bad)
+
+
+def test_rewrite_adds_a_configs_key_names_and_keeps_the_run_id(tmp_path):
+    cfg = benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0]
+    doc, _ = emit("sampler-smoke.json", cfg)
+    del doc["run"]["key_names"]  # a file written before run files carried it
+    assert schema.check_doc(doc, "x") == []
+    f = vpb_result.write_run(tmp_path / "in", doc)
+    conf = tmp_path / "config.json"
+    conf.write_text(json.dumps([dict(cfg, key_names={"prefixes": ["g:", "t:"]})]))
+    assert (
+        vpb_result.main(
+            ["rewrite", str(tmp_path / "out"), str(f), "--key-names", str(conf)]
+        )
+        == 0
+    )
+    (g,) = (tmp_path / "out" / "vpb-runs").glob("*.json")
+    out = json.loads(g.read_text())
+    assert out["run"]["id"] == doc["run"]["id"] and out["run"]["key_names"][
+        "prefixes"
+    ] == ["g:", "t:"]
+    conf.write_text(json.dumps([cfg]))
+    with pytest.raises(SystemExit):
+        vpb_result.main(
+            ["rewrite", str(tmp_path / "x"), str(f), "--key-names", str(conf)]
+        )
