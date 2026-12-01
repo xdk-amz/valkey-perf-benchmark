@@ -32,6 +32,7 @@ def manifest_entry(doc: Dict[str, Any]) -> Dict[str, Any]:
         "build": {k: run["build"][k] for k in ("repo", "ref", "sha", "time")},
         "started": run["started"],
         "cells": len(doc["cells"]),
+        "cell_ids": cell_ids(doc["cells"]),
         "fingerprint": {
             "hash": fp["hash"],
             "io_threads": fp["io_threads"],
@@ -40,6 +41,17 @@ def manifest_entry(doc: Dict[str, Any]) -> Dict[str, Any]:
             "client": fp["client"]["instance_type"],
             "network_path": fp["network_path"],
         },
+    }
+
+
+def cell_ids(cells: List[Dict[str, Any]]) -> Dict[str, Dict[str, List[str]]]:
+    """A run's cell ids by scenario and mix, which Compare matches runs on before it loads them."""
+    out: Dict[str, Dict[str, List[str]]] = {}
+    for c in cells:
+        out.setdefault(c["family"], {}).setdefault(c["mix"], []).append(c["id"])
+    return {
+        f: {m: sorted(ids) for m, ids in sorted(ms.items())}
+        for f, ms in sorted(out.items())
     }
 
 

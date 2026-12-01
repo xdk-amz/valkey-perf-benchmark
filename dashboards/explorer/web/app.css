@@ -78,6 +78,7 @@ main { padding: var(--s3) var(--s5) var(--s6); min-width: 0; }
 .combo-list { position: absolute; z-index: 4; top: 100%; left: 0; margin: 2px 0 0; padding: 0; list-style: none; min-width: 100%; width: max-content;
   max-width: min(40rem, calc(100vw - 2 * var(--s3))); max-height: 20rem; overflow-y: auto; background: var(--paper);
   border: 1px solid var(--ink-2); box-shadow: 0 6px 18px color-mix(in srgb, var(--ink) 14%, transparent); font-size: var(--step-0); }
+.combo-run .combo-list { left: auto; right: 0; } /* the run box sits at the right: keep its list on the page */
 .combo-list[hidden], .combo-status[hidden] { display: none; }
 .combo-list li { display: flex; flex-wrap: wrap; gap: 0 var(--s3); padding: 4px 8px; cursor: pointer; }
 .combo-list li.active { background: var(--paper-2); outline: 1px solid var(--focus); outline-offset: -1px; }

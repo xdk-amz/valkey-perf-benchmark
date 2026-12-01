@@ -79,14 +79,15 @@ function parseHash(hash) {
     return { ...x, sl };
   };
   const a = side("a", d.a, "none");
-  const b = side("b", d.b, a.sl); // B's slice defaults to A's
+  // B's slice defaults to A's; a link that names no B takes one that shares cells with A
+  const b = q.has("b") || q.has("bb") ? side("b", d.b, a.sl) : repick(a, side("b", d.b, a.sl));
   const cell = /^[0-9a-f]{8}$/.test(q.get("cell") || "") ? q.get("cell") : "";
   const num = (k) => { const v = Number(q.get(k)); return q.has(k) && Number.isFinite(v) && v >= 0 ? v : null; };
   return { a, b, m: parseTab(q), bar: [num("rel"), num("abs")], cell };
 }
 function toHash(st) {
   const q = new URLSearchParams();
-  for (const k of ["a", "b"]) {
+  for (const k of ["a", "b"].filter((x) => st[x])) {
     q.set(k, st[k].r);
     if (!entry(st[k].r)) q.set(`${k}f`, st[k].f); // a run file names its scenario itself
     if (st[k].sl) q.set(`${k}l`, st[k].sl);
@@ -101,6 +102,57 @@ function commit(replace) {
   const hsh = toHash(S);
   if (hsh !== location.hash) { lastHash = hsh; if (replace) history.replaceState(null, "", hsh); else location.hash = hsh; }
   render();
+}
+
+// ---------- which B runs share cells with A ----------
+// The cells a series has as the judge matches them, scenario and cell id with the slice left out, read from the
+// manifest's cell ids, so no run file loads. shortcut: a slice is a mix (the only dimension SCENARIO_SLICE declares),
+// read the cell's own field when a scenario slices by another
+const KEYS = new Map();
+function sideKeys(side) {
+  const k = JSON.stringify(side);
+  if (!KEYS.has(k)) {
+    const out = new Set();
+    for (const r of sideRuns(side)) for (const [mix, ids] of Object.entries((r.cell_ids || {})[side.f] || {}))
+      if (!sliceOf(side.f) || mix === side.sl) for (const id of ids) out.add(`${side.f}\u0001${unslice(id, side.sl)}`);
+    KEYS.set(k, out);
+  }
+  return KEYS.get(k);
+}
+const overlap = (a, b) => { const kb = sideKeys(b); let n = 0; for (const x of sideKeys(a)) if (kb.has(x)) n++; return n; };
+// a picked series with its slice: the one asked for where it has it, else none, else its first
+const sided = (x, want) => { const sls = slicesOf(x); return { ...x, sl: !sls.length ? null : sls.includes(want) ? want : sls.includes("none") ? "none" : sls[0] }; };
+// B's picker: only what shares a cell with A, A itself left out, each labelled with how many of A's cells it has;
+// the current B stays listed even when it shares none (a link opens what it names)
+const valueOf = (x) => JSON.stringify({ r: x.r, f: x.f });
+// every choice but A's own run files (a one-file build is its run file)
+const filesOf = (x) => sideRuns(x).map((r) => r.id).sort().join();
+const others = (a) => compareItems().filter((i) => filesOf(JSON.parse(i.value)) !== filesOf(a));
+function bItems() {
+  const m = sideKeys(S.a).size;
+  const tag = (i, n) => ({ ...i, label: `${i.label} · ${n} of ${m} ${m === 1 ? "cell" : "cells"} in common` });
+  const out = [];
+  for (const i of others(S.a)) {
+    const n = overlap(S.a, sided(JSON.parse(i.value), S.b ? S.b.sl : S.a.sl));
+    if (n || (S.b && i.value === valueOf(S.b))) out.push(tag(i, n));
+  }
+  if (S.b && !out.some((i) => i.value === valueOf(S.b)) && entry(S.b.r)) out.unshift(tag(runItem(entry(S.b.r), S.b.f), overlap(S.a, S.b)));
+  return out;
+}
+// The B that goes with A: the current one while it shares cells with A, else the newest other series that does on
+// the current B's repository and branch, else the newest that does anywhere, else none.
+function repick(a, cur) {
+  if (cur && overlap(a, cur)) return cur;
+  const at = cur && compareItems().find((i) => i.value === valueOf(cur));
+  const ok = others(a).filter((i) => overlap(a, sided(JSON.parse(i.value), cur ? cur.sl : a.sl)));
+  const pick = (at && ok.find((i) => i.repo === at.repo && i.branch === at.branch)) || ok[0];
+  return pick ? sided(JSON.parse(pick.value), cur ? cur.sl : a.sl) : null;
+}
+// a pick on one side; a new A takes a new B when the current one shares no cells with it
+function pickSide(k, v) {
+  S[k] = sided(JSON.parse(v), S[k] ? S[k].sl : null);
+  if (k === "a") S.b = repick(S.a, S.b);
+  S.cell = "";
 }
 
 // ---------- cells and the comparison ----------
@@ -469,13 +521,15 @@ const runItem = (e, f) => ({ repo: e.build.repo, scenario: f, branch: e.build.re
 
 let pickers = null;
 function renderPickers() {
+  document.getElementById("b-none").hidden = !!S.b;
   for (const k of ["a", "b"]) {
+    const box = document.getElementById(`sel-${k}-slice`);
+    if (!S[k]) { pickers[k].set([], null); box.closest("label").style.display = "none"; continue; }
     const v = JSON.stringify({ r: S[k].r, f: S[k].f });
-    let items = compareItems();
+    let items = k === "b" ? bItems() : compareItems();
     if (!items.some((i) => i.value === v) && entry(S[k].r)) items = [runItem(entry(S[k].r), S[k].f), ...items];
     pickers[k].set(items, v);
     const sl = sliceOf(S[k].f);
-    const box = document.getElementById(`sel-${k}-slice`);
     box.closest("label").style.display = sl ? "" : "none";
     if (sl) {
       box.replaceChildren(...slicesOf(S[k]).map((x) => h("option", { value: x }, sl.label(x))));
@@ -499,6 +553,7 @@ function renderBar(m) {
 // a change of the bar only judges again.
 const memo = { key: null, value: null };
 async function compareState() {
+  if (!S.b) return null;
   const want = JSON.stringify([S.a, S.b]);
   const load = (side) => Promise.all(sideRuns(side).map((r) => getRun(r.id)));
   const [a, b] = await Promise.all([load(S.a), load(S.b)]);
@@ -519,6 +574,12 @@ async function render() {
   const my = ++renders;
   renderPickers();
   const out = document.getElementById("out");
+  if (!S.b) { // nothing to compare A with: no published run shares a cell with it
+    out.removeAttribute("aria-busy");
+    out.replaceChildren(h("section", { class: "block", id: "summary" }, noticeBlock(notes),
+      h("p", { class: "empty" }, "No published run shares a cell with A. Pick another A.")));
+    return;
+  }
   out.setAttribute("aria-busy", "true");
   let st;
   try {
@@ -568,11 +629,13 @@ function wire() {
   }
   pickers = {};
   for (const k of ["a", "b"]) {
-    pickers[k] = runPicker(document.getElementById(`pick-${k}`), k.toUpperCase(), (v) => {
-      const x = JSON.parse(v), sls = slicesOf(x);
-      S[k] = { ...x, sl: sls.includes(S[k].sl) ? S[k].sl : sls.includes("none") ? "none" : sls[0] || null }; S.cell = ""; commit();
+    pickers[k] = runPicker(document.getElementById(`pick-${k}`), k.toUpperCase(), (v) => { pickSide(k, v); commit(); });
+    document.getElementById(`sel-${k}-slice`).addEventListener("change", (e) => {
+      S[k] = { ...S[k], sl: e.target.value };
+      if (k === "a") S.b = repick(S.a, S.b);
+      S.cell = "";
+      commit();
     });
-    document.getElementById(`sel-${k}-slice`).addEventListener("change", (e) => { S[k] = { ...S[k], sl: e.target.value }; S.cell = ""; commit(); });
   }
   window.addEventListener("hashchange", () => {
     if (location.hash === lastHash) return;

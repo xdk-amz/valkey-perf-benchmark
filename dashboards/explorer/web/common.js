@@ -140,6 +140,7 @@ function manifestEntry(doc) {
   const run = doc.run, fp = run.fingerprint;
   return { id: run.id, file: `${run.id}.json`, data_set: run.data_set, families: [...new Set(doc.cells.map((c) => c.family))].sort(),
     mixes: [...new Set(doc.cells.map((c) => c.mix))].sort(), build: run.build, started: run.started, cells: doc.cells.length,
+    cell_ids: doc.cells.reduce((o, c) => { ((o[c.family] ||= {})[c.mix] ||= []).push(c.id); return o; }, {}),
     fingerprint: { hash: fp.hash, io_threads: fp.io_threads, cores: fp.cores, server: fp.server.instance_type,
       client: fp.client.instance_type, network_path: fp.network_path } };
 }

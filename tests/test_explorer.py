@@ -1466,3 +1466,92 @@ def test_tps_judges_the_client_rate_where_the_server_rate_is_missing(tmp_path):
         and got["counts"]["nodata"] == 0
         and got["counts"]["exceed"] == 12
     )
+
+
+# ---------- B runs that share cells with A ----------
+def relabelled(doc, run_id, sha, ref, prefix=None, keep=None):
+    """A run of another build and branch: its cell ids prefixed (so they match none of the doc's), or only the
+    first `keep` cells."""
+    d = as_build(doc, run_id, sha, 1.0)
+    d["run"]["build"]["ref"] = ref
+    if keep is not None:
+        d["cells"] = d["cells"][:keep]
+    for c in d["cells"] if prefix else []:
+        c["id"] = prefix + c["id"]
+    return schema.finish(d)
+
+
+def overlap_files(tmp_path):
+    ci = load(CI1)
+    return [
+        CI1,
+        CI9,
+        *write(
+            tmp_path,
+            relabelled(ci, "b-half", "e" * 40, "9.2.0", keep=6),
+            relabelled(ci, "b-apart", "d" * 40, "9.2.0", prefix="other."),
+            relabelled(ci, "x-other", "c" * 40, "x", prefix="other."),
+            relabelled(ci, "lonely", "f" * 40, "lonely", prefix="lonely."),
+        ),
+    ]
+
+
+def build(sha):
+    return f"{load(CI1)['run']['build']['repo']}@{sha}"
+
+
+@node
+def test_b_picker_lists_only_runs_that_share_cells_with_a(tmp_path):
+    files = overlap_files(tmp_path)
+    q = {
+        "items": f"(S = parseHash('#a={CI1_ID}&b={CI9_ID}'), bItems().map((i) => [JSON.parse(i.value).r, i.label]))",
+        "levels": f"(S = parseHash('#a={CI1_ID}&b={CI9_ID}'), cascade(bItems(), bItems()[0].value).branches.map((b) => b.value))",
+        # a link may name a B that shares nothing: it opens, and B's picker keeps it listed with none in common
+        "named": f"(S = parseHash('#a={CI1_ID}&b=b-apart'), [S.b.r, bItems().filter((i) => JSON.parse(i.value).r === 'b-apart').map((i) => i.label)])",
+    }
+    got = harness("eval:compare", q, *files)
+    labels = dict(got["items"])
+    assert (
+        build("d" * 40) not in labels
+        and build("c" * 40) not in labels
+        and build("f" * 40) not in labels
+    )
+    assert CI1_ID not in labels  # A itself
+    assert labels[CI9_ID].endswith(" · 12 of 12 cells in common")
+    assert labels[build("e" * 40)].endswith(" · 6 of 12 cells in common")
+    # B's branches are only those with a run that shares cells with A
+    assert sorted(got["levels"]) == ["9.2.0", "unstable"]
+    assert got["named"][0] == "b-apart"
+    assert got["named"][1][0].endswith(" · 0 of 12 cells in common")
+    deep = harness("compare", {"d": f"#a={CI1_ID}&b=b-apart"}, *files)["d"]
+    assert deep["b"]["r"] == "b-apart" and deep["counts"]["notOnBoth"] == 24
+
+
+@node
+def test_a_new_a_takes_a_b_that_shares_cells_with_it(tmp_path):
+    files = overlap_files(tmp_path)
+    ci = load(CI1)["run"]["build"]
+    run = lambda r: json.dumps(  # noqa: E731
+        json.dumps({"r": r, "f": "continuous"}, separators=(",", ":"))
+    )
+    q = {
+        # B shares cells with the new A: it stays
+        "keep": f"(S = parseHash('#a={CI1_ID}&b=b-half'), pickSide('a', {run(CI9_ID)}), S.b.r)",
+        # B shares none with the new A: the newest that does on B's own branch
+        "sameBranch": f"(S = parseHash('#a={CI1_ID}&b=b-half'), pickSide('a', {run('x-other')}), S.b.r)",
+        # B's branch has none that does: the newest anywhere
+        "anywhere": f"(S = parseHash('#a=x-other&b=lonely'), pickSide('a', {run(CI1_ID)}), S.b.r)",
+        # no other run shares a cell with A: no B, and the hash names none and parses back the same
+        "none": f"(S = parseHash('#a={CI1_ID}&b={CI9_ID}'), pickSide('a', {run('lonely')}), [S.b, toHash(S), JSON.stringify(parseHash(toHash(S))) === JSON.stringify(S)])",
+        # a link that names no B takes one that shares cells with A, or none
+        "noB": "(S = parseHash('#a=x-other'), S.b.r)",
+        "noneB": "(S = parseHash('#a=lonely'), S.b)",
+    }
+    got = harness("eval:compare", q, *files)
+    assert got["keep"] == "b-half"
+    assert got["sameBranch"] == build("d" * 40)
+    assert got["anywhere"] in (build(ci["sha"]), CI9_ID, build("e" * 40))
+    b, hsh, same = got["none"]
+    assert b is None and "b=" not in hsh and same
+    assert got["noB"] == build("d" * 40)
+    assert got["noneB"] is None
