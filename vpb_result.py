@@ -970,8 +970,9 @@ def rewrite(
     entry: Optional[Dict[str, Any]] = None,
     pair: Optional[str] = None,
     key_names: Optional[Dict[str, Any]] = None,
+    name: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """A run file written again: with its server's facts from a server-facts entry, and with pair as the pair id of
+    """A run file written again (name: a word for its id after the family, such as the config it ran): with its server's facts from a server-facts entry, and with pair as the pair id of
     its reps (<pair>.<rep> in a cell with several), and with key_names as its declared key names. Its fingerprint, and so its id, follow the new facts.
     """
     r = doc["run"]
@@ -1000,7 +1001,7 @@ def rewrite(
         reproduce=r["reproduce"],
         started=r["started"],
         finished=r["finished"],
-        id_parts=[fam, build["ref"], build["sha"][:9]],
+        id_parts=[fam, *([name] if name else []), build["ref"], build["sha"][:9]],
         key_names=key_names if key_names is not None else r.get("key_names"),
     )
 
@@ -1186,7 +1187,10 @@ def benchmark_run(
         reproduce=reproduce or benchmark_reproduce(h, build, config, rerun),
         started=min(times) if times else None,
         finished=now(),
-        id_parts=[family(cfg), build["ref"], build["sha"][:9]],
+        # scenario.py runs one file per config of a family, so the config names the file too
+        id_parts=[family(cfg)]
+        + ([cfg["scenario_model"]["config"]] if cfg.get("scenario_model") else [])
+        + [build["ref"], build["sha"][:9]],
         key_names=cfg.get("key_names"),
     )
 
@@ -1447,6 +1451,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     w.add_argument("--server-facts", default=None, type=Path)
     w.add_argument("--pair-id", default=None, type=_pair_id)
     w.add_argument(
+        "--name",
+        default=None,
+        type=_pair_id,
+        help="a word for the new ids after the family, such as the config the runs ran",
+    )
+    w.add_argument(
         "--key-names",
         default=None,
         type=Path,
@@ -1496,7 +1506,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             if entry is None:
                 p.error(f"{path}: {a.server_facts} has no entry for its commit")
         try:
-            docs.append(rewrite(doc, entry, a.pair_id, declared))
+            docs.append(rewrite(doc, entry, a.pair_id, declared, a.name))
         except ValueError as e:
             p.error(f"{path}: {e}")
     for doc in docs:

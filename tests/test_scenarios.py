@@ -299,3 +299,49 @@ def test_measured_split_reaches_the_run_file_as_metrics():
     ]
     vals, ok, _ = vpb_result.measure(rows)
     assert ok and vals["mem_values_pct"] == 19.8 and vals["mem_values_pct_end"] == 21.1
+
+
+def test_scenario_run_ids_name_the_config():
+    sc = {"id": "zipf80", "type": "mixed"}
+    cfg = {
+        "test_name": "mixed-rw",
+        "scenario_model": {
+            "scenario": "mixed-rw",
+            "config": "zipf80-hot20",
+            "cell": "zipf80",
+        },
+    }
+    rows = [
+        {"command": "SET", "rps": 1000, "data_size": 512, "pipeline": 1, "clients": 40}
+    ]
+    facts = {
+        "server_host": dict.fromkeys(vpb_result.HOST_KEYS),
+        "client_host": dict.fromkeys(vpb_result.HOST_KEYS),
+        "build_info": {},
+        "server_config": {},
+        "load_generator": None,
+        "network_path": "loopback",
+        "io_threads": 1,
+    }
+    doc = vpb_result.benchmark_run(
+        cfg,
+        [
+            {
+                "scenario": sc,
+                "group": 1,
+                "rows": rows,
+                "time": "2026-12-01T00:00:00+00:00",
+            }
+        ],
+        data_set="community",
+        build={"repo": "o/r", "ref": "unstable", "sha": "a" * 40},
+        config=(None, {}),
+        facts=facts,
+    )
+    assert doc["run"]["id"].startswith(
+        "2026-12-01-mixed-rw-zipf80-hot20-unstable-aaaaaaaaa-"
+    )
+    again = vpb_result.rewrite(doc, name="zipf80-tier")
+    assert again["run"]["id"].startswith(
+        "2026-12-01-mixed-rw-zipf80-tier-unstable-aaaaaaaaa-"
+    )
