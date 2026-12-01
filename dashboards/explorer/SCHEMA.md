@@ -37,7 +37,7 @@ hardware, io-threads) are only in `run`, never in a cell.
 | Field | Meaning |
 |---|---|
 | `id` | Lowercase id, unique in a results repository; the file is `<id>.json`. |
-| `data_set` | `official-ci`, `curated:<owner>`, `community`, `fork:<owner>/<repo>` (`--data-set`), or a published data set: `lineage-<lineage>-<node>-<screen\|certify>-<date>`, `pr-<repo>-<number>-<date>` or `version-matrix-<span>-<date>` (`publish --dataset`). |
+| `data_set` | `official-ci`, `curated:<owner>`, `community`, `fork:<owner>/<repo>` (`--data-set`), or a published data set: `lineage-<lineage>-<node>-<screen\|certify>-<date>`, `pr-<repo>-<number>-<date>`, `version-matrix-<span>-<date>` or `baseline-<scenario>-<label>-<date>` (`publish --dataset`). |
 | `started`, `finished` | ISO 8601 times of the first and last rep. |
 | `build.repo`, `build.ref`, `build.sha` | `owner/name`, the branch or tag, the 40-hex commit. |
 | `build.time` | Commit time. |

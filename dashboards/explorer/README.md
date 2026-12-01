@@ -113,9 +113,11 @@ Data set names:
 | a lineage node | `lineage-<lineage>-<node>-<screen\|certify>-<date>` |
 | a pull request | `pr-<repo>-<number>-<date>` |
 | a version matrix | `version-matrix-<span>-<date>` |
+| a scenario's baseline runs | `baseline-<scenario>-<label>-<date>` |
 
 lowercase, with the date as `YYYY-MM-DD`, for example
-`lineage-intern-017-screen-2026-11-30` or `version-matrix-7.2-9.2-2026-11-25`.
+`lineage-intern-017-screen-2026-11-30`, `version-matrix-7.2-9.2-2026-11-25` or
+`baseline-mixed-rw-data-tiering-2026-12-01`.
 
 | Path | What it is |
 |---|---|

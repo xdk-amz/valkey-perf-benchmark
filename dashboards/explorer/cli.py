@@ -161,8 +161,8 @@ def main(argv=None) -> int:
     p.add_argument(
         "--dataset",
         required=True,
-        help="lineage-<lineage>-<node>-<screen|certify>-<date>, pr-<repo>-<number>-<date> or "
-        "version-matrix-<span>-<date>; it becomes each run's data_set",
+        help="lineage-<lineage>-<node>-<screen|certify>-<date>, pr-<repo>-<number>-<date>, "
+        "version-matrix-<span>-<date> or baseline-<scenario>-<label>-<date>; it becomes each run's data_set",
     )
     p.add_argument(
         "--repo", required=True, type=Path, help="a local checkout of the results repo"

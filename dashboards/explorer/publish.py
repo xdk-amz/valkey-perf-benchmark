@@ -39,7 +39,8 @@ def prepare(
     if not schema.NAMED_DATA_SET.match(data_set):
         raise PublishError(
             f"not a data set name: {data_set!r} (lineage-<lineage>-<node>-<screen|certify>-<date>, "
-            "pr-<repo>-<number>-<date> or version-matrix-<span>-<date>, lowercase, date YYYY-MM-DD)"
+            "pr-<repo>-<number>-<date>, version-matrix-<span>-<date> or baseline-<scenario>-<label>-<date>, "
+            "lowercase, date YYYY-MM-DD)"
         )
     docs, errors, ids = [], [], {}
     for f in files:

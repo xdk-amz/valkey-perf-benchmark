@@ -957,6 +957,28 @@ def test_named_data_sets():
         assert not schema.NAMED_DATA_SET.match(bad), bad
 
 
+def test_baseline_data_sets_name_a_scenario_and_a_label(tmp_path):
+    for ok in ("baseline-mixed-rw-data-tiering-2026-12-01", "baseline-sets-unstable-2026-12-01",
+               "baseline-p16.maxmem-9.2.0-2026-12-01"):  # fmt: skip
+        assert schema.NAMED_DATA_SET.match(ok) and schema.data_set_dir(ok) == ok, ok
+    for bad in ("baseline-2026-12-01", "baseline-mixed-2026-12-01", "baseline--rw-2026-12-01",
+                "Baseline-mixed-rw-2026-12-01", "baseline-mixed-rw-2026-12", "baseline-mixed-rw"):  # fmt: skip
+        assert not schema.NAMED_DATA_SET.match(bad), bad
+    bare, work = results_repo(tmp_path)
+    ds = "baseline-mixed-rw-data-tiering-2026-12-01"
+    assert (
+        cli.main(
+            ["publish", "--dataset", ds, "--repo", str(work), str(unzip(CI1, tmp_path))]
+        )
+        == 0
+    )
+    doc = json.loads((work / "data" / ds / f"{CI1_ID}.json").read_text())
+    assert doc["run"]["data_set"] == ds and schema.check_doc(doc, "x") == []
+    assert (
+        cli.main(["check", str(work / "data"), "--data-root", str(work / "data")]) == 0
+    )
+
+
 def test_idscan_rejects_private_project_names(tmp_path):
     import base64
 
