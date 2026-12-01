@@ -178,6 +178,25 @@ def test_idscan_flags_internal_identifiers_and_allows_key_names(tmp_path):
     assert len(hits) == 2 and "IPv4" in hits[0] and "cloud resource id" in hits[1]
 
 
+def test_idscan_allows_zero_padded_key_indexes_but_not_account_ids(tmp_path):
+    keys = [
+        "OBJECT ENCODING t:000000000678",
+        "g:000000005110",
+        "SMEMBERS set:a:000000000007",
+        "s:000099999999",
+    ]
+    ids = ["987654321098", "acct 000000000678", "x:123456789012", "account:000012345678", "acct:000012345678",
+           "id:000012345678", "aws:000012345678", "T:000012345678", "xa:000012345678", "1a:000012345678",
+           "a.b:000012345678"]  # fmt: skip
+    f = tmp_path / "x.json"
+    f.write_text(json.dumps({"keys": keys, "ids": ids}))
+    hits = list(idscan.scan(f))
+    assert all("cloud account id" in h for h in hits)
+    assert [h.rsplit(": ", 1)[1] for h in hits] == [
+        i.split()[-1].split(":")[-1] for i in ids
+    ]
+
+
 def test_fixtures_hold_no_internal_identifiers(tmp_path):
     for p in ALL:
         assert list(idscan.scan(unzip(p, tmp_path))) == []
