@@ -15,7 +15,8 @@ invocation with the same fingerprint adds its reps to the same file.
     "harness": {"repo": "...", "sha": "...", "config": "...", "config_inline": null},
     "fingerprint": {"hash": "...", "build": {}, "server": {}, "client": {}, "server_config": {},
                     "load_generator": "...", "network_path": "...", "pinning": "...", "io_threads": 4, "cores": 4},
-    "reproduce": "<one command>"
+    "reproduce": "<one command>",
+    "key_names": {"prefixes": ["k:"], "index_digits": 12}
   },
   "cells": [
     {"id": "...", "family": "...", "command": "...", "command_line": "...",
@@ -53,6 +54,7 @@ hardware, io-threads) are only in `run`, never in a cell.
 | `fingerprint.pinning` | CPUs the server and the client ran on. |
 | `fingerprint.io_threads`, `fingerprint.cores` | Server io-threads and the number of server CPUs. |
 | `reproduce` | One command that reruns the run. |
+| `key_names` | The key names the run's config writes itself, from its `key_names` declaration: `prefixes` (each one or more segments ending in `:`, none naming an identifier such as `account:` or `id:`) and `index_digits` (the zero-padded index width, default 12), or null. The identifier scan passes a 12-digit number in this file only when its whole token is VPB's own key name or a declared prefix and an index of that width. Absent in files written before it. Not a fingerprint field. |
 
 | Host fact | Meaning |
 |---|---|

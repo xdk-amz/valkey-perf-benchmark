@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import idscan
+from . import idscan, keynames
 from .fingerprint import SPEC_PATH
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -160,5 +160,17 @@ def write_site(
     return written
 
 
-def scan(paths: List[Path]) -> List[str]:
-    return [hit for p in paths for hit in idscan.scan(p)]
+def scan(paths: List[Path], docs: List[Dict[str, Any]] = ()) -> List[str]:
+    """Identifier hits in the written files. A run's data file is read with its own declared key names, and the
+    other files (the inlined pages hold every run) with all the runs' declarations."""
+    declared = []
+    for d in docs:
+        try:
+            declared.append(keynames.declaration(d["run"].get("key_names")))
+        except ValueError:
+            pass
+    out = []
+    for p in paths:
+        own = p.parent.name == "data" and p.name != "manifest.json"
+        out += idscan.scan(p) if own else idscan.scan(p, declared)
+    return out

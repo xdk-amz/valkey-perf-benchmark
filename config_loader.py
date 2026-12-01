@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import matrix
+from dashboards.explorer import keynames
 
 
 def resolve_profile(cfg: Dict[str, Any], config_path: str, profile: Any = None) -> None:
@@ -57,6 +58,8 @@ def prepare(
             cfg["matrix"]["profile"], profile_override
         )
     matrix.compile_config(cfg)
+    if "key_names" in cfg:
+        cfg["key_names"] = keynames.declaration(cfg["key_names"])
     return cfg
 
 

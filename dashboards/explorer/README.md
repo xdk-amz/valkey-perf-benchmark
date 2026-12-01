@@ -58,6 +58,24 @@ checks the format, the fingerprint and the identifier scan, and with
 
 Each page ends with the VPB commit it was built from.
 
+## Key names
+
+The identifier scan flags any 12-digit number as a possible account id unless
+its whole token is a key name: VPB's own (`keynames.py`), or one the run's
+config declares. A config that writes keys of its own declares them at its top
+level,
+
+```json
+"key_names": {"prefixes": ["k:", "u:"], "index_digits": 12}
+```
+
+and the writer records the declaration as `run.key_names` in each run file. A
+prefix no one declared stays flagged, and a declared prefix that names an
+identifier (`account:`, `id:`, `owner:` ...) is refused. Run files written
+before the declaration get it with
+`python vpb_result.py rewrite out/ <run files> --key-names <config>`, which
+keeps their run ids.
+
 ## Links
 
 The selection is in the URL, so a page opens where a link says:
@@ -109,6 +127,7 @@ lowercase, with the date as `YYYY-MM-DD`, for example
 | `fingerprint.py`, `fingerprint-fields.json` | the Benchmark Fingerprint and its field spec |
 | `site.py` | writes the site, or the inlined pages |
 | `idscan.py` | the identifier scan |
+| `keynames.py` | VPB's own key names, and the `key_names` declarations of keys a config writes itself |
 | `web/` | the pages: `common.js` and `app.css` shared, one script per template |
 
 Tests: `tests/test_explorer.py` and `tests/test_vpb_result.py`; the template

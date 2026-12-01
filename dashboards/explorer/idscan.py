@@ -6,6 +6,7 @@ and every link must point at a public host on the allowlist.
 """
 
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -54,8 +55,8 @@ PUBLIC_HOSTS = (
 # command lines (set:a:000000000000) are 12 digits of zeros or a 1 and zeros.
 ALLOW = {"127.0.0.1", "0.0.0.0"}
 ALLOW_RX = re.compile(r"^(?:0+|10+)$")
-# A 12-digit number passes as an account id only when its whole token is one of VPB's own key names
-# (keynames.is_key_name): a listed prefix and the padded index, nothing before or after it. A token is a run of
+# A 12-digit number passes as an account id only when its whole token is one of VPB's own key names or one a run
+# file declares in run.key_names (keynames.is_key_name): a prefix and the padded index, nothing before or after. A token is a run of
 # text between spaces, quotes and punctuation that cannot be part of a key name.
 TOKEN_STOP = re.compile(r"[\s\"'`,;()\[\]<>=|\\]")
 
@@ -94,15 +95,28 @@ def _token(text: str, start: int, end: int) -> str:
     return text[start:end]
 
 
-def scan(path: Path):
+def declared_key_names(text: str):
+    """The key names a run file declares (run.key_names), or none for any other file or a declaration check
+    refuses, so an undeclared or bad prefix stays flagged."""
+    try:
+        doc = json.loads(text)
+        return [keynames.declaration(doc["run"].get("key_names"))]
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return []
+
+
+def scan(path: Path, declared=None):
+    """Every hit in a file. declared: the key name declarations its tokens may match; by default the file's own
+    run.key_names when it is a run file."""
     text = path.read_text(encoding="utf-8", errors="replace")
+    declared = declared_key_names(text) if declared is None else declared
     line = lambda pos: text.count("\n", 0, pos) + 1  # noqa: E731
     for name, rx in PATTERNS.items():
         for m in rx.finditer(text):
             if m.group(0) in ALLOW or ALLOW_RX.match(m.group(0)):
                 continue
             if name == "cloud account id" and keynames.is_key_name(
-                _token(text, m.start(), m.end())
+                _token(text, m.start(), m.end()), declared
             ):
                 continue
             yield f"{path}:{line(m.start())}: {name}: {m.group(0)}"

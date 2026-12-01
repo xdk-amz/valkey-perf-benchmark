@@ -34,6 +34,7 @@ from set_matrix import compile_set_matrix
 import config_loader
 import matrix_runner
 import vpb_result
+from dashboards.explorer import keynames
 from utils.cpu_utils import (
     parse_core_range,
     calculate_server_cpu_ranges,
@@ -77,6 +78,7 @@ OPTIONAL_CONF_KEYS = [
     "custom-server-configs",
     "custom-server-config-file",
     "build_args",
+    "key_names",
 ]
 
 BUILD_ARG_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
@@ -471,6 +473,8 @@ def compile_simple_config(cfg: dict) -> None:
 
 def validate_config(cfg: dict) -> None:
     """Validate config (commands, set_matrix or test_groups format)."""
+    if "key_names" in cfg:
+        cfg["key_names"] = keynames.declaration(cfg["key_names"])
     if "scenarios" in cfg and "test_groups" not in cfg:
         cfg["test_groups"] = [{"scenarios": cfg["scenarios"]}]
         del cfg["scenarios"]
