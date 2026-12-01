@@ -31,6 +31,8 @@ import json
 import shlex
 from typing import Any, Dict, List, Optional
 
+from dashboards.explorer import keynames
+
 FEATURES = (
     "custom_command",
     "random_key",
@@ -93,10 +95,10 @@ class ValkeyBenchmark(Generator):
     )
 
     def key_name(self, prefix: str, index: int) -> str:
-        return f"{prefix}{index:012d}"
+        return keynames.key_name(prefix, index)
 
     def key_digits(self, keys: int) -> int:
-        return 12
+        return keynames.INDEX_DIGITS
 
     def render(self, command: str, cell: Dict[str, Any]) -> str:
         if DATA in command:

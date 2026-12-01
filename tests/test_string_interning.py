@@ -53,6 +53,19 @@ class TestPotential:
         _, rows, hashes = datasets.objects("t", keys=30)
         assert hashes["units"] == hashes["keys"] == 30 < len(rows)
 
+    def test_every_key_a_dataset_writes_is_one_of_vpbs_key_names(self):
+        from dashboards.explorer import keynames
+
+        built = [datasets.objects("t", keys=20), datasets.wide("t"), datasets.features("t"),
+                 datasets.tags("t", keys=20), datasets.followers("t", keys=20, universe=2_000),
+                 datasets.permissions("t", keys=20), datasets.dedup("t", per_set=10),
+                 datasets.cache("t", 0.1, keys=20)]  # fmt: skip
+        assert (
+            len(built) == len(datasets.DATASETS) - 1
+        )  # cache0 and cache10 are one builder
+        for _, rows, _ in built:
+            assert all(keynames.is_key_name(row[0]) for row in rows), rows[0][0]
+
     def test_same_name_writes_the_same_rows(self):
         assert datasets.cache("c", 0.10, keys=200) == datasets.cache(
             "c", 0.10, keys=200
