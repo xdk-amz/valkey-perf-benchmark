@@ -51,10 +51,12 @@ FINGERPRINT_KEYS = {
 SHAPE_KEYS = {"type", "encoding", "size", "size_unit"}
 SUMMARY_KEYS = {"median", "min", "max", "cv"}
 # Published data sets, one directory each: lineage-<lineage>-<node>-<screen|certify>-<date>,
-# pr-<repo>-<number>-<date> and version-matrix-<span>-<date>, lowercase, the date as YYYY-MM-DD.
+# pr-<repo>-<number>-<date>, version-matrix-<span>-<date> and baseline-<scenario>-<label>-<date> (a scenario's
+# baseline runs, scenario and label one or more words each), lowercase, the date as YYYY-MM-DD.
 NAMED_DATA_SET = re.compile(
     r"^(?:lineage-[a-z0-9][a-z0-9._-]*-(?:screen|certify)|pr-[a-z0-9][a-z0-9._-]*-\d+"
-    r"|version-matrix-[a-z0-9][a-z0-9._-]*)-\d{4}-\d{2}-\d{2}$"
+    r"|version-matrix-[a-z0-9][a-z0-9._-]*"
+    r"|baseline-[a-z0-9][a-z0-9._]*(?:-[a-z0-9][a-z0-9._]*)+)-\d{4}-\d{2}-\d{2}$"
 )
 DATA_SET = re.compile(
     r"^(?:official-ci|community|curated:[\w.-]+|fork:[\w.-]+/[\w.-]+)$|"
