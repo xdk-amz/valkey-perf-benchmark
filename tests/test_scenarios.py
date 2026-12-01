@@ -345,3 +345,24 @@ def test_scenario_run_ids_name_the_config():
     assert again["run"]["id"].startswith(
         "2026-12-01-mixed-rw-zipf80-tier-unstable-aaaaaaaaa-"
     )
+
+
+@pytest.mark.parametrize(
+    "v,keys", [(128, 6378837), (256, 5331565), (512, 4000000), (1024, 2726831)]
+)
+def test_value_size_cells_keep_20pct_in_1023_mib(v, keys):
+    for root in ("zipf80", "unif80"):
+        mem = lib.expand(lib.load("mixed-rw", f"{root}-v{v}"))[0]
+        tier = lib.expand(lib.load("mixed-rw", f"{root}-v{v}-hot20"))[0]
+        assert mem["root"] == tier["root"] == f"{root}-v{v}"
+        assert mem["keyspace"] == tier["keyspace"] == keys and mem["item_size"] == v
+        assert mem["maxmemory"] == 0 and "maxmemory" not in lib.server_settings(mem)
+        mm = int(tier["maxmemory"])
+        assert abs(mm - (1023 << 20)) < (1 << 20)
+        resident = (mm - (1 << 20) - keys * tier["per_key_bytes"]) / (
+            keys * tier["value_mem_bytes"]
+        )
+        assert abs(resident - 0.20) < 0.002
+        sc = lib.vpb_config("mixed-rw", tier)["test_groups"][0]["scenarios"][0]
+        assert sc["post_commands"] == ["INFO storage_engine"]
+        assert sc["after_run"][1]["key_states"]["as"] == "mem_values_pct_end"

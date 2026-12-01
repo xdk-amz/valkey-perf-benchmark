@@ -60,6 +60,7 @@ FIELDS = set(DEFAULTS) | {
     "value_mem_bytes",
     "after_populate",
     "after_run",
+    "post_commands",
     "io_threads",
     "sweep",
     # mixed-size
@@ -206,11 +207,12 @@ def sized(cfg: Dict[str, Any]) -> Dict[str, Any]:
     overhead = int(c.get("overhead_mb", 20)) << 20
     if c.get("dataset_bytes"):
         c["keyspace"] = max(1, int(c["dataset_bytes"]) // value_bytes(c))
+    value_mem = int(c.get("value_mem_bytes") or value_bytes(c))
     if c.get("maxmemory_mb"):
         mm = int(c["maxmemory_mb"]) << 20
         hot = int(c.get("hot_pct") or 0)
         c["keyspace"] = max(
-            1, (mm - overhead) * 100 // (per_key * 100 + hot * value_bytes(c))
+            1, (mm - overhead) * 100 // (per_key * 100 + hot * value_mem)
         )
         c["maxmemory"] = mm
     elif c.get("hot_pct"):
@@ -434,7 +436,7 @@ def with_steps(
 ) -> List[Dict[str, Any]]:
     """The config's after_populate and after_run steps on every scenario a runner returned."""
     for sc in scenarios:
-        for k in ("after_populate", "after_run"):
+        for k in ("after_populate", "after_run", "post_commands"):
             if cfg.get(k):
                 sc[k] = list(sc.get(k, [])) + copy.deepcopy(cfg[k])
     return scenarios
