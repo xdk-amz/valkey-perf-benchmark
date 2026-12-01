@@ -56,6 +56,8 @@ It mounts the disk `noatime`, gives it to the run user and checks the free space
 any disk that has another filesystem, has partitions, is mounted elsewhere or holds the root filesystem, and
 changes nothing then. In-memory configs need no disk and the script exits without touching one. Instance store is
 wiped when a host stops, so the step runs after every start.
+`scripts/install_host_setup_unit.sh` with the same arguments installs it as `vpb-tiering-setup.service`, which runs
+it at every boot, so a restarted host is ready again with nobody touching it.
 
 `--tiering-path` replaces the configs' tiering path with the host's NVMe directory. `--client` is the one
 `valkey-benchmark` every leg runs, and the run file records its `--version`. The scenarios use `--zipfian`,
