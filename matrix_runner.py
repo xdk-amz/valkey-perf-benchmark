@@ -15,8 +15,10 @@ For every cell and rep the builds run in rotated order (rep k starts with
 build k mod n), and the server is restarted before each build's turn. With
 ``--order aba`` the first build is the anchor A and the others B1..BK: each
 cell runs A [B1..BK] A [B1..BK] ... with ``--aba-rounds`` groups of B, so
-every B run sits between two A runs; odd cells start with the B group (one
-more B group than A runs), and the order of B1..BK rotates by one each group.
+every B run sits between two A runs; with more than one B group, odd cells start
+with the B group (one
+more B group than A runs); with one group (certification) every cell is A B A.
+The order of B1..BK rotates by one each group.
 Every run is a full rep: server restart, preload, and the load's warm-up
 before the window. A rep:
 
@@ -1069,7 +1071,8 @@ def build_order(builds: List[Any], ci: int, order: str, reps: int, aba_rounds: i
 
     rotate: every build once per rep, rep k starting with build k mod n. aba: the first build is the
     anchor A, the others B1..BK: A [B1..BK] A ... with aba_rounds groups of B, so every B run sits
-    between two A runs; odd cells start with the B group, and B1..BK rotate by one each group.
+    between two A runs; with more than one B group odd cells start with the B group, with one
+    (certification) every cell is A B A; B1..BK rotate by one each group.
     benchmark.py orders scenario configs' test groups with it too."""
     if order != "aba":
         out = []
@@ -1082,7 +1085,8 @@ def build_order(builds: List[Any], ci: int, order: str, reps: int, aba_rounds: i
     if not bs:
         raise SystemExit("--order aba needs an anchor --build and at least one more")
     units, g = [], 0
-    start_b = ci % 2 == 1
+    # certification (one B group) always starts with A, so every cell has two A runs: A B A
+    start_b = ci % 2 == 1 and aba_rounds > 1
     for i in range(2 * aba_rounds + 1):
         if (i % 2 == 0) != start_b:
             units.append([a])

@@ -25,7 +25,7 @@ def test_aba_three_children_share_the_anchor_and_rotate():
 
 def test_certification_is_aba_once():
     assert seq(["A", "B"], 1, 0) == "A1 B1 A2"
-    assert seq(["A", "B"], 1, 1) == "B1 A1 B2"
+    assert seq(["A", "B"], 1, 1) == "A1 B1 A2"
 
 
 def test_rotate_order_unchanged():
@@ -91,7 +91,8 @@ def test_scenario_config_runs_each_group_in_aba_order(tmp_path, monkeypatch):
     benchmark.run_build_order(cfg, a)
     assert [(c[0], c[3], c[4]) for c in calls] == [
         ([1], "unstable", "g1.1"), ([1], "node", "g1.1"), ([1], "unstable", "g1.2"),
-        ([3], "node", "g3.0"), ([3], "unstable", "g3.1"), ([3], "node", "g3.1")]
+        ([3], "unstable", "g3.1"), ([3], "node", "g3.1"), ([3], "unstable", "g3.2")]
+    # certification: every group starts with the anchor, the second (odd) one too
     assert calls[1][1] == "b" * 40 and calls[1][2] == str(tmp_path / "node")
     assert {c[6] for c in calls} == {1} and {c[7] for c in calls} == {"certify"}
     assert [c[5] for c in calls] == [0, 1, 2, 0, 1, 2]
@@ -99,11 +100,11 @@ def test_scenario_config_runs_each_group_in_aba_order(tmp_path, monkeypatch):
     assert m["kind"] == "certify" and m["order"] == "aba" and m["aba_rounds"] == 1
     assert [(s["unit"], s["build"], s["rep"]) for s in m["slots"]] == [
         (1, "unstable", 1), (1, "node", 1), (1, "unstable", 2),
-        (3, "node", 1), (3, "unstable", 1), (3, "node", 2)]
-    # a second pass over group 3 (its first unit, so A first) is attempt 2: reps continue, pair ids say the attempt
+        (3, "unstable", 1), (3, "node", 1), (3, "unstable", 2)]
+    # a second pass over group 3 is attempt 2: reps continue, pair ids say the attempt
     calls.clear()
     benchmark.run_build_order(dict(cfg, groups_to_run={3}), a)
     assert [(c[3], c[8], c[4]) for c in calls] == [
-        ("unstable", 2, "g3.1.a2"), ("node", 3, "g3.1.a2"), ("unstable", 3, "g3.2.a2")]
+        ("unstable", 3, "g3.1.a2"), ("node", 2, "g3.1.a2"), ("unstable", 4, "g3.2.a2")]
     m = json.loads((a.results_dir / "order.json").read_text())
     assert len(m["slots"]) == 9 and [s["attempt"] for s in m["slots"]] == [1] * 6 + [2] * 3
