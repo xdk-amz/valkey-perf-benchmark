@@ -71,6 +71,7 @@ main { padding: var(--s3) var(--s5) var(--s6); min-width: 0; }
 .combo { position: relative; }
 .combo-box { display: flex; width: 16rem; max-width: 100%; }
 .combo-run .combo-box { width: 26rem; }
+.combo-scenario .combo-box { width: 20rem; }
 .combo-in { flex: 1; min-width: 0; border: 1px solid var(--ink-2); border-right: 0; background: var(--paper); padding: 4px 8px; border-radius: 2px 0 0 2px;
   font-size: var(--step-0); text-overflow: ellipsis; }
 .combo-btn { border: 1px solid var(--ink-2); background: var(--paper-2); border-radius: 0 2px 2px 0; padding: 0 8px; cursor: pointer; }
@@ -88,7 +89,7 @@ main { padding: var(--s3) var(--s5) var(--s6); min-width: 0; }
   main, .masthead { padding-left: var(--s3); padding-right: var(--s3); }
   /* the pickers take much of a phone's height: let them scroll away */
   .masthead { position: static; }
-  .control, .control select, .combo-box, .combo-run .combo-box { width: 100%; }
+  .control, .control select, .combo-box, .combo-run .combo-box, .combo-scenario .combo-box { width: 100%; }
   .selectors { display: grid; grid-template-columns: 1fr; }
   .pick { display: grid; grid-template-columns: 1fr; width: 100%; }
   .pick > legend { float: none; }

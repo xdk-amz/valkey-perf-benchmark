@@ -1282,52 +1282,118 @@ def test_a_single_run_link_to_a_republished_id_opens_it(tmp_path):
     assert got["old"]["r"] == PUBLISHED[5] and got["now"]["r"] == PUBLISHED[4]
 
 
+def fork_only(tmp_path):
+    """The PR run again, under a scenario only the fork's repository has."""
+    d = renamed(load(PR), "2026-11-19-fork-only-set-member-ttl")
+    for c in d["cells"]:
+        c["family"] = "fork only"
+    return write(tmp_path, schema.finish(d))[0]
+
+
 @node
-def test_run_pickers_cascade_repository_branch_run():
-    ci = load(CI1)["run"]["build"]
-    key = f"{ci['repo']}@{ci['sha']}"
+def test_run_pickers_cascade_repository_scenario_branch_run(tmp_path):
+    ci, pr = load(CI1)["run"]["build"], load(PR)["run"]["build"]
+    key, prkey = f"{ci['repo']}@{ci['sha']}", f"{pr['repo']}@{pr['sha']}"
+    val = lambda r, f: json.dumps({"r": r, "f": f}, separators=(",", ":"))  # noqa: E731
     q = {
-        "build": f'cascade(compareItems(), JSON.stringify({{ r: "{key}", f: "continuous" }}))',
-        "file": f'cascade(compareItems(), JSON.stringify({{ r: "{CI9_ID}", f: "continuous" }}))',
-        "other": 'firstOf(compareItems(), "xdk-amz/valkey").value',
-        "filter": f'filterOptions(compareItems(), "CONTINUOUS {ci["sha"][:7]} iot9").map((o) => o.value)',
+        "build": f"cascade(compareItems(), {json.dumps(val(key, 'continuous'))})",
+        "file": f"cascade(compareItems(), {json.dumps(val(CI9_ID, 'continuous'))})",
+        "fork": f"cascade(compareItems(), {json.dumps(val(prkey, 'set commands'))})",
+        # a pick keeps each level below while it still has runs, else takes the newest there
+        "toFork": f"landOn(compareItems(), cascade(compareItems(), {json.dumps(val(key, 'continuous'))}), 'repo', 'xdk-amz/valkey').value",
+        "backSet": f"landOn(compareItems(), cascade(compareItems(), {json.dumps(val(prkey, 'set commands'))}), 'repo', 'valkey-io/valkey').value",
+        "toSet": f"landOn(compareItems(), cascade(compareItems(), {json.dumps(val(key, 'continuous'))}), 'scenario', 'set commands').value",
+        "filter": f'filterOptions(cascade(compareItems(), {json.dumps(val(key, "continuous"))}).runs, "{ci["sha"][:7]} iot9").map((o) => o.value)',
         "none": 'filterOptions(compareItems(), "no such words").length',
     }
-    got = harness("eval:compare", q, BASE, PR, CI1, CI9)
+    got = harness("eval:compare", q, BASE, PR, CI1, CI9, fork_only(tmp_path))
     b = got["build"]
     assert [r["value"] for r in b["repos"]] == ["valkey-io/valkey", "xdk-amz/valkey"]
-    assert (b["repo"], b["branch"]) == ("valkey-io/valkey", "unstable")
-    # the build, then each of its two run files; the set run of unstable is a build of its own
-    runs = [json.loads(r["value"]) for r in b["runs"]]
-    assert runs[:3] == [
+    # the main repository lists only its own scenarios, the fork's lists its own
+    assert sorted(r["value"] for r in b["scenarios"]) == ["continuous", "set commands"]
+    assert sorted(r["value"] for r in got["fork"]["scenarios"]) == [
+        "fork only",
+        "set commands",
+    ]
+    assert (b["repo"], b["scenario"], b["branch"]) == (
+        "valkey-io/valkey",
+        "continuous",
+        "unstable",
+    )
+    # the build, then each of its two run files, and nothing of another scenario
+    assert [json.loads(r["value"]) for r in b["runs"]] == [
         {"r": key, "f": "continuous"},
         {"r": CI1_ID, "f": "continuous"},
         {"r": CI9_ID, "f": "continuous"},
     ]
-    assert {
-        "r": f"valkey-io/valkey@{load(BASE)['run']['build']['sha']}",
+    assert got["file"]["value"] == val(CI9_ID, "continuous")
+    assert json.loads(got["toFork"])["r"].startswith("xdk-amz/valkey@")
+    base = load(BASE)["run"]["build"]
+    assert json.loads(got["backSet"]) == {
+        "r": f"{base['repo']}@{base['sha']}",
         "f": "set commands",
-    } in runs
-    assert got["file"]["value"] == json.dumps(
-        {"r": CI9_ID, "f": "continuous"}, separators=(",", ":")
-    )
-    pr = load(PR)["run"]["build"]
-    assert json.loads(got["other"]) == {
-        "r": f"{pr['repo']}@{pr['sha']}",
+    }
+    assert json.loads(got["toSet"]) == {
+        "r": f"{base['repo']}@{base['sha']}",
         "f": "set commands",
     }
     assert [json.loads(v)["r"] for v in got["filter"]] == [CI9_ID]
     assert got["none"] == 0
-    single = harness(
-        "eval:single-run",
-        {"items": 'runItems("continuous").map((i) => [i.repo, i.branch, i.value])'},
-        CI1,
-        CI9,
-    )
-    assert sorted(single["items"]) == [
-        ["valkey-io/valkey", "unstable", CI1_ID],
-        ["valkey-io/valkey", "unstable", CI9_ID],
+
+
+@node
+def test_single_run_picks_repository_then_scenario(tmp_path):
+    files = [BASE, PR, CI1, CI9, fork_only(tmp_path)]
+    pick = lambda s, r: json.dumps(
+        json.dumps({"s": s, "r": r}, separators=(",", ":"))
+    )  # noqa: E731
+    q = {
+        "main": f"cascade(runItems(), {pick('continuous', CI9_ID)})",
+        "fork": f"cascade(runItems(), {pick('set commands', PR_ID)})",
+        "toFork": f"landOn(runItems(), cascade(runItems(), {pick('continuous', CI9_ID)}), 'repo', 'xdk-amz/valkey').value",
+        "toMain": f"landOn(runItems(), cascade(runItems(), {pick('set commands', PR_ID)}), 'repo', 'valkey-io/valkey').value",
+    }
+    got = harness("eval:single-run", q, *files)
+    assert sorted(x["value"] for x in got["main"]["scenarios"]) == [
+        "continuous",
+        "set commands",
     ]
+    assert sorted(x["value"] for x in got["fork"]["scenarios"]) == [
+        "fork only",
+        "set commands",
+    ]
+    assert sorted(json.loads(x["value"])["r"] for x in got["main"]["runs"]) == [
+        CI1_ID,
+        CI9_ID,
+    ]
+    # the fork has no continuous runs: the scenario moves to the fork's newest; set commands stays on the way back
+    assert json.loads(got["toFork"])["s"] in ("fork only", "set commands")
+    assert json.loads(got["toMain"]) == {"s": "set commands", "r": BASE_ID}
+    # the hash names the levels in the picker's order; links that name only s and run, or other levels, still open
+    hs = {
+        "old": f"#s=continuous&run={CI9_ID}&m=p99",
+        "swapped": f"#run={CI9_ID}&s=continuous",
+        "repo": "#repo=xdk-amz%2Fvalkey&s=set+commands",
+        "repoOnly": "#repo=xdk-amz%2Fvalkey",
+        "wrongScenario": f"#s=set+commands&run={CI9_ID}",
+    }
+    h = harness("single-run", hs, *files)
+    assert (h["old"]["r"], h["old"]["s"], h["old"]["tab"]) == (
+        CI9_ID,
+        "continuous",
+        "p99",
+    )
+    assert h["old"]["hash"].startswith(
+        f"#repo=valkey-io%2Fvalkey&s=continuous&branch=unstable&run={CI9_ID}&m=p99"
+    )
+    assert h["swapped"]["r"] == CI9_ID
+    assert (h["repo"]["r"], h["repo"]["s"]) == (PR_ID, "set commands")
+    assert h["repoOnly"]["r"] in (PR_ID, "2026-11-19-fork-only-set-member-ttl")
+    assert (h["wrongScenario"]["s"], h["wrongScenario"]["r"]) == (
+        "set commands",
+        BASE_ID,
+    )
+    assert all(x["roundTrip"] for x in h.values())
 
 
 @node

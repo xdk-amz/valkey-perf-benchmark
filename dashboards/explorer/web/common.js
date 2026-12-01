@@ -249,21 +249,32 @@ function resolveBuild(key) {
 const noticeBlock = (notes) => (notes.length ? h("div", { class: "notice", role: "status" }, notes.map((n) => h("p", {}, n))) : null);
 
 // ---------- run pickers ----------
-// A run picker is three type-to-filter lists: repository, then its branches, then that branch's runs. items:
-// [{ repo, branch, value, label, hint, search }], newest first. A pick at one level takes the newest item below it.
+// A run picker is four type-to-filter lists: repository, then the scenarios with runs in it, then the branches of
+// it with runs of that scenario, then those runs. items: [{ repo, scenario, branch, value, label, hint, search }],
+// newest first. Each level lists only what the levels above it leave.
+const LEVELS = [["repo", "repos"], ["scenario", "scenarios"], ["branch", "branches"]];
 function cascade(items, value) {
   const at = items.find((i) => i.value === value) || items[0];
-  if (!at) return { repo: null, branch: null, repos: [], branches: [], runs: [] };
-  const count = (xs, key) => { const c = new Map(); for (const x of xs) c.set(key(x), (c.get(key(x)) || 0) + 1); return c; };
-  const repos = count(items, (i) => i.repo);
-  const mine = items.filter((i) => i.repo === at.repo);
-  const branches = count(mine, (i) => i.branch);
-  return { repo: at.repo, branch: at.branch, value: at.value,
-    repos: [...repos].map(([r, n]) => ({ value: r, label: r, hint: `${n} ${n === 1 ? "choice" : "choices"}` })),
-    branches: [...branches].map(([b, n]) => ({ value: b, label: b, hint: `${n} ${n === 1 ? "choice" : "choices"}` })),
-    runs: mine.filter((i) => i.branch === at.branch) };
+  const out = { value: at ? at.value : null, runs: [] };
+  let xs = items;
+  for (const [k, ks] of LEVELS) {
+    const n = new Map();
+    for (const x of xs) n.set(x[k], (n.get(x[k]) || 0) + 1);
+    out[k] = at ? at[k] : null;
+    out[ks] = [...n].map(([v, c]) => ({ value: v, label: v, hint: `${c} ${c === 1 ? "choice" : "choices"}` }));
+    xs = xs.filter((x) => at && x[k] === at[k]);
+  }
+  out.runs = xs;
+  return out;
 }
-const firstOf = (items, repo, branch) => items.find((i) => i.repo === repo && (branch == null || i.branch === branch));
+// The item a pick at one level lands on: the newest that matches the levels above it and the picked value, keeping
+// each level below at its current value while that still has runs, else taking the newest there.
+function landOn(items, cur, level, value) {
+  const i = LEVELS.findIndex(([k]) => k === level);
+  let xs = items.filter((x) => LEVELS.slice(0, i).every(([k]) => x[k] === cur[k]) && x[level] === value);
+  for (const [k] of LEVELS.slice(i + 1)) { const keep = xs.filter((x) => x[k] === cur[k]); if (keep.length) xs = keep; }
+  return xs[0];
+}
 // every word typed must appear in the option's label, hint or search text
 function filterOptions(opts, q) {
   const words = (q || "").toLowerCase().split(/\s+/).filter(Boolean);
@@ -331,22 +342,23 @@ function combobox(label, onpick) {
     if (!list.hidden) draw(input.value === text() ? "" : input.value);
   } };
 }
-// one side's three combo boxes in a container, wired to a pick of an item value
+// one side's four combo boxes in a container, wired to a pick of an item value
 function runPicker(box, name, onpick) {
-  let items = [], curRepo = null;
+  let items = [], cur = {};
   const lab = (x) => (name ? `${name} ${x}` : x[0].toUpperCase() + x.slice(1));
-  const repo = combobox(lab("repository"), (r) => onpick(firstOf(items, r).value));
-  const branch = combobox(lab("branch"), (b) => onpick(firstOf(items, curRepo, b).value));
+  const level = (k, label) => combobox(lab(label), (v) => onpick(landOn(items, cur, k, v).value));
+  const repo = level("repo", "repository"), scenario = level("scenario", "scenario"), branch = level("branch", "branch");
+  scenario.el.classList.add("combo-scenario");
   const run = combobox(lab("run"), onpick);
   run.el.classList.add("combo-run");
-  box.prepend(repo.el, branch.el, run.el);
+  box.prepend(repo.el, scenario.el, branch.el, run.el);
   return { set(all, value) {
     items = all;
-    const c = cascade(items, value);
-    curRepo = c.repo;
-    repo.set(c.repos, c.repo);
-    branch.set(c.branches, c.branch);
-    run.set(c.runs, c.value);
+    cur = cascade(items, value);
+    repo.set(cur.repos, cur.repo);
+    scenario.set(cur.scenarios, cur.scenario);
+    branch.set(cur.branches, cur.branch);
+    run.set(cur.runs, cur.value);
   } };
 }
 

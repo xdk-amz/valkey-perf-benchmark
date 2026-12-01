@@ -6,7 +6,10 @@ let S = null;
 let lastHash = "";
 let notes = []; // what the link named that the published data no longer has
 
-// a run id no longer published opens its republished run (resolveRun) and says so
+// The hash names the picker's levels in order (repo, s, branch, run). The run decides; without one, the page opens
+// the newest run that matches the levels named, each level that matches nothing left out (a run not in the named
+// scenario names its repo and branch). Links that name only s and run, in any order, open as before. A run id no longer published
+// opens its republished run (resolveRun) and says so.
 function parseHash(hash) {
   const q = new URLSearchParams(hash.replace(/^#/, ""));
   const fs = families();
@@ -14,14 +17,23 @@ function parseHash(hash) {
   const res = resolveRun(q.get("run"));
   if (res.note) notes.push(res.note + (res.id ? "" : " Showing the newest run instead."));
   const given = res.id && entry(res.id);
-  const s = fs.includes(q.get("s")) ? q.get("s") : given ? given.families[0] : fs[0];
-  const rs = runsOf(s).map((r) => r.id);
-  const r = given && rs.includes(given.id) ? given.id : rs[0];
+  const want = { repo: q.get("repo"), scenario: fs.includes(q.get("s")) ? q.get("s") : null, branch: q.get("branch") };
+  let s, r;
+  if (given && (!want.scenario || given.families.includes(want.scenario))) [s, r] = [want.scenario || given.families[0], given.id];
+  else {
+    if (given) Object.assign(want, { repo: want.repo || given.build.repo, branch: want.branch || given.build.ref });
+    if (!want.repo && !want.scenario) want.scenario = fs[0];
+    let xs = runItems();
+    for (const [k] of LEVELS) { const keep = xs.filter((x) => x[k] === want[k]); if (keep.length) xs = keep; }
+    ({ s, r } = JSON.parse(xs[0].value));
+  }
   const cell = /^[0-9a-f]{8}$/.test(q.get("cell") || "") ? q.get("cell") : "";
   return { s, r, m: parseTab(q), cell };
 }
 function toHash(st) {
-  const q = new URLSearchParams({ s: st.s, run: st.r, m: st.m || "tps" });
+  const e = entry(st.r);
+  const q = new URLSearchParams(e ? { repo: e.build.repo, s: st.s, branch: e.build.ref, run: st.r } : { s: st.s });
+  q.set("m", st.m || "tps");
   if (st.cell) q.set("cell", st.cell);
   return "#" + q.toString();
 }
@@ -51,15 +63,19 @@ function runOf(doc) {
 }
 
 // ---------- render ----------
-// the scenario, then the run: repository, branch and run, each a type-to-filter list (runPicker)
+// repository, scenario, branch and run, each a type-to-filter list (runPicker): every run once per scenario it
+// holds, newest first
 let picker = null;
-const runItems = (s) => runsOf(s).map((e) => ({ repo: e.build.repo, branch: e.build.ref, value: e.id, label: runShort(e),
-  hint: e.id, search: `${e.build.sha} ${e.data_set}` }));
+function runItems() {
+  if (runItems.n !== DATA.runs.length) {
+    runItems.n = DATA.runs.length;
+    runItems.v = runsOf().flatMap((e) => e.families.map((f) => ({ repo: e.build.repo, scenario: f, branch: e.build.ref,
+      value: JSON.stringify({ s: f, r: e.id }), label: runShort(e), hint: e.id, search: `${e.build.sha} ${e.data_set}` })));
+  }
+  return runItems.v;
+}
 function renderSelectors() {
-  const el = document.getElementById("sel-scenario");
-  el.replaceChildren(...families().map((v) => h("option", { value: v }, v)));
-  el.value = S.s;
-  picker.set(runItems(S.s), S.r);
+  picker.set(runItems(), JSON.stringify({ s: S.s, r: S.r }));
 }
 
 function runHeader(run) {
@@ -316,8 +332,7 @@ async function render() {
 }
 
 function wire() {
-  document.getElementById("sel-scenario").addEventListener("change", (e) => { S = parseHash(toHash({ s: e.target.value, r: "", m: S.m })); commit(); });
-  picker = runPicker(document.getElementById("pick-run"), "", (v) => { S = { s: S.s, r: v, m: S.m, cell: "" }; commit(); });
+  picker = runPicker(document.getElementById("pick-run"), "", (v) => { const x = JSON.parse(v); S = { s: x.s, r: x.r, m: S.m, cell: "" }; commit(); });
   window.addEventListener("hashchange", () => {
     if (location.hash === lastHash) return;
     lastHash = location.hash;

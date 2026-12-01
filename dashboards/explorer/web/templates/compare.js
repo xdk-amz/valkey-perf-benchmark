@@ -447,14 +447,15 @@ function renderCell(m, cell) {
 
 // ---------- render ----------
 // What a side can pick: every build of each scenario and, under a build of several run files, each of them, newest
-// first, as run picker items (cascade). A link to one run file of a one-file build adds that file.
+// first, as run picker items (cascade: repository, scenario, branch, run). A link to one run file of a one-file
+// build adds that file.
 function compareItems() {
   if (compareItems.n !== DATA.runs.length) {
     const out = [];
     for (const [f, k, r] of buildsAll().sort(([, , x], [, , y]) => newest(x, y))) {
       const runs = sideRuns({ r: k, f }), b = r.build;
-      out.push({ repo: b.repo, branch: b.ref, value: JSON.stringify({ r: k, f }),
-        label: `${f} · ${b.sha.slice(0, 9)}${r.started ? ` · ${r.started.slice(0, 10)}` : ""}`,
+      out.push({ repo: b.repo, scenario: f, branch: b.ref, value: JSON.stringify({ r: k, f }),
+        label: `${b.sha.slice(0, 9)}${r.started ? ` · ${r.started.slice(0, 10)}` : ""}`,
         hint: runs.length > 1 ? `every run file (${runs.length})` : "", search: b.sha });
       if (runs.length > 1) for (const e of runs) out.push(runItem(e, f));
     }
@@ -463,8 +464,8 @@ function compareItems() {
   }
   return compareItems.v;
 }
-const runItem = (e, f) => ({ repo: e.build.repo, branch: e.build.ref, value: JSON.stringify({ r: e.id, f }),
-  label: `${f} · ${runShort(e)}`, hint: e.id, search: e.build.sha });
+const runItem = (e, f) => ({ repo: e.build.repo, scenario: f, branch: e.build.ref, value: JSON.stringify({ r: e.id, f }),
+  label: runShort(e), hint: e.id, search: e.build.sha });
 
 let pickers = null;
 function renderPickers() {
