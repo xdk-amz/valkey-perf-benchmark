@@ -203,6 +203,13 @@ function cellsOf(docs, setups = setupsOf(docs)) {
     y[`c${x.side}`] = x.c;
     y[`d${x.side}`] = x.doc;
   }
+  // a cell measured in several sessions shows the session it shares with the other side's cell, the reps the judge
+  // pairs (the first such session); with none shared each side shows its own first
+  for (const y of cells.values()) {
+    if (!y.ca || !y.cb) continue;
+    const sb = cellSessions(y.cb), shared = cellSessions(y.ca).filter((s) => sb.includes(s));
+    if (shared.length) { y.a = cellView(y.ca, shared[0]); y.b = cellView(y.cb, shared[0]); }
+  }
   // The row a page shows is the command and what varies; only cells that would share a row and shape add what
   // tells them apart: the short setup label among those cells' setups, then the data set, then the run, then the
   // cell id, as far as it takes.
@@ -236,8 +243,9 @@ function judge(ra, rb, m) {
   const delta = perCall ? (a, b) => 1e9 / b - 1e9 / a : (a, b) => b - a;
   const am = new Map(ra.runs.filter(ok).filter((x) => x.p).map((x) => [x.p, x.v]));
   const pairs = rb.runs.filter(ok).filter((x) => x.p && am.has(x.p)).map((x) => ({ p: x.p, a: am.get(x.p), b: x.v }));
-  let pct, dabs, ref, agree, how;
+  let pct, dabs, ref, agree, how, ratios;
   if (pairs.length) {
+    ratios = pairs.map((x) => x.b / x.a);
     const ps = pairs.map((x) => 100 * (x.b / x.a - 1));
     pct = median(ps);
     dabs = median(pairs.map((x) => delta(x.a, x.b)));
@@ -246,6 +254,7 @@ function judge(ra, rb, m) {
     how = `${pairs.length} pairs`;
   } else {
     const va = ra.runs.filter(ok).map((x) => x.v), vb = rb.runs.filter(ok).map((x) => x.v);
+    ratios = vb.map((v) => v / ra.value);
     pct = 100 * (rb.value / ra.value - 1);
     dabs = delta(ra.value, rb.value);
     ref = ra.value;
@@ -261,7 +270,7 @@ function judge(ra, rb, m) {
   } else {
     band = [Math.max(0.01, Math.min(1 - relBar / 100, 1 - absBar / ref)), Math.max(1 + relBar / 100, 1 + absBar / ref)];
   }
-  return { status: flag ? (worse ? "fail" : "exceed") : "pass", pct, dabs, pairs, band, how, a: ra.value, b: rb.value, na: ra.n, nb: rb.n };
+  return { status: flag ? (worse ? "fail" : "exceed") : "pass", pct, dabs, pairs, ratios, band, how, a: ra.value, b: rb.value, na: ra.n, nb: rb.n };
 }
 const compared = (j) => ["pass", "fail", "exceed"].includes(j.status);
 // The metric a cell is judged on: the tab's, except that TPS takes both sides' client rate where the two do not
@@ -293,7 +302,7 @@ function cmpPanel(rows, title, m, below) {
   let lim = Math.log2(1.06);
   for (const r of rows) {
     if (!compared(r.j)) continue;
-    lim = Math.max(lim, ...r.j.pairs.map((x) => Math.abs(Math.log2(x.b / x.a))), Math.abs(Math.log2(1 + r.j.pct / 100)),
+    lim = Math.max(lim, ...r.j.ratios.filter((v) => v > 0).map((v) => Math.abs(Math.log2(v))), Math.abs(Math.log2(1 + r.j.pct / 100)),
       Math.abs(Math.log2(r.j.band[0])), Math.log2(r.j.band[1]));
   }
   lim = Math.min(lim * 1.12, 2.0);
@@ -324,12 +333,21 @@ function cmpPanel(rows, title, m, below) {
       tip += j.why || STATUS_TEXT[j.status];
     } else {
       g.append(svg("rect", { class: "cband", x: X(j.band[0]), y: y - 6, width: X(j.band[1]) - X(j.band[0]), height: 12 }));
-      for (const p of j.pairs) g.append(svg("circle", { class: "pair", cx: X(p.b / p.a), cy: y, r: 2.2 }));
+      // B against A rep by rep (each pair, else each B rep against A's median): a min-max whisker, a +/-1 std
+      // dev band, and the reps as dots on hover
+      const rs = stats(j.ratios), pos = (v) => X(Math.max(v, 1e-9));
+      if (rs && rs.sd) g.append(svg("rect", { class: "sdband", x: pos(rs.mean - rs.sd), y: y - 2.5, width: Math.max(1, pos(rs.mean + rs.sd) - pos(rs.mean - rs.sd)), height: 5 }));
+      if (rs && rs.max > rs.min) g.append(svg("path", { class: "whisker", d: `M${pos(rs.min)},${y}H${pos(rs.max)}M${pos(rs.min)},${y - 3}v6M${pos(rs.max)},${y - 3}v6` }));
+      g.append(svg("g", { class: "reps" }, j.ratios.map((v) => svg("circle", { class: "pair", cx: pos(v), cy: y, r: 2.2 }))));
       const x = X(1 + j.pct / 100);
       g.append(svg("path", { class: `med ${j.status}`, d: `M${x},${y - 5}l5,5l-5,5l-5,-5z` }));
       g.append(svg("text", { class: `val ${j.status}`, x: PX1 + 12, y: y + 4 }, `${pctText(j.pct)} ${absText(m, j.dabs).replace(" per call", "")}`));
       tip += `A ${exact(j.a, DATA.metrics[m].unit)} (n ${j.na}) · B ${exact(j.b, DATA.metrics[m].unit)} (n ${j.nb})\n` +
         `${pctText(j.pct)}, ${absText(m, j.dabs)}, ${j.how}\n${STATUS_TEXT[j.status]}` +
+        ((rs) => (rs ? `\nB against A: ${pctText(100 * (rs.min - 1))} to ${pctText(100 * (rs.max - 1))}` +
+          (rs.sd ? `, \u00b11 std dev ${pctText(100 * (rs.mean - rs.sd - 1))} to ${pctText(100 * (rs.mean + rs.sd - 1))}` : "") : ""))(stats(j.ratios)) +
+        (sessionText(r.cell.a[j.metric || m]) ? `\nA: ${sessionText(r.cell.a[j.metric || m])}` : "") +
+        (sessionText(r.cell.b[j.metric || m]) ? `\nB: ${sessionText(r.cell.b[j.metric || m])}` : "") +
         (j.metric && j.metric !== m ? "\nclient ops/s: the server-side rate is not on both sides" : "");
     }
     const hit = svg("rect", { class: "hit", x: 0, y: TOP + RH * i, width: W, height: RH, tabindex: 0, role: "button",
@@ -384,7 +402,9 @@ function panels(cells, m) {
       h("span", { class: "sw inside" }), "Pass",
       h("span", { class: "sw better" }), "Exceed",
       h("span", { class: "sw cband" }), `bar: ${rel}% and ${abs} ${unit}`,
-      h("span", { class: "sw pairdot" }), "pairs, B against A"),
+      h("span", { class: "sw whisker" }), "min to max",
+      h("span", { class: "sw sdband" }), "\u00b11 std dev",
+      h("span", { class: "sw pairdot" }), "pairs, B against A (hover)"),
     h("div", { class: "panels" }, figs));
 }
 
@@ -470,7 +490,8 @@ function renderCell(m, cell) {
     const ms = METRIC_ORDER.filter((x) => by[x]);
     return h("div", { class: "side" },
       h("h3", {}, `${name}: ${seriesLabel(st)}`),
-      h("p", { class: "note" }, h("span", { class: "mono" }, c.id), " · run ", h("a", { href: runHref(st.f, doc.run.id), target: "_self", class: "mono" }, doc.run.id)),
+      h("p", { class: "note" }, h("span", { class: "mono" }, c.id), " · run ", h("a", { href: runHref(st.f, doc.run.id), target: "_self", class: "mono" }, doc.run.id),
+        sessionText(by[mm]) ? ` · ${sessionText(by[mm])}` : ""),
       strip(by[mm] || (mm === "server_ops" ? by.ops : null)),
       runsTable(c, ms),
       h("h3", { style: "margin-top: 16px" }, `Rerun ${name}`),

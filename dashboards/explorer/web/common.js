@@ -363,18 +363,64 @@ function runPicker(box, name, onpick) {
   } };
 }
 
-// The view of one cell: per metric its summary and the reps' values, the shape the panels and verdicts read.
-function cellView(cell) {
+// ---------- sessions ----------
+// A session is the reps one sitting of the harness made back to back on one host pair. Their pair ids share
+// everything before the rep's own number: u213r1 is session u213, run.g3.5 is run.g3, and a rerun keeps its
+// attempt (run.g3.5.a2 is run.g3.a2). Reps without a pair id are one unnamed session. A cell measured in several
+// sessions shows one session's reps (cellView); pooling them mixes sessions, so it is only ever a labelled view.
+const SESSION = /^(.*?)(?:r\d+|\.\d+)(\.a\d+)?$/;
+function sessionOf(pair) {
+  if (pair == null) return null;
+  const m = SESSION.exec(pair);
+  return m ? m[1] + (m[2] || "") : pair;
+}
+// a cell's sessions, in the order of each one's first rep
+function cellSessions(cell) {
+  const first = new Map();
+  for (const r of cell.runs) {
+    const s = sessionOf(r.pair), t = when(r.t);
+    if (!first.has(s) || t < first.get(s)) first.set(s, t);
+  }
+  return [...first].sort((a, b) => a[1] - b[1] || String(a[0]).localeCompare(String(b[0]))).map(([s]) => s);
+}
+// median, min, max, mean, standard deviation (population, as cells.py) and CV (std dev / mean) of some values
+function stats(vs) {
+  if (!vs.length) return null;
+  const mean = vs.reduce((a, b) => a + b, 0) / vs.length;
+  const sd = Math.sqrt(vs.reduce((a, b) => a + (b - mean) ** 2, 0) / vs.length);
+  return { median: median(vs), min: Math.min(...vs), max: Math.max(...vs), mean, sd, cv: vs.length > 1 && mean ? sd / mean : null };
+}
+const CV_TEXT = "CV: coefficient of variation = std dev / mean \u00d7 100";
+
+// The view of one cell: per metric the reps of one session (want, else the cell's first) and their summary, the
+// shape the panels and verdicts read, plus every session's summary and, when there are several, the pooled one.
+// A metric with no reps keeps the run file's stored summary.
+function cellView(cell, want) {
+  const sessions = cellSessions(cell);
+  const session = sessions.includes(want) ? want : sessions.length ? sessions[0] : null;
   const by = {};
   const names = new Set([...Object.keys(cell.metrics), ...cell.runs.flatMap((r) => Object.keys(r).filter((k) => !REP_KEYS.has(k)))]);
   for (const m of names) {
     const s = cell.metrics[m];
-    const runs = cell.runs.filter((r) => m in r).map((r) => ({ v: r[m], p: r.pair, t: r.t, ok: r.ok, why: r.why, rep: r.rep }));
-    by[m] = { metric: m, value: s ? s.median : null, n: runs.filter((x) => ok(x)).length,
-      spread: s ? { min: s.min, max: s.max, cv: s.cv } : null, runs, missing: s ? null : cell.missing || "not measured" };
+    const all = cell.runs.filter((r) => m in r).map((r) => ({ v: r[m], p: r.pair, s: sessionOf(r.pair), t: r.t, ok: r.ok, why: r.why, rep: r.rep }));
+    const of = (xs) => stats(xs.filter((x) => ok(x)).map((x) => x.v));
+    if (!all.length) {
+      by[m] = { metric: m, value: s ? s.median : null, n: 0, spread: s ? { min: s.min, max: s.max, cv: s.cv } : null, runs: [],
+        session: null, sessions: [], pooled: null, missing: s ? null : cell.missing || "not measured" };
+      continue;
+    }
+    const runs = all.filter((x) => x.s === session), st = of(runs);
+    const per = sessions.map((id) => { const xs = all.filter((x) => x.s === id); return { id, n: xs.filter((x) => ok(x)).length, stats: of(xs) }; })
+      .filter((x) => x.n);
+    const pooled = per.length > 1 ? { n: all.filter((x) => ok(x)).length, sessions: per.length, stats: of(all) } : null;
+    by[m] = { metric: m, value: st ? st.median : null, n: runs.filter((x) => ok(x)).length,
+      spread: st ? { min: st.min, max: st.max, cv: st.cv, mean: st.mean, sd: st.sd } : null, runs, session, sessions: per, pooled,
+      missing: st ? null : cell.missing || "no valid rep in this session" };
   }
   return by;
 }
+// the session text of a cell's view: which session it shows, when it ran in several
+const sessionText = (r) => (r && r.pooled ? `session ${r.session} (1 of ${r.pooled.sessions}; pooled across all: ${r.pooled.n} reps)` : "");
 const REP_KEYS = new Set(["rep", "pair", "t", "ok", "why"]);
 
 // ---------- panels ----------
@@ -434,6 +480,10 @@ function strip(r) {
   const kids = vals.map((v, j) => svg("circle", { class: ok(v) ? "dot" : "dot bad", cx: x(v.v), cy: y + ((j % 3) - 1) * 5, r: 3.4 },
     svg("title", {}, `${exact(v.v, md.unit)}${v.p ? " · pair " + v.p : ""}${ok(v) ? "" : " · invalid: " + v.why}`)));
   if (r.value != null) kids.push(svg("line", { class: "med", x1: x(r.value), x2: x(r.value), y1: y - 14, y2: y + 14 }, svg("title", {}, `median ${exact(r.value, md.unit)}`)));
+  const sp = r.spread;
+  const b0 = sp && Math.max(lo, sp.mean - sp.sd), b1 = sp && Math.min(hi, sp.mean + sp.sd);
+  if (sp && sp.sd) kids.push(svg("rect", { class: "sdband", x: x(b0), y: y - 3, width: Math.max(1, x(b1) - x(b0)), height: 6 },
+    svg("title", {}, `\u00b11 std dev: ${exact(sp.mean - sp.sd, md.unit)} to ${exact(sp.mean + sp.sd, md.unit)}`)));
   kids.push(svg("line", { class: "axis", x1: L, x2: W - R, y1: y + 20, y2: y + 20 }));
   for (const t of niceTicks(lo, hi, 6)) {
     kids.push(svg("line", { class: "axis", x1: x(t), x2: x(t), y1: y + 20, y2: y + 24 }));
@@ -442,7 +492,7 @@ function strip(r) {
   kids.push(svg("text", { class: "tick", x: W - R, y: H - 2, "text-anchor": "end" }, mlabel(r.metric)));
   return h("figure", { style: "margin: 16px 0 0" },
     svg("svg", { class: "strip", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${mlabel(r.metric)} of each run` }, kids),
-    h("figcaption", { class: "note" }, "● run  ○ invalid run  | median"));
+    h("figcaption", { class: "note" }, `● rep  ○ invalid rep  | median  ▬ \u00b11 std dev${sessionText(r) ? ` · ${sessionText(r)}` : ""}`));
 }
 function niceTicks(lo, hi, n) {
   const span = hi - lo, mag = 10 ** Math.floor(Math.log10(span / n));
@@ -456,12 +506,12 @@ function niceTicks(lo, hi, n) {
 function runsTable(cell, ms) {
   const reps = cell.runs;
   if (!reps.length) return h("p", { class: "note" }, "No reps.");
-  const rows = reps.map((r) => h("tr", {}, h("th", { scope: "row" }, r.rep), h("td", {}, r.pair || ""),
+  const rows = reps.map((r) => h("tr", {}, h("th", { scope: "row" }, r.rep), h("td", {}, r.pair || ""), h("td", {}, sessionOf(r.pair) ?? ""),
     ms.map((m) => h("td", { class: "num" }, r[m] == null ? "" : compact(r[m], DATA.metrics[m].unit))),
     h("td", {}, r.ok ? "" : `invalid: ${r.why}`)));
   return h("details", { open: reps.length <= 12, style: "margin-top: 16px" }, h("summary", {}, `Reps (${reps.length})`),
     h("div", { class: "scroll" }, h("table", {},
-      h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Rep"), h("th", { scope: "col" }, "Pair"),
+      h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Rep"), h("th", { scope: "col" }, "Pair"), h("th", { scope: "col" }, "Session"),
         ms.map((m) => h("th", { scope: "col", class: "num" }, mlabel(m))), h("th", { scope: "col" }, "Note"))),
       h("tbody", {}, rows))));
 }

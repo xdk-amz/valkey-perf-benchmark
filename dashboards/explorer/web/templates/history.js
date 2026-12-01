@@ -80,9 +80,10 @@ function historyOf(docs, m) {
     const label = [shapeShort(shapeKey(c)), multiMix ? (sl ? sl.label(c.mix) : c.mix) : null, setup || null].filter(Boolean).join(" · ");
     const sr = g.series.get(key) || { key, label, shape: shapeKey(c), mix: c.mix, setup, points: [] };
     g.series.set(key, sr);
-    const s = c.metrics[m];
+    // one session's reps, as on the other pages (cellView)
+    const v = cellView(c)[m], s = v && v.value != null ? { median: v.value, min: v.spread.min, max: v.spread.max } : null;
     if (!s) continue;
-    const reps = c.runs.filter((r) => r.ok && r[m] != null).length;
+    const reps = v.n;
     sr.points.push({ x: at.get(d.run.build.sha), sha: d.run.build.sha, ref: d.run.build.ref, time: d.run.build.time, run: d.run.id, started: d.run.started,
       value: s.median, min: s.min, max: s.max, reps });
   }

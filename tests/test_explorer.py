@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 import shutil
+import statistics
 import subprocess
 from pathlib import Path
 
@@ -492,6 +493,33 @@ def test_compare_works_between_any_two_run_files():
     assert a["fail"] + a["pass"] + a["exceed"] == 0 and a["notOnBoth"] == 12 + 115
 
 
+SESSION = re.compile(r"^(.*?)(?:r\d+|\.\d+)(\.a\d+)?$")
+
+
+def session_of(pair):
+    """The session of a rep's pair id, as web/common.js sessionOf."""
+    if pair is None:
+        return None
+    m = SESSION.match(pair)
+    return m.group(1) + (m.group(2) or "") if m else pair
+
+
+def first_session_median(cell, metric):
+    first = {}
+    for r in cell["runs"]:
+        first.setdefault(session_of(r["pair"]), r["t"])
+        first[session_of(r["pair"])] = min(first[session_of(r["pair"])], r["t"])
+    if not first:
+        return None
+    s = min(first, key=lambda k: (first[k], str(k)))
+    vs = [
+        r[metric]
+        for r in cell["runs"]
+        if session_of(r["pair"]) == s and r["ok"] and r.get(metric) is not None
+    ]
+    return statistics.median(vs) if vs else None
+
+
 @node
 def test_single_run_shows_each_cells_median_and_the_run_fingerprint():
     q = {
@@ -508,10 +536,14 @@ def test_single_run_shows_each_cells_median_and_the_run_fingerprint():
     assert ci["sections"] == [[None, 12]]  # the continuous scenario defines no sections
     assert ci["label"].endswith("io-threads 9")
     doc = load(PR)
+    # each cell shows its first session's median, never one pooled across sessions
     medians = {
-        (c["command"], c["shape"]["encoding"], c["shape"]["size"], c["mix"]): (
-            c["metrics"].get("server_ops") or {}
-        ).get("median")
+        (
+            c["command"],
+            c["shape"]["encoding"],
+            c["shape"]["size"],
+            c["mix"],
+        ): first_session_median(c, "server_ops")
         for c in doc["cells"]
     }
     shown = {
@@ -1555,3 +1587,48 @@ def test_a_new_a_takes_a_b_that_shares_cells_with_it(tmp_path):
     assert b is None and "b=" not in hsh and same
     assert got["noB"] == build("d" * 40)
     assert got["noneB"] is None
+
+
+# ---------- sessions and spread ----------
+@node
+def test_a_cell_shows_one_session_and_labels_the_pooled_view():
+    cell = "intset512.none.scard.P1"
+    q = {
+        "sessions": '["u213r1", "u213", "run.g3.5", "run.g3.5.a2", "r4", "pair.12", null].map(sessionOf)',
+        "view": f"getRun('{PR_ID}').then((d) => {{ const v = cellView(d.cells.find((c) => c.id === '{cell}')).server_ops;"
+        " return [v.session, v.n, v.sessions.length, v.pooled.n, v.pooled.sessions, v.value, v.spread.cv, v.spread.sd / v.spread.mean]; })",
+        "stats": "stats([1, 2, 3, 4])",
+    }
+    got = harness("eval:single-run", q, PR)
+    assert got["sessions"] == ["u213", "u213", "run.g3", "run.g3.a2", "", "pair", None]
+    session, n, k, pooled, pooled_k, value, cv, cv2 = got["view"]
+    c = next(x for x in load(PR)["cells"] if x["id"] == cell)
+    assert (n, k, pooled, pooled_k) == (
+        5,
+        9,
+        45,
+        9,
+    )  # 45 reps from 9 sessions, 5 of them shown
+    assert session == session_of(min(c["runs"], key=lambda r: r["t"])["pair"])
+    assert value == first_session_median(c, "server_ops")
+    assert (
+        value != c["metrics"]["server_ops"]["median"]
+    )  # the stored summary pools all 9
+    assert abs(cv - cv2) < 1e-12
+    st = got["stats"]
+    assert (st["median"], st["min"], st["max"], st["mean"]) == (2.5, 1, 4, 2.5)
+    assert abs(st["sd"] - statistics.pstdev([1, 2, 3, 4])) < 1e-12
+
+
+@node
+def test_compare_shows_the_session_the_other_side_ran_in():
+    # within the PR run, each TTL mix (one session) against no TTLs (that session among several)
+    q = {
+        "one": f"(async () => {{ S = parseHash({json.dumps(series(PR_ID, 'none', PR_ID, 'one'))}); const st = await compareState();"
+        " const c = [...st.cells.values()].filter((x) => x.a && x.b && x.a.server_ops.pooled);"
+        " const j = judge(c[0].a.server_ops, c[0].b.server_ops, 'server_ops');"
+        " return [c.length, c.every((x) => x.a.server_ops.session === x.b.server_ops.session),"
+        " c.every((x) => x.a.server_ops.n === 5), j.ratios.length === j.pairs.length && j.pairs.length === 5]; })()",
+    }
+    n, same, five, ratios = harness("eval:compare", q, PR)["one"]
+    assert n > 0 and same and five and ratios

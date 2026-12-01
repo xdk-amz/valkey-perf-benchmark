@@ -11,6 +11,13 @@ then only the run files they show; Compare loads every run file of its two build
 the `run.fingerprint.hash` of the file (`SCHEMA.md`); a null field shows "not
 recorded".
 
+A cell measured in several sessions (the reps one sitting of the harness made back to back; its reps' pair ids
+share everything before the rep number, u213r1 is session u213) shows one session's reps on every page: the first
+session on Single run and History, and on Compare the session the other side's cell ran in (the reps the judge
+pairs). Its cell view lists every session and, labelled "Pooled across N sessions", all of them together; nothing
+else pools sessions. Every bar and Compare row carries the session's spread: a min-max whisker, a +/-1 std dev band,
+and the reps as dots on hover. CV is the coefficient of variation, std dev / mean x 100.
+
 Pickers are type-to-filter lists: every typed word must appear in a choice; Down, Up and Enter pick, Escape
 closes. Each level lists only what the levels above it leave: the scenarios with runs in the repository, the
 branches of it with runs of that scenario, then those runs. A pick at one level keeps each level below while it

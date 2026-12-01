@@ -186,6 +186,20 @@ svg.bars .glab { fill: var(--ink); font-weight: 600; }
 svg.bars .val { font-size: 9.5px; }
 svg.bars .bar.better { fill: var(--better); } svg.bars .bar.worse { fill: var(--worse); } svg.bars .bar.centre { fill: var(--ink); }
 svg.bars .hit { fill: transparent; cursor: pointer; }
+/* a bar's spread: min-max whisker, +/-1 std dev band, and the reps as dots while the bar is hovered or focused */
+svg.bars .whisker { stroke: var(--ink); stroke-width: 1; fill: none; }
+svg.bars .sdband { fill: var(--ink); fill-opacity: 0.25; }
+svg.bars .reps { opacity: 0; transition: opacity 0.1s; pointer-events: none; }
+svg.bars g:hover > .reps, svg.bars g:focus-within > .reps { opacity: 1; }
+svg.bars .rep { fill: var(--paper); stroke: var(--ink); stroke-width: 0.9; }
+.strip .sdband { fill: var(--ink); fill-opacity: 0.2; }
+.legend .sw.whisker { width: 12px; height: 10px; background: linear-gradient(var(--ink), var(--ink)) center / 1px 100% no-repeat,
+  linear-gradient(var(--ink), var(--ink)) top / 8px 1px no-repeat, linear-gradient(var(--ink), var(--ink)) bottom / 8px 1px no-repeat; }
+.legend .sw.sdband { width: 10px; background: color-mix(in srgb, var(--ink) 25%, transparent); }
+.legend .sw.repdot { width: 6px; height: 6px; border-radius: 50%; border: 1px solid var(--ink); }
+.legend .legend-note { color: var(--mute); margin-left: var(--s3); }
+tr.shown th, tr.shown td { font-weight: 600; }
+tr.pooled th, tr.pooled td { color: var(--mute); font-style: italic; }
 svg.bars .hit:hover { fill: color-mix(in srgb, var(--ink) 9%, transparent); }
 svg.bars .hit:focus-visible { fill: color-mix(in srgb, var(--ink) 9%, transparent); outline: none; stroke: var(--focus); stroke-width: 2; }
 details.appendix { margin-top: var(--s6); border-top: 1px solid var(--ink); padding-top: var(--s3); }

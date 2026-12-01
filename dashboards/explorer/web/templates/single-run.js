@@ -119,7 +119,8 @@ function sectionTables(run, sec) {
               const cls = ["num", gstart(i)].filter(Boolean).join(" ");
               if (!r) return h("td", { class: cls }, "");
               const tip = r.value == null ? `missing: ${r.missing}`
-                : `${exact(r.value, md.unit)}, median of ${r.n} reps` + (r.spread && r.spread.cv != null ? `, CV ${(r.spread.cv * 100).toFixed(1)}%` : "");
+                : `${exact(r.value, md.unit)}, median of ${r.n} reps` + (r.spread && r.spread.cv != null ? `, CV ${(r.spread.cv * 100).toFixed(1)}%` : "") +
+                  (sessionText(r) ? `\n${sessionText(r)}` : "");
               return h("td", { class: cls }, h("button", { type: "button", class: r.value == null ? "cellbtn miss" : "cellbtn", title: tip,
                 onclick: () => openCell(c) }, exactNum(r.value, md.unit)));
             })))))),
@@ -136,7 +137,8 @@ function panel(rows, metric, title) {
   const ref = vals.find((r) => r.shape === rows[0].shape) || vals[0];
   const R0 = ref.rec.value;
   // log y domain over the panel's values, at least ×1.25 tall, padded so bar ends clear the frame
-  let lo = Math.min(...vals.map((r) => r.rec.value)), hi = Math.max(...vals.map((r) => r.rec.value));
+  const ends = vals.flatMap((r) => [r.rec.value, ...(r.rec.spread ? [r.rec.spread.min, r.rec.spread.max] : [])]).filter((v) => v > 0);
+  let lo = Math.min(...ends), hi = Math.max(...ends);
   if (hi / lo < 1.25) { const f = Math.sqrt(1.25 / (hi / lo)); lo /= f; hi *= f; }
   const pad = (Math.log2(hi) - Math.log2(lo)) * 0.08;
   const L2 = Math.log2(lo) - pad, H2 = Math.log2(hi) + pad;
@@ -190,11 +192,28 @@ function panel(rows, metric, title) {
       const cls = sense * Math.log2(v / R0) > 0 ? "bar better" : "bar worse";
       g.append(svg("rect", { class: cls, x: x - bw / 2, y: Math.min(y, y0), width: bw, height: Math.max(1, Math.abs(y - y0)) }));
     }
+    // the session's spread on the bar: a min-max whisker, a +/-1 std dev band, and each rep as a dot on hover
+    const spr = v > 0 && r.rec.spread;
+    if (spr) {
+      const bottom = 2 ** L2, c = Math.max(2, bw * 0.22);
+      if (spr.sd) {
+        const top = Y(spr.mean + spr.sd), bot = Y(Math.max(bottom, spr.mean - spr.sd));
+        g.append(svg("rect", { class: "sdband", x: x - bw * 0.3, y: top, width: bw * 0.6, height: Math.max(1, bot - top) }));
+      }
+      if (spr.max > spr.min) {
+        const y1 = Y(spr.max), y2 = Y(Math.max(bottom, spr.min));
+        g.append(svg("path", { class: "whisker", d: `M${x},${y1}V${y2}M${x - c},${y1}H${x + c}M${x - c},${y2}H${x + c}` }));
+      }
+      g.append(svg("g", { class: "reps" }, r.rec.runs.filter((p) => ok(p) && p.v > 0).map((p, k) =>
+        svg("circle", { class: "rep", cx: x + ((k % 5) - 2) * Math.min(3, bw / 10), cy: Y(p.v), r: 2 }))));
+    }
     if (v > 0) {
       const y = Y(v);
-      // a label hanging below a short downward column would run into the x axis: put it above the column instead
-      let up = v >= R0, ty = up ? y - 4 : y + 4;
-      if (!up && narrow && ty + fmtv(v, md.unit).length * 5.6 > yb - 2) { up = true; ty = Math.min(y, Y(R0)) - 4; }
+      // labels clear the whisker; a label hanging below a short downward column would run into the x axis: put it
+      // above the column instead
+      const yTop = spr ? Math.min(y, Y(spr.max)) : y, yBot = spr ? Math.max(y, Y(Math.max(2 ** L2, spr.min))) : y;
+      let up = v >= R0, ty = up ? yTop - 4 : yBot + 4;
+      if (!up && narrow && ty + fmtv(v, md.unit).length * 5.6 > yb - 2) { up = true; ty = Math.min(yTop, Y(R0)) - 4; }
       g.append(narrow
         ? svg("text", { class: "val", transform: `translate(${x + 3} ${ty}) rotate(-90)`, "text-anchor": up ? "start" : "end" }, fmtv(v, md.unit))
         : svg("text", { class: "val", x, y: up ? ty : ty + 9, "text-anchor": "middle" }, fmtv(v, md.unit)));
@@ -202,7 +221,9 @@ function panel(rows, metric, title) {
     const sp = r.rec && r.rec.spread;
     const tip = `${title} · ${r.label}\n` + (v > 0
       ? `${exact(v, md.unit)}, median of ${r.rec.n} reps` +
-        (sp ? `\nrange ${exact(sp.min, md.unit)} to ${exact(sp.max, md.unit)}${sp.cv != null ? `, CV ${(sp.cv * 100).toFixed(1)}%` : ""}` : "")
+        (sp ? `\nrange ${exact(sp.min, md.unit)} to ${exact(sp.max, md.unit)}${sp.cv != null ? `, CV ${(sp.cv * 100).toFixed(1)}%` : ""}` : "") +
+        (sp && sp.sd ? `\n\u00b11 std dev ${exact(sp.mean - sp.sd, md.unit)} to ${exact(sp.mean + sp.sd, md.unit)}` : "") +
+        (sessionText(r.rec) ? `\n${sessionText(r.rec)}` : "") + (sp && sp.cv != null ? `\n${CV_TEXT}` : "")
       : r.rec ? `missing: ${r.rec.missing}` : "not measured");
     const hit = svg("rect", { class: "hit", x: L + step * i, y: TOP, width: step, height: PH + xlab, tabindex: r.cell ? 0 : null,
       role: r.cell ? "button" : null, "data-cell": r.cell ? r.cell.hash : null, "aria-label": tip.replace(/\n/g, "; ") }, svg("title", {}, tip));
@@ -249,7 +270,11 @@ function sectionPanels(run, sec, m) {
     h("p", { class: "legend" },
       h("span", { class: "sw better" }), w.better,
       h("span", { class: "sw worse" }), w.worse,
-      h("span", { class: "sw centre" }), shapeShort(shapes[0])),
+      h("span", { class: "sw centre" }), shapeShort(shapes[0]),
+      h("span", { class: "sw whisker" }), "min to max",
+      h("span", { class: "sw sdband" }), "\u00b11 std dev",
+      h("span", { class: "sw repdot" }), "reps (hover)",
+      h("span", { class: "legend-note" }, CV_TEXT)),
     h("div", { class: "panels" }, figs));
 }
 
@@ -287,8 +312,10 @@ function renderCell(run, cell) {
       ["Harness", `${r.harness.repo} ${r.harness.sha || "not recorded"}`], ["Data set", r.data_set],
     ].map(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))])),
     h("h3", {}, "Values"),
+    sessionText(cell.by[run.m]) ? h("p", { class: "note" }, `Each value is ${sessionText(cell.by[run.m])}; every session is below.`) : null,
     h("div", { class: "scroll" }, h("table", {},
-      h("thead", {}, h("tr", {}, ["Metric", "Median", "Valid reps", "Min", "Max", "CV"].map((x, i) => h("th", { scope: "col", class: i ? "num" : "" }, x)))),
+      h("thead", {}, h("tr", {}, ["Metric", "Median", "Valid reps", "Min", "Max", "CV"].map((x, i) => h("th", { scope: "col", class: i ? "num" : "",
+        title: x === "CV" ? CV_TEXT : null }, x)))),
       h("tbody", {}, ms.map((m) => {
         const v = cell.by[m], u = DATA.metrics[m].unit, sp = v.spread;
         return h("tr", {}, h("th", { scope: "row" }, mlabel(m)),
@@ -296,12 +323,28 @@ function renderCell(run, cell) {
           h("td", { class: "num" }, sp ? exact(sp.min, u) : ""), h("td", { class: "num" }, sp ? exact(sp.max, u) : ""),
           h("td", { class: "num" }, sp && sp.cv != null ? `${(sp.cv * 100).toFixed(1)}%` : ""));
       })))),
+    h("p", { class: "note" }, CV_TEXT),
+    sessionsTable(cell.by[run.m] || cell.by[ms[0]]),
     c.missing ? h("p", { class: "note" }, `Missing: ${c.missing}`) : null,
     strip(cell.by[run.m] || cell.by[run.shown[0]] || cell.by[ms[0]]),
     h("h3", { style: "margin-top: 20px" }, "Rerun"),
     reproBlock(r),
     runsTable(c, ms),
     h("details", {}, h("summary", {}, "Cell as stored"), h("pre", { class: "mono raw" }, JSON.stringify(c, null, 1))))];
+}
+
+// a cell's sessions in one metric, the shown one marked, then all of them pooled, labelled as such
+function sessionsTable(r) {
+  if (!r || !r.pooled) return null;
+  const u = DATA.metrics[r.metric].unit;
+  const row = (name, n, st, cls) => h("tr", { class: cls }, h("th", { scope: "row" }, name), h("td", { class: "num" }, n),
+    ["median", "min", "max"].map((k) => h("td", { class: "num" }, st ? exact(st[k], u) : "")),
+    h("td", { class: "num" }, st && st.cv != null ? `${(st.cv * 100).toFixed(1)}%` : ""));
+  return [h("h3", {}, `Sessions (${mlabel(r.metric)})`),
+    h("div", { class: "scroll" }, h("table", {},
+      h("thead", {}, h("tr", {}, ["Session", "Valid reps", "Median", "Min", "Max", "CV"].map((x, i) => h("th", { scope: "col", class: i ? "num" : "", title: x === "CV" ? CV_TEXT : null }, x)))),
+      h("tbody", {}, r.sessions.map((s) => row(s.id === r.session ? `${s.id} (shown)` : s.id, s.n, s.stats, s.id === r.session ? "shown" : null)),
+        row(`Pooled across ${r.pooled.sessions} sessions`, r.pooled.n, r.pooled.stats, "pooled"))))];
 }
 
 async function render() {
