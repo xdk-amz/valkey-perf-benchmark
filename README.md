@@ -175,7 +175,7 @@ python benchmark.py --commits HEAD --baseline unstable
 python benchmark.py --commits HEAD --runs 5
 
 # Several builds in one order, each in its own checkout (label=sha:path to valkey-server)
-python benchmark.py --config configs/string-interning.json \
+python benchmark.py --config configs/sampler-smoke.json \
   --build unstable=<sha>:../unstable/src/valkey-server \
   --build node=<sha>:../node/src/valkey-server \
   --order aba --aba-rounds 3 --kind screen
@@ -188,7 +188,7 @@ order: `--order rotate` runs every build once per rep (`--runs` reps, rep k
 starting with build k mod n); `--order aba` makes the first build the anchor A
 and runs A [B1..BK] A ... with `--aba-rounds` groups of the others, so every B
 run sits between two A runs, odd groups start with B, and B1..BK rotate by one
-each round. Every slot is one run of one build on a fresh server, with the
+each round. A single group (`--aba-rounds 1`, certification) always runs A B A. Every slot is one run of one build on a fresh server, with the
 reload and warm-up its scenarios set. Each build keeps one run file in
 `<results-dir>/<sha>/vpb-runs/`, with the label as its ref; an anchor run and
 the runs right after it share a pair id. `<results-dir>/order.json` lists every
