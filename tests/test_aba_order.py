@@ -25,7 +25,7 @@ def test_aba_three_children_share_the_anchor_and_rotate():
 
 def test_certification_is_aba_once():
     assert seq(["A", "B"], 1, 0) == "A1 B1 A2"
-    assert seq(["A", "B"], 1, 1) == "B1 A1 B2"
+    assert seq(["A", "B"], 1, 1) == "A1 B1 A2"
 
 
 def test_rotate_order_unchanged():

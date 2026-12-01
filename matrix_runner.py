@@ -15,8 +15,10 @@ For every cell and rep the builds run in rotated order (rep k starts with
 build k mod n), and the server is restarted before each build's turn. With
 ``--order aba`` the first build is the anchor A and the others B1..BK: each
 cell runs A [B1..BK] A [B1..BK] ... with ``--aba-rounds`` groups of B, so
-every B run sits between two A runs; odd cells start with the B group (one
-more B group than A runs), and the order of B1..BK rotates by one each group.
+every B run sits between two A runs; with more than one B group, odd cells start
+with the B group (one
+more B group than A runs); with one group (certification) every cell is A B A.
+The order of B1..BK rotates by one each group.
 Every run is a full rep: server restart, preload, and the load's warm-up
 before the window. A rep:
 
@@ -989,7 +991,8 @@ class Runner:
             return out
         a, bs = self.builds[0], self.builds[1:]
         units, g = [], 0
-        start_b = ci % 2 == 1
+        # certification (one B group) always starts with A, so every cell has two A runs: A B A
+        start_b = ci % 2 == 1 and self.args.aba_rounds > 1
         for i in range(2 * self.args.aba_rounds + 1):
             if (i % 2 == 0) != start_b:
                 units.append([a])
