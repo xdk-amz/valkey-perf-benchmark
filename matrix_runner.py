@@ -209,7 +209,8 @@ def window_throughput(first: Dict[str, str], second: Dict[str, str]) -> Dict[str
     cpu_s = None
     if "used_cpu_user" in first and "used_cpu_user" in second:
         cpu_s = sum(
-            float(second[k]) - float(first[k]) for k in ("used_cpu_user", "used_cpu_sys")
+            float(second[k]) - float(first[k])
+            for k in ("used_cpu_user", "used_cpu_sys")
         )
     return {
         "server_ops_s": round(ops, 2),
@@ -219,7 +220,9 @@ def window_throughput(first: Dict[str, str], second: Dict[str, str]) -> Dict[str
         # second, and microseconds of CPU per operation
         "server_cpu_s_per_s": round(cpu_s / seconds, 4) if cpu_s is not None else None,
         "server_cpu_us_per_op": (
-            round(cpu_s * 1e6 / (ops * seconds), 4) if cpu_s is not None and ops > 0 else None
+            round(cpu_s * 1e6 / (ops * seconds), 4)
+            if cpu_s is not None and ops > 0
+            else None
         ),
         "errors": int(second.get("total_error_replies", 0))
         - int(first.get("total_error_replies", 0)),
@@ -948,7 +951,11 @@ class Runner:
             "cells": len(cells),
             "kind": self.args.kind,
             "order": getattr(self.args, "order", "rotate"),
-            "aba_rounds": self.args.aba_rounds if getattr(self.args, "order", "rotate") == "aba" else None,
+            "aba_rounds": (
+                self.args.aba_rounds
+                if getattr(self.args, "order", "rotate") == "aba"
+                else None
+            ),
         }
         (self.out / "manifest.json").write_text(
             json.dumps(self.manifest, indent=1) + "\n"
