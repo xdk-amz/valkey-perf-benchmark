@@ -263,7 +263,7 @@ def test_hot_pct_with_per_key_bytes_leaves_that_share_of_value_bytes_in_memory()
     c = lib.expand(lib.load("mixed-rw", "zipf80-hot20"))[0]
     keys, value = 4000000, 512
     assert c["root"] == "zipf80" and c["keyspace"] == keys
-    assert c["maxmemory"] == keys * 130 + (20 << 20) + keys * 655 * 20 // 100
+    assert c["maxmemory"] == keys * 140 + (20 << 20) + keys * 640 * 20 // 100
     # without the measured figures the rule falls back to keysize + 64 and the value length
     del c["per_key_bytes"], c["value_mem_bytes"]
     assert (
