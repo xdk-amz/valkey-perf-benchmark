@@ -1444,84 +1444,101 @@ after `COMMAND INFO` shows the command is missing.
 
 ## String interning scenarios
 
-`configs/string-interning.json` gauges a string-interning build against
-unstable on the eight benchmark shapes of the string-interning requirements,
-in one pass of about 7 minutes per build: memory per key and how much of the
-possible saving live writes catch, how fast data already in memory converges
-after the feature is turned on, and ops/s with it on and off. It runs against
-any build: a config the build lacks is skipped and recorded as not supported
-(see `configs` under scenario fields).
+Run the same datasets and `valkey-benchmark` binary against unstable and the
+candidate. The generator writes the TSVs, their `potential.json`, and copies of both
+VPB configs with matching file paths, key ranges, encoding probes and convergence
+deadlines. `--full-scale` uses the key counts in the requirements. Omit it for a
+smaller run with the same shapes. Use a fresh output directory in a worktree with
+shared dataset symlinks.
 
 ```bash
-python scripts/string_interning_datasets.py   # once: datasets/string-interning/*.tsv and potential.json
-python benchmark.py --config configs/string-interning.json \
-  --valkey-path <git tree of the build, with src/valkey-server> \
-  --valkey-benchmark-path <valkey-benchmark, the same for every build> \
-  --commits HEAD --results-dir results/si/<build>
-python scripts/string_interning_report.py results/si/unstable/HEAD results/si/<build>/HEAD --out <build>.json
+data=.astra/interning-data
+python scripts/string_interning_datasets.py --full-scale --output-dir "$data"
+
+# Run from the VPB root. Set BUILD_TREE, BUILD_NAME and BENCHMARK for each build.
+for config in string-interning string-interning-step; do
+  python benchmark.py --config "$data/$config.json" \
+    --valkey-path "$BUILD_TREE" --valkey-benchmark-path "$BENCHMARK" \
+    --commits HEAD --results-dir "results/si/$BUILD_NAME"
+done
+python scripts/string_interning_report.py results/si/unstable/HEAD \
+  "results/si/$BUILD_NAME/HEAD" --potential "$data/potential.json" --out report.json
 ```
 
-Run it for unstable too, since every number is a comparison with unstable.
-The config pins the server to CPUs 48-51 and valkey-benchmark to 52-55 on
-port 47970, so edit `server_cpu_range`, `client_cpu_range`, `port` and the
-sampler's `cpu_range` for another host. `--groups` picks shapes by group.
+Both configs run `io-threads` 1 and 4 with default hash and set encoding thresholds.
+Adjust port 47970 and CPU ranges 48–51 (server), 52–55 (client) and 62 (sampler) to
+suit the host. Use `--groups` for a subset with its setup and state transitions. The
+smaller main config has 35 minutes of timed scenarios per I/O mode, plus population
+and client startup. Each benchmark invocation appends results. Use a fresh directory
+for each build comparison. The report pairs the same I/O mode, repetition and cell
+on both builds.
 
-**Shapes.** One dataset per shape, with fewer keys than the requirements so a
-pass fits in under 10 minutes; element sizes and sharing follow the shapes.
+| Group | Dataset | Smaller / full key count | Contents |
+|---|---|---:|---|
+| 1 | `obj` | 100k / 1M | Eight common 4–20 B field names per hash and unique 1–64 B values |
+| 2 | `wide` | 50k / 1M | 100 schemas of 20–50 fields, names and values around 13 B, up to 25% shared values, one value over 64 B on every fifth key |
+| 3 | `feat` | 50k / 1M | 100 schemas of 20–50 four-byte names, values 1–16 B |
+| 4 | `tag` | 1k / 10k | 100–10k members per set, every 20–40 B ID in at least two sets |
+| 5 | `fol` | 10k / 100k | Skewed sets of numeric 8–19 digit IDs, popular members in many sets |
+| 6 | `perm` | 50k / 1M | 5–50 permissions per user, shared vocabulary and 2% custom names |
+| 7 | `dedup` | 2 / 2 | One million unique members per set, 40 B hex digests and 24 B IDs |
+| 8 | `cache0`, `cache10` | 200k / 10M each | 32 B–4 KB values around a 230 B median, 0% and 10% shared |
 
-| Group | Dataset | Shape |
-|---|---|---|
-| 1 | `obj` | fixed-schema objects: 100k hashes of 4-12 fields from one 12-name schema, values 1-64 B |
-| 2 | `wide` | wide settings hashes: 50k hashes of 20-50 fields over 100 field sets, ~13 B names and values, one value over 64 B in 20% of keys |
-| 3 | `feat` | hashed-name feature store: 50k hashes of 20-50 fields over 100 field sets, 4 B names, 1-16 B values |
-| 4 | `tag` | tag index sets: 1k sets of 100-10k members of 20-40 B IDs, every member in 2 or more sets |
-| 5 | `fol` | follower sets: 10k skewed sets of 25 to 100k members, ~100 on average, 8-19 digit IDs with Zipf popularity |
-| 6 | `perm` | permission sets: 50k sets of 5-50 members of 8-30 B names from a 300-name vocabulary |
-| 7 | `dedup` | dedup sets, the 0% control: 2 sets of 1M unique 40 B hex digests or 24 B IDs |
-| 8 | `cache0`, `cache10` | cache strings: 200k keys, 32 B-4 KB values around a 230 B median, 0% and 10% repeated |
+**Full potential** counts the payload bytes saved by retaining one copy of each
+targeted string. The generator sums `(occurrences − 1) × byte_length`, including
+equal strings across hash field names and values. The follower denominator counts
+string members in sets above the default 512-entry intset threshold. All follower
+memberships count toward the convergence deadline. `kinds.*.shared` counts every
+occurrence of a value appearing at least twice, including the first. `OBJECT
+ENCODING` checks representative keys on both servers.
 
-Each dataset is a TSV written one command per row (`HSET key name value`,
-`SADD key member` or `SET key value`), so hashes and sets grow one field or
-member at a time. Strings are letters only, and follower IDs are digits, so
-follower sets of up to 512 members are intsets as they would be in production.
+The original shared TSVs include nine object schemas, tag sets as small as 77,
+and 20,009 shared cache values in 200,000 rows. Generate a fresh directory for
+the revised shapes and caps. When scoring historical results with the original
+manifest, keep its hash TSVs alongside it. The report reads them to recover
+field-name/value overlap omitted by that manifest.
 
-**Full potential.** `potential.json` holds, per dataset, the bytes saved by
-keeping one copy of every repeated hash field name, hash field value, set
-member and SET value: the sum of (count - 1) x length, string bytes only.
-Intset members are integers, not strings, so they are left out. It comes from
-the dataset file, never from a server, along with `units`, what the
-convergence deadline counts: the keys of a hash or string dataset and the
-members of a set dataset.
+**Live capture and footprint.** Each live cell runs `FLUSHALL SYNC`, requests
+background convergence off, sets interning on or off, and loads one `HSET`, `SADD`
+or `SET` per TSV row. VPB reads `DBSIZE` and `INFO memory` before and after the
+load, ahead of benchmark reads or overwrites. Capture divides the candidate’s OFF
+load growth minus its ON load growth by full potential. The bar is 95%. The report
+marks a crossing inconclusive when the server could also have scanned during the load.
+It also gives load savings against unstable. The footprint verdict compares absolute
+post-load `used_memory` with unstable, including fixed overhead. Growth under 2% or
+under 8 B per key passes. Zero-potential controls receive a footprint verdict.
 
-**Cells.** Each live load flushes with `FLUSHALL SYNC`, sets the switch, writes
-the dataset once over the network with `populate_dataset`, records
-`populate_bytes_per_key`, then reads for 8 s. Every shape also overwrites its
-keys with their own rows for 8 s (`-write`). All but the control also turn it
-off over the loaded data (`-flip-off`), load, read and overwrite with it off
-(`-off`, `-off-write`), and turn it on with the ramp and convergence knobs over
-data loaded off (`-converge`), reading for 15 s while the per-second sampler
-records `used_memory_dataset` and server CPU. Nothing restarts the server, and
-no RDB or AOF is written or loaded.
+**Online convergence.** The seven `-off-write` cells preceding convergence request
+ramp speed 10 and convergence `yes` while the switch is off. `-converge` takes an
+INFO snapshot after setup, switches on, and reads through the dataset deadline. The
+numerator at each sample is pre-switch `used_memory_dataset` minus sampled
+`used_memory_dataset`. Server timestamps, run ID and key count tie the samples to
+the loaded server. An observed 99% crossing within `units × 3600 / 10000000` seconds
+passes. Short series and crossings that straddle the deadline carry an explicit
+uncertainty verdict. `--every` controls display spacing only.
 
-**Verdicts.** `string_interning_report.py` compares the two result dirs:
-bytes per key (a change under 2% or 8 B per key passes), capture = the saving
-against unstable over the full potential (bar 95%), convergence (bar 99%
-within 1 hour per 10M keys or set members, so a 15 s run must be on pace: 99%
-x 15 s over the deadline, and at least 2%), server ops/s over each window (ON
-bar 5%, OFF bar 0.5% or 5 ns per command), unstable's own on and off cells as
-an A/A reference, CONFIG SET round trips (bar 1 ms) and which knobs the build
-lacks. `string-interning-ramp-speed` and `string-interning-converge` are
-placeholder names for knobs no build has yet. The fast set runs io-threads 1;
-`"io-threads": [1, 4]` runs both and doubles the time.
+**Throughput.** Each shape runs reads and replays its writes both ON and OFF.
+Replaying `SADD` exercises existing-member checks. The client’s `populate_rps`
+covers the initial insertions separately. Read and replay rates use server
+command-call differences over server elapsed time in matching busy windows, after
+the client has parsed its TSV. The convergence comparison also covers paired busy
+samples through the observed crossing or deadline. The ON limit is 5%. The OFF
+allowance is 0.5% or 5 ns per command, using the difference of reciprocal rates. The
+unstable ON/OFF pairs provide an A/A reference.
 
-`configs/string-interning-step.json` is the main-thread step bar on the same
-datasets: hash (load obj, wide and feat, FLUSHALL SYNC, load again), set (load
-perm and tag, DEL every key, reload perm under FLUSHALL SYNC twice, FLUSHALL
-ASYNC) and converge (load tag and fol with interning off, turn it on with the
-ramp and convergence knobs, read for 120 s), each with
-`latency-monitor-threshold 1`. Each group's last scenario records `LATENCY
-LATEST`, `INFO latencystats` and `INFO all` in `post_commands.json`, so a
-step over 1 ms and every step gauge a build reports are read from there.
+**Runtime settings and stalls.** The main config flips the switch on loaded data and
+changes ramp speed from 10 to 50 in `tag-ramp`. The step config also exercises hash
+and set creation, deletion and flushing. Its last group loads tag and follower sets
+OFF, enables at speed 1, changes to 50 under reads, and disables. `CONFIG GET`
+records settings, `INFO` identifies the server and dataset, and `CONFIG RESETSTAT`
+scopes the single `CONFIG SET` execution time and the event-loop maximum. The report
+shows available convergence-step gauges and memory curves for both ramp phases. A
+cycle longer than 1 ms can contain many short commands. An over-limit command or
+observed interning step establishes a stall. An over-limit cycle alone leaves
+attribution inconclusive. Client round-trip time is diagnostic.
+`configs_unsupported` identifies absent knobs, and a candidate lacking the switch
+receives no ON/OFF score. A build with automatic or read-driven convergence can
+still be measured when the optional scan knob is absent.
 
 ## Server-side throughput and populate memory
 
