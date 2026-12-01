@@ -186,7 +186,11 @@ def test_idscan_allows_zero_padded_key_indexes_but_not_bare_account_ids(tmp_path
     )
     hits = list(idscan.scan(f))
     assert len(hits) == 3 and all("cloud account id" in h for h in hits)
-    assert [h.rsplit(": ", 1)[1] for h in hits] == ["987654321098", "000000000678", "123456789012"]
+    assert [h.rsplit(": ", 1)[1] for h in hits] == [
+        "987654321098",
+        "000000000678",
+        "123456789012",
+    ]
 
 
 def test_fixtures_hold_no_internal_identifiers(tmp_path):

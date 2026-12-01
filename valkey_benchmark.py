@@ -479,7 +479,11 @@ class ClientRunner:
             if result:
                 rows = result if isinstance(result, list) else [result]
                 info = self.result_info or {}
-                for key in ("kind", "order_slot", "order_rep"):  # benchmark.py --build: purpose, slot, rep
+                for key in (
+                    "kind",
+                    "order_slot",
+                    "order_rep",
+                ):  # benchmark.py --build: purpose, slot, rep
                     if info.get(key) is not None:
                         for row in rows:
                             row[key] = info[key]
@@ -1633,7 +1637,11 @@ class ClientRunner:
         test_id = self._scenario_test_id(scenario, group_id)
         try:
             sampler.stop()
-            for key in ("kind", "order_slot", "order_rep"):  # benchmark.py --build: purpose, slot, rep
+            for key in (
+                "kind",
+                "order_slot",
+                "order_rep",
+            ):  # benchmark.py --build: purpose, slot, rep
                 if (self.result_info or {}).get(key) is not None:
                     for row in sampler.rows:
                         row[key] = self.result_info[key]

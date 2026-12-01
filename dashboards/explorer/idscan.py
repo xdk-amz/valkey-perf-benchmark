@@ -89,8 +89,10 @@ def scan(path: Path):
         for m in rx.finditer(text):
             if m.group(0) in ALLOW or ALLOW_RX.match(m.group(0)):
                 continue
-            if name == "cloud account id" and m.group(0).startswith("0000") and KEY_INDEX.search(
-                text, max(0, m.start() - 9), m.start()
+            if (
+                name == "cloud account id"
+                and m.group(0).startswith("0000")
+                and KEY_INDEX.search(text, max(0, m.start() - 9), m.start())
             ):
                 continue
             yield f"{path}:{line(m.start())}: {name}: {m.group(0)}"

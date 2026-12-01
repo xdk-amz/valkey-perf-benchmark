@@ -1007,7 +1007,9 @@ def selected_groups(cfg: dict) -> list:
         g.get("group")
         for g in cfg.get("test_groups", [])
         if (not groups or g.get("group") in groups)
-        and any(not scenarios or s.get("id") in scenarios for s in g.get("scenarios", []))
+        and any(
+            not scenarios or s.get("id") in scenarios for s in g.get("scenarios", [])
+        )
     ]
 
 
@@ -1034,17 +1036,24 @@ def run_build_order(cfg: dict, args: argparse.Namespace, module_path=None) -> No
     the runs right after it share one. <results-dir>/order.json records kind, order, rounds, builds
     and every slot's unit, build, rep, pair, attempt and times; --kind, the slot and the rep are also on
     every metrics row and post command result. A later invocation with the same --results-dir adds its
-    slots as the next attempt and continues each build's rep numbers in each group, as its run files do."""
+    slots as the next attempt and continues each build's rep numbers in each group, as its run files do.
+    """
     builds = [matrix_runner.parse_build(b) for b in args.build]
     anchor = builds[0][0]
     order = getattr(args, "order", "rotate")
     rounds = getattr(args, "aba_rounds", 3)
     out = Path(args.results_dir)
-    old = json.loads((out / "order.json").read_text()) if (out / "order.json").exists() else {}
+    old = (
+        json.loads((out / "order.json").read_text())
+        if (out / "order.json").exists()
+        else {}
+    )
     attempt = 1 + max((s.get("attempt", 1) for s in old.get("slots", [])), default=0)
     done = {}
     for s in old.get("slots", []):
-        done[(s["unit"], s["build"])] = max(done.get((s["unit"], s["build"]), 0), s["rep"])
+        done[(s["unit"], s["build"])] = max(
+            done.get((s["unit"], s["build"]), 0), s["rep"]
+        )
     manifest = {
         "kind": getattr(args, "kind", "other"),
         "order": order,
@@ -1069,8 +1078,16 @@ def run_build_order(cfg: dict, args: argparse.Namespace, module_path=None) -> No
             run_args.ref = label
             if attempt > 1:
                 run_args.pair_id = f"{pair}.a{attempt}"
-            rec = {"unit": gid, "slot": slot, "build": label, "sha": sha, "rep": run_args.order_rep,
-                   "pair": run_args.pair_id, "attempt": attempt, "started": vpb_result.now()}
+            rec = {
+                "unit": gid,
+                "slot": slot,
+                "build": label,
+                "sha": sha,
+                "rep": run_args.order_rep,
+                "pair": run_args.pair_id,
+                "attempt": attempt,
+                "started": vpb_result.now(),
+            }
             print(f"=== group {gid} slot {slot}: {label} rep {run_args.order_rep} ===")
             run_benchmark_matrix(
                 commit_id=sha,
@@ -1395,9 +1412,13 @@ def main() -> None:
         for cfg in configs_list:
             validate_cpu_allocation(cfg)
             if args.groups:
-                cfg["groups_to_run"] = set(int(g.strip()) for g in args.groups.split(","))
+                cfg["groups_to_run"] = set(
+                    int(g.strip()) for g in args.groups.split(",")
+                )
             if args.scenarios:
-                cfg["scenario_filter"] = set(s.strip() for s in args.scenarios.split(","))
+                cfg["scenario_filter"] = set(
+                    s.strip() for s in args.scenarios.split(",")
+                )
             if has_selected_scenarios(cfg):
                 run_build_order(cfg, args, module_path)
         return
