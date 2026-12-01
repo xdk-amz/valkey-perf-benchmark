@@ -53,6 +53,39 @@ class TestPotential:
         _, rows, hashes = datasets.objects("t", keys=30)
         assert hashes["units"] == hashes["keys"] == 30 < len(rows)
 
+    def test_every_key_a_dataset_writes_is_declared_by_the_configs_that_load_it(self):
+        import benchmark
+        from dashboards.explorer import keynames
+
+        small = {"obj": lambda: datasets.objects("t", keys=20), "wide": lambda: datasets.wide("t"),
+                 "feat": lambda: datasets.features("t"), "tag": lambda: datasets.tags("t", keys=20),
+                 "fol": lambda: datasets.followers("t", keys=20, universe=2_000),
+                 "perm": lambda: datasets.permissions("t", keys=20), "dedup": lambda: datasets.dedup("t", per_set=10),
+                 "cache0": lambda: datasets.cache("t", 0.0, keys=20),
+                 "cache10": lambda: datasets.cache("t", 0.1, keys=20)}  # fmt: skip
+        assert set(small) == set(datasets.DATASETS)
+        for name in ("string-interning.json", "string-interning-step.json"):
+            (cfg,) = benchmark.load_configs(str(REPO_ROOT / "configs" / name))
+            declared = [cfg["key_names"]]
+            loads = {
+                Path(s["populate_dataset"]).stem
+                for g in cfg["test_groups"]
+                for s in g["scenarios"]
+                if s.get("populate_dataset")
+            }
+            assert loads and loads <= set(small), name
+            for ds in sorted(loads):
+                _, rows, _ = small[ds]()
+                assert all(keynames.is_key_name(r[0], declared) for r in rows), (
+                    name,
+                    ds,
+                    rows[0][0],
+                )
+                assert not any(keynames.is_key_name(r[0]) for r in rows), (
+                    name,
+                    ds,
+                )  # not VPB's own
+
     def test_same_name_writes_the_same_rows(self):
         assert datasets.cache("c", 0.10, keys=200) == datasets.cache(
             "c", 0.10, keys=200
