@@ -175,7 +175,32 @@ python benchmark.py --commits HEAD --baseline unstable
 
 # Run multiple benchmark runs for statistical reliability
 python benchmark.py --commits HEAD --runs 5
+
+# Several builds in one order, each in its own checkout (label=sha:path to valkey-server)
+python benchmark.py --config configs/sampler-smoke.json \
+  --build unstable=<sha>:../unstable/src/valkey-server \
+  --build node=<sha>:../node/src/valkey-server \
+  --order aba --aba-rounds 3 --kind screen
 ```
+
+With `--build`, a `test_groups` config runs one test group at a time: the
+group's load and every scenario after it, so each scenario sees the state the
+whole config gives it. Within a group the builds run in the matrix runner's
+order: `--order rotate` runs every build once per rep (`--runs` reps, rep k
+starting with build k mod n); `--order aba` makes the first build the anchor A
+and runs A [B1..BK] A ... with `--aba-rounds` groups of the others, so every B
+run sits between two A runs, odd groups start with B, and B1..BK rotate by one
+each round. A single group (`--aba-rounds 1`, certification) always runs A B A. Every slot is one run of one build on a fresh server, with the
+reload and warm-up its scenarios set. Each build keeps one run file in
+`<results-dir>/<sha>/vpb-runs/`, with the label as its ref; an anchor run and
+the runs right after it share a pair id. `<results-dir>/order.json` lists every
+invocation (attempt, kind from `--kind screen|certify|recheck|other`, order,
+rounds or reps, builds, groups and scenarios), every build and every slot, and
+the kind, slot and rep are on every metrics row, per-second sample and post
+command result. A later invocation with the same `--results-dir` adds its slots
+as the next attempt; the top-level kind, order and rounds stay the first
+invocation's, so a rerun in another scheme never changes what the session says
+it was.
 
 ## Benchmark Comparison and Analysis
 
@@ -446,7 +471,7 @@ rather than to every node in `cluster_ports`.
 
 Each command's output is captured to `post_commands.json` in the results
 directory. The file is a JSON array where each element records the
-command and its result:
+command and its result, plus the scenario's `id` as `scenario` when it has one:
 
 ```json
 [
@@ -805,11 +830,13 @@ Module tests use structured `test_groups` with `scenarios`:
 | `populate_clients` | Client count for the populate pass only. Requires `populate_with`. Defaults to the scenario's `clients`, or 1 when the scenario has none (a mixed parent carries its client counts on its children). |
 | `populate_benchmark_args` | `benchmark_args`-shaped list applied to the populate pass only, validated identically. Requires `populate_with`. The populate pass does not inherit the scenario's `benchmark_args`, so a load-only flag such as `--keysize` belongs here and a measured-only flag such as `--zipfian` stays out of the load. |
 | `populate_retries` | Additional populate attempts when the keyspace comes up short, default 0. Requires `populate_with`. At 0 the pass runs once and its key count is never checked. Above 0 the summed `DBSIZE` across the active ports is compared against `min(requests, keyspacelen)` after every attempt, and a short count (or a nonzero exit, which valkey-benchmark returns when the server rejects writes) sleeps two seconds and runs the pass again. Exhausting the attempts raises. |
+| `populate_dataset` | CSV or TSV file whose columns fill the populate command's `__field:<column>__` placeholders, passed as `--dataset`. Requires a command `populate_with`. Every data row is written once, so the pass sends as many requests as the file has rows, whatever the scenario's `requests`. |
 | `benchmark_args` | List of strings passed straight through to `valkey-benchmark` itself, spliced into the argv before `--csv` and therefore always left of the `--` separator. Each string is shlex-split, so `"--zipfian 1.0"` becomes two argv elements. Use it for client flags the framework does not model, including flags that only exist in a patched `valkey-benchmark` supplied via `--valkey-benchmark-path`. This targets the benchmark client, unlike `custom-server-configs`, which passes settings to `valkey-server`. On a `type: mixed` parent the value is inherited by every `writes`/`reads` child that does not set its own. Flags the framework emits itself (`-h -p -c -P -d -n -r -t --duration --seed --sequential --threads --warmup --cluster --tls --csv`, the TLS certificate flags and the dataset flags) are rejected at config validation; use the corresponding scenario field instead. |
 | `benchmark_args` | List of strings passed straight through to `valkey-benchmark` itself, spliced into the argv before `--csv` and therefore always left of the `--` separator. Each string is shlex-split, so `"--zipfian 1.0"` becomes two argv elements. Use it for client flags the framework does not model, including flags that only exist in a patched `valkey-benchmark` supplied via `--valkey-benchmark-path`. This targets the benchmark client, unlike `custom-server-configs`, which passes settings to `valkey-server`. On a `type: mixed` parent the value is inherited by every `writes`/`reads` child that does not set its own. Flags the framework emits itself (`-h -p -c -P -d -n -r -t --duration --seed --sequential --threads --warmup --cluster --tls --csv`, the TLS certificate flags and the dataset flags) are rejected at config validation; use the corresponding scenario field instead. |
 | `preload` | List of keyspaces written on the server by a Lua script before the run, then checked key by key for member count and `OBJECT ENCODING`. Each keyspace is `{"type": "set", "key_prefix", "sets", "encoding", "members": [{"prefix", "count", "start", "ttl": {"seconds", "count" or "fraction"}}]}`. Keys are `<key_prefix><12-digit index>` and members `<prefix><12-digit index>`, the shape valkey-benchmark gives `__rand_int__`, so `SISMEMBER s:000000000000 m__rand_int__` with `keyspacelen` 16 hits the 16 members `m000000000000`..`m000000000015`. A member `ttl` is set with `SEXPIRE`, so such a scenario needs a server that has it. Not supported in cluster mode. |
 | `check_after_run` | With `preload`, check after the run that every preloaded key still exists with the same encoding, and fail the scenario otherwise, so a run that emptied or converted a set is not reported. Default `true`. |
 | `requires_commands` | Commands the server must have, checked with `COMMAND INFO` before the scenario changes any server state. A server that lacks one skips the scenario with a warning and writes no row. A `preload` member `ttl` adds `SEXPIRE`. |
+| `configs` | Map of config name to value, set with `CONFIG SET` on every active port after `setup_commands`. A config the server lacks (an empty `CONFIG GET` reply) is skipped instead of failing the scenario, so one scenario runs against builds with and without a feature. Rows record the skipped names in `configs_unsupported`, and in `config_set_ms` the slowest `CONFIG SET` round trip of each config that was set, in milliseconds. |
 | `window` | `[start, end]` seconds of the measured run over which the server-side throughput is taken (see [Server-side throughput](#server-side-throughput-and-populate-memory)). Needs `per_second_sampling` with the `valkey_info` source, and a `duration` longer than `end`. A root-level `window` applies to every scenario that sets none. |
 
 ### Cluster Mode Support
@@ -1464,7 +1491,8 @@ gets server-side numbers, derived from the `valkey_info` samples taken at
 Any scenario that loads data (`preload` or `populate_with`) also records
 `populate_keys`, `populate_used_memory_mb` and `populate_bytes_per_key`: the
 change in `DBSIZE` and `used_memory` across the load, read after lazy freeing
-has finished. For the set matrix this is memory per set. It is meaningful only
+has finished. A `populate_with` load also records `populate_rps`, the
+client-side requests per second valkey-benchmark reports for the load. For the set matrix this is memory per set. It is meaningful only
 for loads much larger than the allocator's noise, so read it from the
 `population` scenarios rather than from single-set ones. The comparison tool
 still compares client `rps`; these fields are in `metrics.json` for each row.

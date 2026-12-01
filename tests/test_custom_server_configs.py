@@ -154,6 +154,43 @@ class TestBuildServerCommandPrecedenceOnCollision:
 # ---------------------------------------------------------------------------
 
 
+class TestBuildServerCommandBind:
+    """A single node listens on loopback and the client address, never on
+    every interface; a cluster node keeps its configured bind address."""
+
+    def _bind_args(self, cmd):
+        i = cmd.index("--bind")
+        out = []
+        for tok in cmd[i + 1 :]:
+            if tok.startswith("--"):
+                break
+            out.append(tok)
+        return out
+
+    def test_loopback_target_binds_loopback_only(self, launcher, caplog):
+        assert self._bind_args(_call_build(launcher)) == ["127.0.0.1"]
+        assert "no password" not in caplog.text
+
+    def test_remote_target_adds_its_address(self, launcher, caplog):
+        launcher.target_ip = "10.0.0.5"
+        assert self._bind_args(_call_build(launcher)) == ["127.0.0.1", "10.0.0.5"]
+        assert "also listens on 10.0.0.5" in caplog.text
+
+    def test_cluster_node_bind_ip_is_kept(self, launcher):
+        cmd = launcher._build_server_command(
+            port=6379,
+            bind_ip="10.0.0.1",
+            cpu_range=None,
+            tls_mode=False,
+            cluster_mode=False,
+            io_threads=None,
+            module_path=None,
+            log_file="/tmp/test.log",
+        )
+        assert cmd.count("--bind") == 1
+        assert self._bind_args(cmd) == ["10.0.0.1"]
+
+
 class TestBuildServerCommandIoThreads:
     """io-threads may come from the framework or from custom-server-configs,
     and the flag is emitted exactly once either way."""

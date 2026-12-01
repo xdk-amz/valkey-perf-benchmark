@@ -1,12 +1,16 @@
 """Identifier scan: fail when a file holds something that names a private host or account.
 
 Results go public, so a data file must hold no IP or MAC addresses, cloud resource or account ids, zones,
-UUIDs, private or cloud hostnames, e-mail addresses, local home paths or key file names, and every link must
-point at a public host on the allowlist.
+UUIDs, private or cloud hostnames, e-mail addresses, local home paths, key file names or private project names,
+and every link must point at a public host on the allowlist.
 """
 
+import hashlib
+import json
 import re
 from pathlib import Path
+
+from . import keynames
 
 PATTERNS = {
     "IPv4 address": re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])"),
@@ -51,6 +55,30 @@ PUBLIC_HOSTS = (
 # command lines (set:a:000000000000) are 12 digits of zeros or a 1 and zeros.
 ALLOW = {"127.0.0.1", "0.0.0.0"}
 ALLOW_RX = re.compile(r"^(?:0+|10+)$")
+# A 12-digit number passes as an account id only when its whole token is one of VPB's own key names or one a run
+# file declares in run.key_names (keynames.is_key_name): a prefix and the padded index, nothing before or after. A token is a run of
+# text between spaces, quotes and punctuation that cannot be part of a key name.
+TOKEN_STOP = re.compile(r"[\s\"'`,;()\[\]<>=|\\]")
+
+
+# Private project names that must not reach a public file, given as the sha256 of the lowercase word so the list
+# itself names nothing. A word matches anywhere inside a run of letters, in any case.
+PRIVATE_WORDS = {
+    9: "562ac259fc9f66a9f91cf1a2f3ecc4b56e3e5031c4684cd620e1cb73064f7658",
+    8: "0beff421e097955f66d09dc5d52ef02da5aa3523717040039e6f469e078770ee",
+}
+LETTERS = re.compile(r"[a-z]{%d,}" % min(PRIVATE_WORDS))
+
+
+def private_words(text: str):
+    """(offset, word) of every private project name in text."""
+    low = text.lower()
+    for m in LETTERS.finditer(low):
+        run = m.group(0)
+        for n, digest in PRIVATE_WORDS.items():
+            for i in range(len(run) - n + 1):
+                if hashlib.sha256(run[i : i + n].encode()).hexdigest() == digest:
+                    yield m.start() + i, text[m.start() + i : m.start() + i + n]
 
 
 def _public(host: str) -> bool:
@@ -58,14 +86,42 @@ def _public(host: str) -> bool:
     return any(host == h or host.endswith("." + h) for h in PUBLIC_HOSTS)
 
 
-def scan(path: Path):
+def _token(text: str, start: int, end: int) -> str:
+    """The token of text around [start, end)."""
+    while start > 0 and not TOKEN_STOP.match(text[start - 1]):
+        start -= 1
+    while end < len(text) and not TOKEN_STOP.match(text[end]):
+        end += 1
+    return text[start:end]
+
+
+def declared_key_names(text: str):
+    """The key names a run file declares (run.key_names), or none for any other file or a declaration check
+    refuses, so an undeclared or bad prefix stays flagged."""
+    try:
+        doc = json.loads(text)
+        return [keynames.declaration(doc["run"].get("key_names"))]
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return []
+
+
+def scan(path: Path, declared=None):
+    """Every hit in a file. declared: the key name declarations its tokens may match; by default the file's own
+    run.key_names when it is a run file."""
     text = path.read_text(encoding="utf-8", errors="replace")
+    declared = declared_key_names(text) if declared is None else declared
     line = lambda pos: text.count("\n", 0, pos) + 1  # noqa: E731
     for name, rx in PATTERNS.items():
         for m in rx.finditer(text):
             if m.group(0) in ALLOW or ALLOW_RX.match(m.group(0)):
                 continue
+            if name == "cloud account id" and keynames.is_key_name(
+                _token(text, m.start(), m.end()), declared
+            ):
+                continue
             yield f"{path}:{line(m.start())}: {name}: {m.group(0)}"
+    for pos, word in private_words(text):
+        yield f"{path}:{line(pos)}: private project name: {word}"
     for m in LINK.finditer(text):
         if not _public(m.group(1)):
             yield f"{path}:{line(m.start())}: link to a host off the allowlist: {m.group(0)}"

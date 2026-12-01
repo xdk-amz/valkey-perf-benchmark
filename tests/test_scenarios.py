@@ -206,7 +206,7 @@ def test_aba_pairs_share_a_group_and_anchor_takes_the_next():
     legs_ = [("U",), ("M",), ("T",)]
     import matrix_runner
 
-    seq = matrix_runner.build_sequence(legs_, 0, "aba", 1, 3)
+    seq = matrix_runner.build_order(legs_, 0, "aba", 1, 3)
     assert seq_labels(seq) == ["U", "M", "T", "U", "T", "M", "U", "M", "T", "U"]
     assert S.sequence_pairs("c", "U", seq) == [
         "c.0",
@@ -220,7 +220,7 @@ def test_aba_pairs_share_a_group_and_anchor_takes_the_next():
         "c.2",
         "c.2",
     ]
-    odd = matrix_runner.build_sequence(legs_, 1, "aba", 1, 3)
+    odd = matrix_runner.build_order(legs_, 1, "aba", 1, 3)
     assert seq_labels(odd)[:3] == ["M", "T", "U"]
     assert S.sequence_pairs("c", "U", odd)[:4] == ["c.0", "c.0", "c.1", "c.1"]
     assert all(

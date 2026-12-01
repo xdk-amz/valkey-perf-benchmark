@@ -2628,6 +2628,16 @@ class TestRunPostCommands:
         data = json.loads((tmp_path / "post_commands.json").read_text())
         assert [e["results"] for e in data] == [1, 2]
 
+    def test_json_names_the_scenario(self, minimal_client_runner, tmp_path):
+        runner = minimal_client_runner
+        runner.results_dir = tmp_path
+        patcher, _ = self._patch_client(runner, side_effect=[3])
+        with patcher:
+            runner._run_post_commands({"id": "h10", "post_commands": ["DBSIZE"]})
+
+        data = json.loads((tmp_path / "post_commands.json").read_text())
+        assert data == [{"scenario": "h10", "command": "DBSIZE", "results": 3}]
+
     def test_json_appends_to_existing_file_across_runs(
         self, minimal_client_runner, tmp_path
     ):

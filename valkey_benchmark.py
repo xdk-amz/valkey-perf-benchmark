@@ -85,6 +85,35 @@ def deep_merge(base: dict, override: dict) -> dict:
     return result
 
 
+# Lines of a failed command's stderr kept in its error, which becomes the run file's failure reason.
+STDERR_TAIL_LINES = 3
+
+
+def stderr_tail(stderr: Optional[str]) -> str:
+    """': <last lines of stderr>' for an error message, or '' when there is none."""
+    lines = [l.strip() for l in (stderr or "").splitlines() if l.strip()]
+    return ": " + " | ".join(lines[-STDERR_TAIL_LINES:]) if lines else ""
+
+
+class CommandFailed(RuntimeError):
+    """A command that exited nonzero; stderr is what it wrote there."""
+
+    def __init__(self, message: str, stderr: Optional[str] = None):
+        super().__init__(message)
+        self.stderr = stderr
+
+
+def _dataset_rows(path: str) -> int:
+    """Return the data rows of a CSV or TSV dataset, as valkey-benchmark reads it.
+
+    The first line is the header and empty lines are skipped. A relative path
+    resolves from the working directory, as --dataset does.
+    """
+    with open(Path.cwd() / path, "rb") as f:
+        next(f, None)
+        return sum(1 for line in f if not line.startswith(b"\n"))
+
+
 class ClientRunner:
     """Run ``valkey-benchmark`` for a given commit and configuration."""
 
@@ -224,7 +253,9 @@ class ClientRunner:
             logging.error(f"Command failed with exit code {e.returncode}: {cmd_str}")
             if e.stderr:
                 logging.error(f"Command stderr: {e.stderr}")
-            raise RuntimeError(f"Command failed: {cmd_str}") from e
+            raise CommandFailed(
+                f"Command failed: {cmd_str}{stderr_tail(e.stderr)}", e.stderr
+            ) from e
         except Exception as e:
             logging.error(f"Unexpected error while running: {cmd_str}")
             raise RuntimeError(f"Unexpected error: {cmd_str}") from e
@@ -339,7 +370,8 @@ class ClientRunner:
         benchmark_args: Optional[List[str]] = None,
         retries: int = 0,
         scenario_id: str = "unknown",
-    ) -> None:
+        dataset: Optional[str] = None,
+    ) -> Optional[float]:
         """Run a sequential write workload to seed the keyspace.
 
         With ``retries`` above zero the loaded key count is checked against
@@ -347,6 +379,10 @@ class ClientRunner:
         again until the target is reached or the attempts are exhausted. A
         nonzero exit counts as a failed attempt in that mode, because
         valkey-benchmark exits nonzero when the server rejects writes.
+
+        ``dataset`` fills the command's ``__field:<column>__`` placeholders
+        from a CSV or TSV file. Returns the client-side requests per second
+        of the last attempt, or None when its output has no CSV row.
         """
         logging.info(f"Populating keyspace using {write_workload}")
 
@@ -361,26 +397,44 @@ class ClientRunner:
         }
         if benchmark_args:
             populate_scenario["benchmark_args"] = benchmark_args
+        if dataset:
+            populate_scenario["dataset"] = dataset
 
         bench_cmd = self._build_benchmark_command(
             populate_scenario, tls=self.tls_mode, seed_val=seed_val
         )
 
         if retries <= 0:
-            self._run(command=bench_cmd, cwd=self.valkey_path, timeout=None)
+            proc = self._run(
+                command=bench_cmd,
+                cwd=self.valkey_path,
+                capture_output=True,
+                timeout=None,
+            )
             logging.info(
                 f"Keyspace populated using {write_workload} with {requests} keys"
             )
-            return
+            return self._client_rps(proc)
 
         target = min(requests, keyspacelen)
         attempts = retries + 1
         count = 0
+        last_error = None
         for attempt in range(1, attempts + 1):
+            proc = None
             try:
-                self._run(command=bench_cmd, cwd=self.valkey_path, timeout=None)
+                proc = self._run(
+                    command=bench_cmd,
+                    cwd=self.valkey_path,
+                    capture_output=True,
+                    timeout=None,
+                )
             except RuntimeError as e:
                 logging.warning(f"Populate attempt {attempt} failed: {e}")
+                # the reason goes into the run file, so it names the error, not the command line and its paths
+                last_error = (
+                    stderr_tail(getattr(e, "stderr", None))[2:] or "exited nonzero"
+                )
 
             count = self._count_loaded_keys()
             if count >= target:
@@ -388,7 +442,7 @@ class ClientRunner:
                     f"Keyspace populated using {write_workload}: "
                     f"{count} keys (target {target})"
                 )
-                return
+                return self._client_rps(proc)
 
             logging.info(
                 f"Populate attempt {attempt}/{attempts} loaded {count} of "
@@ -397,10 +451,20 @@ class ClientRunner:
             if attempt < attempts:
                 time.sleep(POPULATE_RETRY_SLEEP_SECONDS)
 
+        last = f", last attempt: {last_error}" if last_error else ""
         raise RuntimeError(
             f"Populate for scenario {scenario_id!r} reached {count} keys, "
-            f"short of the {target} key target after {attempts} attempts"
+            f"short of the {target} key target after {attempts} attempts{last}"
         )
+
+    def _client_rps(self, proc) -> Optional[float]:
+        """Return the rps of a valkey-benchmark CSV output, or None."""
+        stdout = getattr(proc, "stdout", None)
+        row = self._parse_csv_row(stdout) if isinstance(stdout, str) else None
+        try:
+            return float(row["rps"]) if row else None
+        except (KeyError, ValueError):
+            return None
 
     def _count_loaded_keys(self) -> int:
         """Return the summed DBSIZE across every active server port."""
@@ -440,6 +504,15 @@ class ClientRunner:
             )
             if result:
                 rows = result if isinstance(result, list) else [result]
+                info = self.result_info or {}
+                for key in (
+                    "kind",
+                    "order_slot",
+                    "order_rep",
+                ):  # benchmark.py --build: purpose, slot, rep
+                    if info.get(key) is not None:
+                        for row in rows:
+                            row[key] = info[key]
                 metric_json.extend(rows)
                 invocations.append(
                     {
@@ -998,8 +1071,12 @@ class ClientRunner:
             "group_description": group_description,
         }
         try:
-            # Population failures follow the scenario's normal error policy.
-            populated = self._populate_scenario_keyspace(scenario, seed_val)
+            # Setup, configs and population failures follow the scenario's normal error policy.
+            configured = self._setup_scenario(scenario)
+            populated = {
+                **configured,
+                **(self._populate_scenario_keyspace(scenario, seed_val) or {}),
+            }
             self._run_after_populate(scenario.get("after_populate", []))
 
             self._run_scenario_warmup(scenario, group_id, config_set)
@@ -1114,7 +1191,7 @@ class ClientRunner:
         return None
 
     def _prepare_server_state(self, scenario, config_set):
-        """Clean server state before a scenario runs, then run setup commands.
+        """Clean server state before a scenario runs (its setup commands run in its error policy).
 
         Restart when a launcher is available; otherwise flush the database.
         """
@@ -1127,8 +1204,43 @@ class ClientRunner:
             else:
                 self._flush_database()
 
+    def _setup_scenario(self, scenario) -> dict:
+        """Run a scenario's setup commands, then set its ``configs``; returns what that recorded."""
         for setup_cmd in scenario.get("setup_commands", []):
             self._execute_setup_command(setup_cmd)
+        return self._apply_scenario_configs(scenario.get("configs"))
+
+    def _apply_scenario_configs(self, configs: Optional[dict]) -> dict:
+        """CONFIG SET a scenario's ``configs`` on every active port.
+
+        A config the server does not have is skipped and listed in
+        ``configs_unsupported``, so one scenario file runs against builds with
+        and without a feature. ``config_set_ms`` is the slowest CONFIG SET
+        round trip of each config that was set.
+        """
+        if not configs:
+            return {}
+        unsupported: List[str] = []
+        elapsed: dict = {}
+        for port in self._get_active_ports():
+            client = self._create_client(port)
+            try:
+                for name, value in configs.items():
+                    if not client.config_get(name):
+                        if name not in unsupported:
+                            unsupported.append(name)
+                        continue
+                    start = time.perf_counter()
+                    client.config_set(name, value)
+                    ms = round((time.perf_counter() - start) * 1000, 3)
+                    elapsed[name] = max(ms, elapsed.get(name, 0))
+            finally:
+                client.close()
+        if unsupported:
+            logging.info(
+                f"Not supported by this build, skipped: {', '.join(unsupported)}"
+            )
+        return {"configs_unsupported": unsupported, "config_set_ms": elapsed}
 
     def _draw_scenario_seed(self, scenario, origin_simple):
         """Draw one seed shared by a populate pass and its main run."""
@@ -1157,11 +1269,12 @@ class ClientRunner:
 
         before = self._try_keys_and_used_memory()
         written = self._run_preload(preload_spec) if preload_spec else {}
+        rps = None
         if populate_with:
-            self._run_populate_with(scenario, populate_with, seed_val)
+            rps = self._run_populate_with(scenario, populate_with, seed_val)
         after = self._try_keys_and_used_memory() if before else None
         if not before or not after:
-            return {}
+            return {} if rps is None else {"populate_rps": rps}
 
         keys = after[0] - before[0]
         delta = after[1] - before[1]
@@ -1174,6 +1287,8 @@ class ClientRunner:
             loaded["populate_bytes_per_key"] = round(delta / keys, 1)
         if "expired_members" in written:
             loaded["preload_expired_members"] = written["expired_members"]
+        if rps is not None:
+            loaded["populate_rps"] = rps
         logging.info(f"Populated keyspace: {loaded}")
         return loaded
 
@@ -1292,22 +1407,30 @@ class ClientRunner:
 
     @staticmethod
     def _add_server_measurements(rows, populated: dict, measured: dict) -> None:
-        """Copy populate memory and window throughput onto successful rows."""
+        """Copy populate memory, config results and window throughput onto rows."""
         for row in rows or []:
             if row and row.get("status", "success") == "success":
                 row.update(populated or {})
                 row.update(measured or {})
 
-    def _run_populate_with(self, scenario, populate_with, seed_val) -> None:
-        """Run the scenario's populate_with write workload."""
+    def _run_populate_with(self, scenario, populate_with, seed_val) -> Optional[float]:
+        """Run the scenario's populate_with write workload and return its rps.
+
+        With ``populate_dataset`` every data row of the dataset is written
+        once, whatever the scenario's own ``requests``.
+        """
         keyspacelen_val = scenario.get(
             "keyspacelen", self.config.get("keyspacelen", [1000000])[0]
         )
-        populate_requests = (
-            scenario["requests"]
-            if scenario.get("requests") is not None
-            else keyspacelen_val
-        )
+        dataset = scenario.get("populate_dataset")
+        if dataset:
+            populate_requests = _dataset_rows(dataset)
+        else:
+            populate_requests = (
+                scenario["requests"]
+                if scenario.get("requests") is not None
+                else keyspacelen_val
+            )
         # A mixed parent carries no 'test' or 'command' of its own, so its
         # populate workload runs as a predefined test when it is a single word
         # and as an arbitrary command otherwise.
@@ -1317,7 +1440,7 @@ class ClientRunner:
             workload_key = "test"
         else:
             workload_key = "command"
-        self._populate_keyspace(
+        return self._populate_keyspace(
             workload_key,
             populate_with,
             populate_requests,
@@ -1329,6 +1452,7 @@ class ClientRunner:
             benchmark_args=scenario.get("populate_benchmark_args"),
             retries=scenario.get("populate_retries", 0),
             scenario_id=scenario.get("id", "unknown"),
+            dataset=dataset,
         )
 
     def _resolve_effective_profiling(self, scenario):
@@ -1542,6 +1666,14 @@ class ClientRunner:
         test_id = self._scenario_test_id(scenario, group_id)
         try:
             sampler.stop()
+            for key in (
+                "kind",
+                "order_slot",
+                "order_rep",
+            ):  # benchmark.py --build: purpose, slot, rep
+                if (self.result_info or {}).get(key) is not None:
+                    for row in sampler.rows:
+                        row[key] = self.result_info[key]
             append_jsonl(self.results_dir / TIMESERIES_FILENAME, sampler.rows)
         except Exception as e:
             logging.warning(f"Failed to finalize per-second samples for {test_id}: {e}")
@@ -1708,13 +1840,21 @@ class ClientRunner:
 
             for cmd_str in post_commands:
                 logging.info(f"Executing post command: {cmd_str}")
+                # The scenario id tells apart the results of each scenario.
+                entry = {"scenario": scenario["id"]} if "id" in scenario else {}
+                # benchmark.py --build: which slot of the order the result belongs to
+                for key in ("kind", "order_slot", "order_rep"):
+                    if (self.result_info or {}).get(key) is not None:
+                        entry[key] = self.result_info[key]
                 try:
                     result = client.execute_command(*shlex.split(cmd_str))
                     logging.info(f"Post command result: {result}")
-                    results.append({"command": cmd_str, "results": result})
+                    results.append({**entry, "command": cmd_str, "results": result})
                 except Exception as e:
                     logging.warning(f"Failed to execute post command '{cmd_str}': {e}")
-                    results.append({"command": cmd_str, "results": {"error": str(e)}})
+                    results.append(
+                        {**entry, "command": cmd_str, "results": {"error": str(e)}}
+                    )
 
         self._write_post_command_results(results)
 
@@ -1760,7 +1900,7 @@ class ClientRunner:
                 logging.info(f"Setup command result: {result}")
         except Exception as e:
             logging.error(f"Failed to execute setup command '{cmd_str}': {e}")
-            raise
+            raise RuntimeError(f"Setup command {cmd_str!r} failed: {e}") from e
 
     def _run_after_populate(self, steps: list) -> None:
         """Run a scenario's after_populate steps, in order, between the populate pass and the measured run.

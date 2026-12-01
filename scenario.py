@@ -13,7 +13,7 @@ that leg is left out and listed in summary.json.
 
 A cell is the configs that share a root config (the top of their extends chain) and sweep point, so they share a
 data set. Its legs are every build x every config of the cell, and the anchor is the first build on the first
-config given. --order aba runs each cell as A [B1..BK] A ... (matrix_runner.build_sequence); every rep starts the
+config given. --order aba runs each cell as A [B1..BK] A ... (matrix_runner.build_order); every rep starts the
 server, populates and warms up. Each leg writes metrics.json and its vpb-result run file under
 <results-dir>/<build>/<config>/; summary.json lists the order every rep ran in, its pair id and its directory.
 """
@@ -186,7 +186,7 @@ def main(argv=None) -> int:
 
     order = []
     for ci, (cid, legs) in enumerate(runnable):
-        seq = matrix_runner.build_sequence(
+        seq = matrix_runner.build_order(
             legs, ci, args.order, args.reps, args.aba_rounds
         )
         pairs = (

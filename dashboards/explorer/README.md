@@ -12,7 +12,7 @@ both runners:
 
 | Option | Records |
 |---|---|
-| `--data-set` | `official-ci`, `community` (default), `curated:<owner>` or `fork:<owner>/<repo>` |
+| `--data-set` | `official-ci`, `community` (default), `curated:<owner>`, `fork:<owner>/<repo>`, or a published data set name (below) |
 | `--ref` | the branch or tag of the commits (`benchmark.py`; defaults to a `--commits` value that is not a SHA, else the checkout's branch) |
 | `--server-ssh` | the ssh target of a server on another host, so its host facts and binary are read there (`benchmark.py`; `matrix_runner.py` uses `--server-host`) |
 | `--server-instance-type` | the type of a server on another host when it cannot be read there (`benchmark.py`) |
@@ -56,15 +56,78 @@ python -m dashboards.explorer check data/ --data-root data/ --metrics metrics.js
 checks the format, the fingerprint and the identifier scan, and with
 `--data-root` that each run sits at `data/<data set>/<run id>.json`.
 
+Each page ends with the VPB commit it was built from.
+
+## Key names
+
+The identifier scan flags any 12-digit number as a possible account id unless
+its whole token is a key name: VPB's own (`keynames.py`), or one the run's
+config declares. A config that writes keys of its own declares them at its top
+level,
+
+```json
+"key_names": {"prefixes": ["k:", "u:"], "index_digits": 12}
+```
+
+and the writer records the declaration as `run.key_names` in each run file. A
+prefix no one declared stays flagged, and a declared prefix that names an
+identifier (`account:`, `id:`, `owner:` ...) is refused. Run files written
+before the declaration get it with
+`python vpb_result.py rewrite out/ <run files> --key-names <config>`, which
+keeps their run ids.
+
+## Links
+
+The selection is in the URL, so a page opens where a link says:
+
+| Link | Opens |
+|---|---|
+| `index.html#s=<scenario>&run=<run id>&m=tps` | one run in Single run |
+| `compare.html#a=<run id>&b=<run id>&m=tps` | run B against run A in Compare, any two run files, such as a node against its parent |
+| `compare.html#a=<repo>@<sha>&af=<scenario>&b=<repo>@<sha>&bf=<scenario>` | build B against build A, every run file of each |
+| `history.html#b=<repo>:<ref>&s=<scenario>` | a branch over commits; `<repo>:*releases` for a repo's releases |
+
+`m` is `tps`, `p50`, `p99` or `mem`, and Compare also takes `rel` and `abs` for the bar.
+
+## Publishing
+
+```
+python -m dashboards.explorer publish --dataset <data set> --repo <results checkout> <run files...>
+```
+
+checks the run files as they will be published, with `run.data_set` set to the
+data set, and stops before writing anything when one fails the format, the
+fingerprint or the identifier scan (host ids, addresses, instance and account
+ids, local paths, private project names). It then brings the checkout up to
+its remote branch (fast-forward only), copies the files to
+`data/<data set>/<run id>.json`, commits with a sign-off, pushes that commit
+by its SHA to `--branch` (default `seed`, the branch the site is built from)
+and prints the explorer links to the runs. A run already published unchanged
+is skipped, and a different run under the same id is refused. `--no-push`
+commits only.
+
+Data set names:
+
+| Runs | Name |
+|---|---|
+| a lineage node | `lineage-<lineage>-<node>-<screen\|certify>-<date>` |
+| a pull request | `pr-<repo>-<number>-<date>` |
+| a version matrix | `version-matrix-<span>-<date>` |
+
+lowercase, with the date as `YYYY-MM-DD`, for example
+`lineage-intern-017-screen-2026-11-30` or `version-matrix-7.2-9.2-2026-11-25`.
+
 | Path | What it is |
 |---|---|
-| `cli.py` | `build`, `check` |
+| `cli.py` | `build`, `check`, `publish` |
+| `publish.py` | the publish to a results repo |
 | `schema.py` | the `vpb-result` checks |
 | `cells.py` | the metric definitions, the summary of a cell's reps, the merge of two writes of one run |
 | `metrics.json` | the metric definitions and bars |
 | `fingerprint.py`, `fingerprint-fields.json` | the Benchmark Fingerprint and its field spec |
 | `site.py` | writes the site, or the inlined pages |
 | `idscan.py` | the identifier scan |
+| `keynames.py` | VPB's own key names, and the `key_names` declarations of keys a config writes itself |
 | `web/` | the pages: `common.js` and `app.css` shared, one script per template |
 
 Tests: `tests/test_explorer.py` and `tests/test_vpb_result.py`; the template

@@ -15,8 +15,10 @@ For every cell and rep the builds run in rotated order (rep k starts with
 build k mod n), and the server is restarted before each build's turn. With
 ``--order aba`` the first build is the anchor A and the others B1..BK: each
 cell runs A [B1..BK] A [B1..BK] ... with ``--aba-rounds`` groups of B, so
-every B run sits between two A runs; odd cells start with the B group (one
-more B group than A runs), and the order of B1..BK rotates by one each group.
+every B run sits between two A runs; with more than one B group, odd cells start
+with the B group (one
+more B group than A runs); with one group (certification) every cell is A B A.
+The order of B1..BK rotates by one each group.
 Every run is a full rep: server restart, preload, and the load's warm-up
 before the window. A rep:
 
@@ -117,7 +119,7 @@ class Conn:
     """A minimal RESP2 client, enough for INFO, PING, CONFIG and CLUSTER."""
 
     def __init__(
-        self, host: str, port: int, timeout: float = 10, password: Optional[str] = None
+        self, host: str, port: int, timeout: float = 30, password: Optional[str] = None
     ):
         self.sock = socket.create_connection((host, port), timeout=timeout)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -203,10 +205,25 @@ def window_throughput(first: Dict[str, str], second: Dict[str, str]) -> Dict[str
         for cmd, n in sorted(after.items())
         if cmd not in RUNNER_COMMANDS and n > before.get(cmd, 0)
     }
+    ops = sum(by_command.values())
+    cpu_s = None
+    if "used_cpu_user" in first and "used_cpu_user" in second:
+        cpu_s = sum(
+            float(second[k]) - float(first[k])
+            for k in ("used_cpu_user", "used_cpu_sys")
+        )
     return {
-        "server_ops_s": round(sum(by_command.values()), 2),
+        "server_ops_s": round(ops, 2),
         "by_command": by_command,
         "seconds": round(seconds, 3),
+        # server process CPU (all threads) in the window: seconds of CPU per
+        # second, and microseconds of CPU per operation
+        "server_cpu_s_per_s": round(cpu_s / seconds, 4) if cpu_s is not None else None,
+        "server_cpu_us_per_op": (
+            round(cpu_s * 1e6 / (ops * seconds), 4)
+            if cpu_s is not None and ops > 0
+            else None
+        ),
         "errors": int(second.get("total_error_replies", 0))
         - int(first.get("total_error_replies", 0)),
     }
@@ -405,39 +422,6 @@ def write_preload(spec: Dict[str, Any], gen: generators.Generator, path: Path) -
 
 
 # ---------------------------------------------------------------- the runner
-def build_sequence(builds: List[Any], ci: int, order: str, reps: int, aba_rounds: int):
-    """[(slot, build, rep)] for cell number ci, in run order. A build is a tuple whose first item is its label.
-
-    rotate: every build once per rep, rep k starting with build k mod n. aba: the first build is the anchor A and
-    the others B1..BK; the cell runs A [B1..BK] A ... with aba_rounds groups of B, odd cells start with the B group,
-    and the order of B1..BK rotates by one each group.
-    """
-    if order != "aba":
-        out = []
-        for rep in range(reps):
-            k = rep % len(builds)
-            rotated = builds[k:] + builds[:k]
-            out += [(slot, b, rep) for slot, b in enumerate(rotated)]
-        return out
-    a, bs = builds[0], builds[1:]
-    units, g = [], 0
-    start_b = ci % 2 == 1
-    for i in range(2 * aba_rounds + 1):
-        if (i % 2 == 0) != start_b:
-            units.append([a])
-        else:
-            k = g % len(bs)
-            units.append(bs[k:] + bs[:k])
-            g += 1
-    count, out = {}, []
-    for unit in units:
-        for b in unit:
-            rep = count.get(b[0], 0)
-            count[b[0]] = rep + 1
-            out.append((len(out), b, rep))
-    return out
-
-
 class Runner:
     def __init__(self, cfg: Dict[str, Any], args: argparse.Namespace):
         self.cfg, self.args = cfg, args
@@ -529,6 +513,10 @@ class Runner:
             "--save", "", "--appendonly", "no",
             "--io-threads", str(cell["io_threads"]),
         ]  # fmt: skip
+        # start-only settings from the config, such as tcp-backlog (CONFIG SET cannot change it): with
+        # Valkey's default backlog of 511, thousands of clients connecting at once overflow the accept
+        # queue on a busy server, and the dropped connects retry for seconds past the window
+        args += [str(a) for a in self.cfg.get("server_args", [])]
         if cell["cluster_mode"]:
             # announce the address clients use, or CLUSTER SLOTS gives them none
             args += ["--cluster-enabled", "yes", "--cluster-config-file", f"nodes-{self.port}.conf",
@@ -632,14 +620,16 @@ class Runner:
         return keys
 
     # ---- measurements
-    def info(self) -> Dict[str, str]:
-        c = self.conn()
+    def info(self, c: Optional[Conn] = None) -> Dict[str, str]:
+        own = c is None
+        c = c or self.conn()
         try:
             return parse_info(
-                c.call("INFO", "server", "clients", "stats", "commandstats")
+                c.call("INFO", "server", "clients", "stats", "cpu", "commandstats")
             )
         finally:
-            c.close()
+            if own:
+                c.close()
 
     def proc_stat(self, host: Host) -> Tuple[int, int]:
         rc, out, _ = host.run("cat /proc/stat", timeout=10)
@@ -724,6 +714,7 @@ class Runner:
             "generator": cell["generator"],
             "point": cell["point"],
             "window_order_slot": slot,
+            "kind": getattr(self.args, "kind", "other"),
             "window_rtt_ms": self.rtt_ms,
         }
         self.stop_server()
@@ -776,20 +767,24 @@ class Runner:
                 threading.Thread(target=drive, args=(i, h))
                 for i, h in enumerate(self.gen_hosts)
             ]
+            # the window readings use one connection opened before the load: at io-threads 1 with
+            # thousands of clients a new connection waits behind them in the accept queue
+            ic = self.conn()
             t0 = time.time()
             for t in threads_:
                 t.start()
             w0, w1 = cell["window"]
             time.sleep(max(0.0, t0 + w0 - time.time()))
-            info0, cpu0 = self.info(), {
+            info0, cpu0 = self.info(ic), {
                 h.target: self.proc_stat(h) for h in self.gen_hosts
             }
             time.sleep(max(0.0, t0 + w1 - time.time()))
-            info1, cpu1 = self.info(), {
+            info1, cpu1 = self.info(ic), {
                 h.target: self.proc_stat(h) for h in self.gen_hosts
             }
             for t in threads_:
                 t.join()
+            ic.close()
             through = window_throughput(info0, info1)
             connected = int(info1.get("connected_clients", 0)) - 1  # minus this reading
             busy = {h: busy_pct(cpu0[h], cpu1[h]) for h in cpu0}
@@ -814,6 +809,8 @@ class Runner:
                     "max_ms": worst("max_ms"),
                     "window_ops_by_command": through["by_command"],
                     "window_seconds": through["seconds"],
+                    "server_cpu_s_per_s": through["server_cpu_s_per_s"],
+                    "server_cpu_us_per_op": through["server_cpu_us_per_op"],
                     "window_error_replies": through["errors"],
                     "window_connected_clients": connected,
                     "window_planned_connections": cell["connections"],
@@ -952,6 +949,13 @@ class Runner:
             "gates": self.gates,
             "verdict_rules": self.rules,
             "cells": len(cells),
+            "kind": self.args.kind,
+            "order": getattr(self.args, "order", "rotate"),
+            "aba_rounds": (
+                self.args.aba_rounds
+                if getattr(self.args, "order", "rotate") == "aba"
+                else None
+            ),
         }
         (self.out / "manifest.json").write_text(
             json.dumps(self.manifest, indent=1) + "\n"
@@ -985,7 +989,7 @@ class Runner:
 
     def sequence(self, ci: int):
         """[(slot, (label, sha, binary), rep)] for cell number ci, in run order."""
-        return build_sequence(
+        return build_order(
             self.builds,
             ci,
             getattr(self.args, "order", "rotate"),
@@ -1069,6 +1073,43 @@ class Runner:
         return out
 
 
+def build_order(builds: List[Any], ci: int, order: str, reps: int, aba_rounds: int):
+    """[(slot, build, rep)] for cell (or unit) number ci, in run order; rep counts from 0 per build.
+
+    rotate: every build once per rep, rep k starting with build k mod n. aba: the first build is the
+    anchor A, the others B1..BK: A [B1..BK] A ... with aba_rounds groups of B, so every B run sits
+    between two A runs; with more than one B group odd cells start with the B group, with one
+    (certification) every cell is A B A; B1..BK rotate by one each group.
+    benchmark.py orders scenario configs' test groups with it too."""
+    if order != "aba":
+        out = []
+        for rep in range(reps):
+            k = rep % len(builds)
+            rotated = builds[k:] + builds[:k]
+            out += [(slot, b, rep) for slot, b in enumerate(rotated)]
+        return out
+    a, bs = builds[0], builds[1:]
+    if not bs:
+        raise SystemExit("--order aba needs an anchor --build and at least one more")
+    units, g = [], 0
+    # certification (one B group) always starts with A, so every cell has two A runs: A B A
+    start_b = ci % 2 == 1 and aba_rounds > 1
+    for i in range(2 * aba_rounds + 1):
+        if (i % 2 == 0) != start_b:
+            units.append([a])
+        else:
+            k = g % len(bs)
+            units.append(bs[k:] + bs[:k])
+            g += 1
+    count, out = {}, []
+    for unit in units:
+        for b in unit:
+            rep = count.get(b[0], 0)
+            count[b[0]] = rep + 1
+            out.append((len(out), b, rep))
+    return out
+
+
 def parse_build(text: str) -> Tuple[str, str, str]:
     label, _, rest = text.partition("=")
     sha, _, path = rest.partition(":")
@@ -1091,7 +1132,8 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         "--build",
         action="append",
         default=[],
-        help="label=sha:path to valkey-server on the server host; the first is the baseline",
+        help="label=sha:path to valkey-server on the server host; the first is the baseline "
+        "(scenario configs: the build's tree is the binary's ../..)",
     )
     p.add_argument(
         "--server-host", default="local", help="ssh target of the server host, or local"
@@ -1143,6 +1185,12 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         type=int,
         default=3,
         help="B groups per cell with --order aba (3 for a screen, 1 for certification)",
+    )
+    p.add_argument(
+        "--kind",
+        choices=("screen", "certify", "recheck", "other"),
+        default="other",
+        help="what the run is for, recorded in manifest.json and on every metrics row",
     )
 
 

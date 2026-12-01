@@ -35,6 +35,8 @@ import copy
 import time
 from typing import Any, Dict, List
 
+from dashboards.explorer import keynames
+
 # Layout -> (placeholders the template may use, what -r counts).
 LAYOUTS = {
     # One set; reads and writes address its members.
@@ -78,7 +80,7 @@ ROLE_DIGITS = {
     "expired": "5",
 }
 
-INDEX_DIGITS = 12
+INDEX_DIGITS = keynames.INDEX_DIGITS
 
 SHAPE_KEYS = {
     "members",
@@ -246,7 +248,7 @@ def build_preload(
     """Return the preload keyspaces for one layout, shape and TTL mix."""
     members, toggles = shape["members"], shape.get("toggles", 0)
     member = _member_prefix(shape, "member")
-    a, b = f"{key_prefix}a:", f"{key_prefix}b:"
+    a, b = (keynames.set_side(key_prefix, s) for s in keynames.SET_KEY_SIDES)
     toggle_ttl = {"seconds": ttl_seconds} if command.get("toggle_ttl") else None
     if layout == "one":
         return [_keyspace(a, 1, [_group(member, members, ttl=ttl)], shape)]
@@ -284,7 +286,7 @@ def build_expired_preload(
     live = members - expired
     m, e = _member_prefix(shape, "member"), _member_prefix(shape, "expired")
     gone = {"seconds": ttl_seconds, "expired": True}
-    a, b = f"{key_prefix}a:", f"{key_prefix}b:"
+    a, b = (keynames.set_side(key_prefix, s) for s in keynames.SET_KEY_SIDES)
 
     def ks(prefix, sets, live_start=0, expired_start=0):
         groups = [_group(m, live, live_start), _group(e, expired, expired_start, gone)]
@@ -305,10 +307,10 @@ def _placeholders(shape: dict, key_prefix: str, ttl_seconds: int, now: int) -> d
     first = "0" * INDEX_DIGITS
     rand = "__rand_int__"
     return {
-        "key": f"{key_prefix}a:{first}",
-        "key2": f"{key_prefix}b:{first}",
+        "key": keynames.set_side(key_prefix, keynames.SET_KEY_SIDES[0]) + first,
+        "key2": keynames.set_side(key_prefix, keynames.SET_KEY_SIDES[1]) + first,
         "dest": f"{key_prefix}dest",
-        "rand_key": f"{key_prefix}a:{rand}",
+        "rand_key": keynames.set_side(key_prefix, keynames.SET_KEY_SIDES[0]) + rand,
         "member": _member_prefix(shape, "member") + rand,
         "toggle": _member_prefix(shape, "toggle") + rand,
         "new_member": _member_prefix(shape, "new_member") + rand,
@@ -358,7 +360,7 @@ def compile_set_matrix(matrix: Dict[str, Any], now: int = None) -> List[dict]:
     clients = matrix.get("clients", 50)
     pipelines = matrix.get("pipelines", [1])
     ttl_seconds = matrix.get("ttl_seconds", 100000000)
-    key_prefix = matrix.get("key_prefix", "set:")
+    key_prefix = matrix.get("key_prefix", keynames.SET_KEY_PREFIX)
 
     for name, cmd in matrix["commands"].items():
         unknown = sorted(set(cmd) - COMMAND_KEYS)

@@ -2,6 +2,7 @@
 """Command-line interface to run Valkey benchmarks."""
 
 import argparse
+import copy
 import json
 import logging
 import platform
@@ -34,6 +35,7 @@ from set_matrix import compile_set_matrix
 import config_loader
 import matrix_runner
 import vpb_result
+from dashboards.explorer import keynames
 from utils.cpu_utils import (
     parse_core_range,
     calculate_server_cpu_ranges,
@@ -77,6 +79,7 @@ OPTIONAL_CONF_KEYS = [
     "custom-server-configs",
     "custom-server-config-file",
     "build_args",
+    "key_names",
 ]
 
 BUILD_ARG_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
@@ -115,6 +118,7 @@ POPULATE_OPTION_KEYS = (
     "populate_clients",
     "populate_benchmark_args",
     "populate_retries",
+    "populate_dataset",
 )
 
 
@@ -471,6 +475,8 @@ def compile_simple_config(cfg: dict) -> None:
 
 def validate_config(cfg: dict) -> None:
     """Validate config (commands, set_matrix or test_groups format)."""
+    if "key_names" in cfg:
+        cfg["key_names"] = keynames.declaration(cfg["key_names"])
     if "scenarios" in cfg and "test_groups" not in cfg:
         cfg["test_groups"] = [{"scenarios": cfg["scenarios"]}]
         del cfg["scenarios"]
@@ -744,6 +750,16 @@ def _validate_populate_options(scenario: dict, location: str) -> None:
         _validate_non_negative_int(
             scenario["populate_retries"], f"{location}.populate_retries"
         )
+    if "populate_dataset" in scenario:
+        dataset = scenario["populate_dataset"]
+        if not isinstance(dataset, str) or not dataset:
+            raise ValueError(f"{location} 'populate_dataset' must be a non-empty path")
+        populate_with = scenario["populate_with"]
+        if not isinstance(populate_with, str) or len(populate_with.split()) < 2:
+            raise ValueError(
+                f"{location} 'populate_dataset' needs a command populate_with, "
+                "since a predefined test has no __field:<column>__ placeholders"
+            )
     _validate_benchmark_args(scenario, location, key="populate_benchmark_args")
 
 
@@ -792,11 +808,21 @@ def _sampling_reads_info(cfg: dict) -> bool:
 
 
 def _validate_server_measurement_keys(scenario: dict, location: str, cfg: dict) -> None:
-    """Validate requires_commands, preload, window and check_after_run."""
+    """Validate requires_commands, configs, preload, window and check_after_run."""
     if "requires_commands" in scenario:
         _validate_string_list(
             scenario["requires_commands"], f"{location}.requires_commands"
         )
+    if "configs" in scenario:
+        configs = scenario["configs"]
+        if not isinstance(configs, dict) or not all(
+            isinstance(k, str) and isinstance(v, (str, int)) and not isinstance(v, bool)
+            for k, v in configs.items()
+        ):
+            raise ValueError(
+                f"{location} 'configs' must map config names to string or "
+                "integer values"
+            )
     if "preload" in scenario:
         preload.validate(scenario["preload"], f"{location}.preload")
     if "check_after_run" in scenario and not isinstance(
@@ -972,12 +998,134 @@ def run_benchmark_matrix(
             module_commit_timestamp,
         )
 
-    # Cleanup
-    if not args.use_running_server:
-        if args.valkey_path:
-            builder.terminate_valkey()
-        else:
-            builder.terminate_and_clean_valkey()
+    # Cleanup: each pass's launcher has already stopped the servers it started
+    if not args.use_running_server and not args.valkey_path:
+        builder.clean_valkey()
+
+
+def selected_groups(cfg: dict) -> list:
+    """The ids of cfg's test groups that --groups and --scenarios leave something to run in, in order."""
+    groups = cfg.get("groups_to_run")
+    scenarios = cfg.get("scenario_filter")
+    return [
+        g.get("group")
+        for g in cfg.get("test_groups", [])
+        if (not groups or g.get("group") in groups)
+        and any(
+            not scenarios or s.get("id") in scenarios for s in g.get("scenarios", [])
+        )
+    ]
+
+
+def order_pairs(seq, anchor: str, prefix: str) -> list:
+    """Pair ids for build_order's slots: each run of the anchor pairs with the group of other builds
+    that follows it, so reps made back to back share an id (a cell that starts with the others gives
+    that first group id 0)."""
+    out, k = [], 0
+    for _, (label, _, _), _ in seq:
+        k += label == anchor
+        out.append(f"{prefix}{k}")
+    return out
+
+
+def run_build_order(cfg: dict, args: argparse.Namespace, module_path=None) -> None:
+    """A scenario config run over several builds (--build label=sha:path, the first the anchor).
+
+    Each selected test group is one unit: its load and every scenario after it, so each scenario runs
+    on the state the whole config gives it. Units run one after another; within a unit the builds run
+    in matrix_runner.build_order (--order rotate with --runs reps, or aba with --aba-rounds groups),
+    and every slot is one benchmark run of one build on a fresh server, with the reload and warm-up its
+    scenarios set. A build's tree is its binary's ../..; its label is the run file's ref. Each build
+    keeps one run file in <results-dir>/<sha>/vpb-runs/, whose reps carry pair ids: an anchor run and
+    the runs right after it share one. <results-dir>/order.json records every invocation (its attempt,
+    kind, order, rounds or reps, builds, groups and scenarios), every build, and every slot's unit, build,
+    rep, pair, attempt and times; its top-level kind, order, aba_rounds and reps are the first
+    invocation's (the primary pass), so a rerun in another scheme never changes them. --kind, the slot
+    and the rep are also on every metrics row and post command result. A later invocation with the same
+    --results-dir adds its slots as the next attempt and continues each build's rep numbers in each
+    group, as its run files do.
+    """
+    builds = [matrix_runner.parse_build(b) for b in args.build]
+    anchor = builds[0][0]
+    order = getattr(args, "order", "rotate")
+    rounds = getattr(args, "aba_rounds", 3)
+    out = Path(args.results_dir)
+    old = (
+        json.loads((out / "order.json").read_text())
+        if (out / "order.json").exists()
+        else {}
+    )
+    attempt = 1 + max((s.get("attempt", 1) for s in old.get("slots", [])), default=0)
+    done = {}
+    for s in old.get("slots", []):
+        done[(s["unit"], s["build"])] = max(
+            done.get((s["unit"], s["build"]), 0), s["rep"]
+        )
+    scheme = {
+        "kind": getattr(args, "kind", "other"),
+        "order": order,
+        "aba_rounds": rounds if order == "aba" else None,
+        "reps": args.runs if order != "aba" else None,
+    }
+    invocation = {
+        "attempt": attempt,
+        **scheme,
+        "builds": [b[0] for b in builds],
+        "groups": selected_groups(cfg),
+        "scenarios": (
+            sorted(cfg["scenario_filter"]) if cfg.get("scenario_filter") else None
+        ),
+        "started": vpb_result.now(),
+        "finished": None,
+    }
+    known = {b["label"]: b for b in old.get("builds", [])}
+    for label, sha, _ in builds:
+        known.setdefault(label, {"label": label, "sha": sha})
+    # the top-level scheme is the first invocation's (the primary pass); every invocation, reruns with another
+    # scheme included, is in invocations, and each slot names its attempt
+    manifest = {
+        **({k: old[k] for k in scheme} if old else scheme),
+        "config": old.get("config", str(args.config)),
+        "builds": list(known.values()),
+        "invocations": old.get("invocations", []) + [invocation],
+        "slots": old.get("slots", []),
+    }
+    for ci, gid in enumerate(selected_groups(cfg)):
+        seq = matrix_runner.build_order(builds, ci, order, args.runs, rounds)
+        prefix = f"{args.pair_id}." if getattr(args, "pair_id", None) else ""
+        for (slot, (label, sha, binary), rep), pair in zip(
+            seq, order_pairs(seq, anchor, f"{prefix}g{gid}.")
+        ):
+            run_args = copy.copy(args)
+            run_args.valkey_path = Path(binary).resolve().parent.parent
+            run_args.runs = 1
+            run_args.pair_id = pair
+            run_args.order_slot = slot
+            run_args.order_rep = done.get((gid, label), 0) + rep + 1
+            run_args.ref = label
+            if attempt > 1:
+                run_args.pair_id = f"{pair}.a{attempt}"
+            rec = {
+                "unit": gid,
+                "slot": slot,
+                "build": label,
+                "sha": sha,
+                "rep": run_args.order_rep,
+                "pair": run_args.pair_id,
+                "attempt": attempt,
+                "started": vpb_result.now(),
+            }
+            print(f"=== group {gid} slot {slot}: {label} rep {run_args.order_rep} ===")
+            run_benchmark_matrix(
+                commit_id=sha,
+                cfg=dict(cfg, groups_to_run={gid}),
+                args=run_args,
+                module_path=module_path,
+            )
+            rec["finished"] = vpb_result.now()
+            manifest["slots"].append(rec)
+            invocation["finished"] = rec["finished"]
+            (out / "order.json").write_text(json.dumps(manifest, indent=1) + "\n")
 
 
 def _resolve_io_threads_list(cfg: dict) -> list:
@@ -1143,6 +1291,9 @@ def _execute_benchmark_run(
                 "server_facts": getattr(args, "server_facts", None),
                 "pair_id": getattr(args, "pair_id", None),
                 "reproduce": getattr(args, "reproduce", None),
+                "kind": getattr(args, "kind", None),
+                "order_slot": getattr(args, "order_slot", None),
+                "order_rep": getattr(args, "order_rep", None),
             },
         )
 
@@ -1282,6 +1433,24 @@ def main() -> None:
         config["groups_to_run"] = set(int(g.strip()) for g in args.groups.split(","))
     if args.scenarios:
         config["scenario_filter"] = set(s.strip() for s in args.scenarios.split(","))
+
+    if args.build:
+        # several builds in one order (--order, --aba-rounds); every slot a fresh server
+        args.results_dir.mkdir(parents=True, exist_ok=True)
+        init_logging(args.results_dir / "logs.txt", args.log_level)
+        for cfg in configs_list:
+            validate_cpu_allocation(cfg)
+            if args.groups:
+                cfg["groups_to_run"] = set(
+                    int(g.strip()) for g in args.groups.split(",")
+                )
+            if args.scenarios:
+                cfg["scenario_filter"] = set(
+                    s.strip() for s in args.scenarios.split(",")
+                )
+            if has_selected_scenarios(cfg):
+                run_build_order(cfg, args, module_path)
+        return
 
     commits = args.commits.copy()
     if args.baseline and args.baseline not in commits:

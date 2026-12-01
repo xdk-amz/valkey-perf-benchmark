@@ -11,13 +11,23 @@ import copy
 import gzip
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from dashboards.explorer import cells, cli, fingerprint, idscan, schema
+from dashboards.explorer import (
+    cells,
+    cli,
+    fingerprint,
+    idscan,
+    keynames,
+    publish,
+    schema,
+    site,
+)
 
 HERE = Path(__file__).resolve().parent
 FIX = HERE / "fixtures" / "explorer"
@@ -176,6 +186,93 @@ def test_idscan_flags_internal_identifiers_and_allows_key_names(tmp_path):
     )
     hits = list(idscan.scan(f))
     assert len(hits) == 2 and "IPv4" in hits[0] and "cloud resource id" in hits[1]
+
+
+def account_hits(tmp_path, texts):
+    """Per text, the 12-digit numbers the scan flags as account ids."""
+    out = []
+    for n, text in enumerate(texts):
+        f = tmp_path / f"t{n}.json"
+        f.write_text(json.dumps({"x": text}))
+        out.append(
+            [h.rsplit(": ", 1)[1] for h in idscan.scan(f) if "cloud account id" in h]
+        )
+    return out
+
+
+def compiled_key_prefixes():
+    """Every key prefix the shipped configs compile to, set and matrix scenarios included."""
+    import benchmark
+    import config_loader
+
+    found = set()
+
+    def walk(o):
+        if isinstance(o, dict):
+            found.update(
+                v for k, v in o.items() if k == "key_prefix" and isinstance(v, str)
+            )
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+
+    root = HERE.parent / "configs"
+    for f in sorted(root.glob("*.json")):
+        walk(benchmark.load_configs(str(f)))
+    for prof in sorted((root / "matrix" / "profiles").glob("*.json")):
+        walk(
+            config_loader.load(
+                str(root / "matrix" / "perf-matrix.json"), profile=prof.stem
+            )
+        )
+    return found
+
+
+def test_idscan_passes_every_key_name_vpb_builds(tmp_path):
+    import generators
+    import preload
+
+    prefixes = compiled_key_prefixes() | set(keynames.KEY_PREFIXES)
+    assert {"set:a:", "set:b:", "key:"} <= prefixes
+    builders = [preload.key_name, generators.get("valkey-benchmark").key_name]
+    indexes = (0, 7, 5110, 99999999, 10**12 - 1)
+    keys = [b(p, i) for p in sorted(prefixes) for b in builders for i in indexes]
+    assert all(k[-keynames.INDEX_DIGITS :].isdigit() for k in keys)
+    assert account_hits(
+        tmp_path, [" ".join(keys), f"SISMEMBER {keys[0]} m000000000007"]
+    ) == [[], []]
+    # a prefix that ends in the separator and could put its index in an account id's place is listed
+    assert {p for p in prefixes if p.endswith(keynames.SEPARATOR)} <= set(
+        keynames.KEY_PREFIXES
+    )
+
+
+def test_idscan_flags_near_misses_of_key_names(tmp_path):
+    texts = {
+        "bare id": "987654321098",
+        "word before": "acct 000000000678",
+        "unknown prefix": "x:123456789012",
+        "one-letter prefix, not VPB's": "OBJECT ENCODING t:000000000678",
+        "another": "g:000000005110",
+        "and another": "s:000099999999",
+        "unknown side": "set:c:000012345678",
+        "account": "account:000012345678",
+        "acct": "acct:000012345678",
+        "id": "id:000012345678",
+        "owner": "owner:000012345678",
+        "aws": "aws:000012345678",
+        "upper case": "SET:A:000012345678",
+        "text before the prefix": "xset:a:000012345678",
+        "segment after the index": "set:a:000012345678:1",
+        "segment before the index": "set:a:1:000012345678",
+        "in a URL": "https://example.invalid/set:a:000012345678",
+        "in an ARN": "arn:aws:iam::000012345678:role/x",
+    }
+    hits = account_hits(tmp_path, list(texts.values()))
+    for (what, text), got in zip(texts.items(), hits):
+        assert got == re.findall(r"\d{12}", text), (what, got)
 
 
 def test_fixtures_hold_no_internal_identifiers(tmp_path):
@@ -819,3 +916,251 @@ def test_history_releases_collect_every_tag_in_version_order(tmp_path):
     assert [x[0] for x in got["ci"]["commits"]] == [
         "6c11c7fb2"
     ]  # a branch is not a release
+
+
+# ---------- publish ----------
+def git(cwd, *args):
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def results_repo(tmp_path):
+    """A results repo as a bare remote with a seed branch, and a checkout of it."""
+    bare, work = tmp_path / "remote.git", tmp_path / "results"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "seed", str(bare)], check=True)
+    subprocess.run(
+        ["git", "clone", "-q", str(bare), str(work)], check=True, capture_output=True
+    )
+    git(work, "config", "user.name", "t")
+    git(work, "config", "user.email", "t@example.invalid")
+    git(work, "checkout", "-q", "-b", "seed")
+    (work / "metrics.json").write_text(
+        json.dumps({"schema": "vpb-metrics", "metrics": cells.METRICS})
+    )
+    git(work, "add", "metrics.json")
+    git(work, "commit", "-q", "-m", "seed")
+    git(work, "push", "-q", "origin", "seed")
+    return bare, work
+
+
+LINEAGE = "lineage-intern-017-screen-2026-11-30"
+
+
+def test_named_data_sets():
+    for ok in (LINEAGE, "lineage-superset-jobs-g3-certify-2026-12-01", "pr-valkey-4959-2026-11-30",
+               "version-matrix-7.2-9.2-2026-11-25"):  # fmt: skip
+        assert schema.NAMED_DATA_SET.match(ok) and schema.DATA_SET.match(ok), ok
+        assert schema.data_set_dir(ok) == ok
+    for bad in ("lineage-intern-017-2026-11-30", "pr-valkey-2026-11-30", "version-matrix-2026-11-25",
+                "Lineage-a-screen-2026-11-30", "lineage-a-screen-2026-11-30/x", "curated:xdk-amz"):  # fmt: skip
+        assert not schema.NAMED_DATA_SET.match(bad), bad
+
+
+def test_idscan_rejects_private_project_names(tmp_path):
+    import base64
+
+    words = base64.b64decode("cmF0YXRvc2tyIG9mZmJlbmNo").decode().split()
+    f = tmp_path / "x.json"
+    f.write_text(
+        json.dumps(
+            {
+                "a": f"{words[0].upper()}-matrix",
+                "b": f"x{words[1]}y",
+                "c": words[0][:-1],
+            }
+        )
+    )
+    hits = list(idscan.scan(f))
+    assert [h.split(": ", 1)[1] for h in hits] == [
+        f"private project name: {words[0].upper()}",
+        f"private project name: {words[1]}",
+    ]
+
+
+def test_publish_checks_copies_commits_and_pushes(tmp_path):
+    bare, work = results_repo(tmp_path)
+    runs = [unzip(CI1, tmp_path), unzip(CI9, tmp_path)]
+    assert (
+        cli.main(
+            ["publish", "--dataset", LINEAGE, "--repo", str(work), *map(str, runs)]
+        )
+        == 0
+    )
+    head = git(bare, "rev-parse", "seed")
+    assert git(work, "rev-parse", "HEAD") == head and "Signed-off-by: t" in git(
+        bare, "log", "-1", "--format=%B", "seed"
+    )
+    files = git(bare, "ls-tree", "-r", "--name-only", "seed").split()
+    assert sorted(files) == [
+        "data/" + LINEAGE + "/" + i + ".json" for i in sorted([CI1_ID, CI9_ID])
+    ] + ["metrics.json"]
+    doc = json.loads((work / "data" / LINEAGE / f"{CI1_ID}.json").read_text())
+    assert doc["run"]["data_set"] == LINEAGE and schema.check_doc(doc, "x") == []
+    assert doc["run"]["fingerprint"]["hash"] == load(CI1)["run"]["fingerprint"]["hash"]
+    assert (
+        cli.main(["check", str(work / "data"), "--data-root", str(work / "data")]) == 0
+    )
+    # the same runs again: nothing new, no commit
+    out = publish.publish(runs, LINEAGE, work)
+    assert (out["written"], out["commit"], len(out["unchanged"])) == ([], None, 2)
+    assert out["links"][-1].endswith(f"compare.html#a={CI1_ID}&b={CI9_ID}")
+    assert git(bare, "rev-parse", "seed") == head
+
+
+@pytest.mark.parametrize(
+    "what",
+    ["address", "dataset", "not a run", "changed run", "in another data set"],
+)
+def test_publish_refuses_and_writes_nothing(tmp_path, what):
+    bare, work = results_repo(tmp_path)
+    f, ds = unzip(CI1, tmp_path), LINEAGE
+    if what == "address":
+        doc = load(CI1)
+        doc["run"]["reproduce"] += " --target-ip 10.1.2.3"
+        f.write_text(json.dumps(doc))
+    elif what == "dataset":
+        ds = "community"
+    elif what == "not a run":
+        f.write_text("[]")
+    elif what == "changed run":
+        assert publish.publish([f], ds, work)["pushed"]
+        doc = load(CI1)
+        doc["run"]["reproduce"] += " --runs 2"
+        f.write_text(json.dumps(doc))
+    else:
+        assert publish.publish([f], "pr-valkey-4959-2026-11-30", work)["pushed"]
+    head = git(bare, "rev-parse", "seed")
+    assert cli.main(["publish", "--dataset", ds, "--repo", str(work), str(f)]) == 1
+    assert (
+        git(bare, "rev-parse", "seed") == head
+        and git(work, "status", "--porcelain") == ""
+    )
+
+
+def test_publish_without_push_commits_only(tmp_path):
+    bare, work = results_repo(tmp_path)
+    head = git(bare, "rev-parse", "seed")
+    out = publish.publish([unzip(CI1, tmp_path)], LINEAGE, work, push=False)
+    assert out["commit"] == git(work, "rev-parse", "HEAD") and not out["pushed"]
+    assert git(bare, "rev-parse", "seed") == head
+
+
+def test_pages_name_the_vpb_commit_they_were_built_from(tmp_path):
+    out = tmp_path / "site"
+    assert cli.main(["build", str(unzip(CI1, tmp_path)), "--out", str(out)]) == 0
+    repo, sha = site.pin()
+    for p in ("index.html", "compare.html", "history.html"):
+        page = (out / p).read_text()
+        assert (
+            f'href="https://github.com/{repo}/commit/{sha}"' in page
+            and page.count('class="pin"') == 1
+        )
+    assert (
+        cli.main(
+            [
+                "build",
+                str(unzip(CI1, tmp_path)),
+                "--out",
+                str(tmp_path / "i"),
+                "--inline",
+            ]
+        )
+        == 0
+    )
+    assert sha[:9] in (tmp_path / "i" / "compare.html").read_text()
+
+
+# ---------- declared key names ----------
+DECLARED = {"prefixes": ["t:", "g:", "set:x:"], "index_digits": 12}
+
+
+def declaring(doc, run_id, key_names, text):
+    """A copy of a run that declares key_names and names text in its reproduce command."""
+    d = copy.deepcopy(doc)
+    d["run"]["id"] = run_id
+    d["run"]["key_names"] = key_names
+    d["run"]["reproduce"] += " " + text
+    return schema.finish(d)
+
+
+def test_a_declaration_is_checked():
+    assert keynames.declaration(None) is None
+    assert keynames.declaration({"prefixes": ["t:", "t:", "g:"]}) == {
+        "prefixes": ["g:", "t:"],
+        "index_digits": 12,
+    }
+    for bad in ([], {"prefixes": []}, {"prefixes": ["t"]}, {"prefixes": ["t:x"]}, {"prefixes": ["account:"]},
+                {"prefixes": ["set:id:"]}, {"prefixes": ["Owner:"]}, {"prefixes": ["a b:"]}, {"prefixes": [3]},
+                {"prefixes": ["t:"], "index_digits": True}, {"prefixes": ["t:"], "index_digits": 0},
+                {"prefixes": ["t:"], "width": 12}):  # fmt: skip
+        with pytest.raises(ValueError):
+            keynames.declaration(bad)
+
+
+def test_idscan_passes_only_what_a_run_file_declares(tmp_path):
+    text = ("OBJECT ENCODING t:000000000678 g:000000005110 set:x:000000000001 | q:000000000678 "
+            "account:000012345678 987654321098")  # fmt: skip
+    doc = declaring(load(CI1), "r-declared", DECLARED, text)
+    assert (
+        schema.check_doc(doc, "x") == []
+        and doc["run"]["key_names"]["index_digits"] == 12
+    )
+    f = tmp_path / "declared.json"
+
+    def hits(d):
+        f.write_text(json.dumps(d))
+        return [h.rsplit(": ", 1)[1] for h in idscan.scan(f) if "account id" in h]
+
+    assert hits(doc) == ["000000000678", "000012345678", "987654321098"]
+    # a declared prefix with another width: flagged
+    narrow = declaring(load(CI1), "r-narrow", dict(DECLARED, index_digits=10), text)
+    assert len(hits(narrow)) == 6
+    # the same text in a run that declares nothing, or a file that is no run: every one flagged
+    for other in (declaring(load(CI1), "r-none", None, text), {"x": text}):
+        assert len(hits(other)) == 6
+    # a declaration of an identifier prefix is refused by check and ignored by the scan
+    bad = declaring(
+        load(CI1), "r-bad", {"prefixes": ["account:"]}, "account:000012345678"
+    )
+    f.write_text(json.dumps(bad))
+    assert any("names an identifier" in e for e in schema.check_doc(bad, "x"))
+    assert any("000012345678" in h for h in idscan.scan(f))
+
+
+def test_declared_key_names_pass_build_check_and_publish(tmp_path):
+    doc = declaring(load(CI1), "r-declared", DECLARED, "OBJECT ENCODING t:000000000678")
+    (run,) = write(tmp_path, doc)
+    assert cli.main(["check", str(run)]) == 0
+    for flags in ([], ["--inline"]):
+        assert (
+            cli.main(
+                [
+                    "build",
+                    str(run),
+                    "--out",
+                    str(tmp_path / f"site{len(flags)}"),
+                    *flags,
+                ]
+            )
+            == 0
+        )
+    bare, work = results_repo(tmp_path)
+    assert (
+        cli.main(["publish", "--dataset", LINEAGE, "--repo", str(work), str(run)]) == 0
+    )
+    # without the declaration the same run is refused
+    plain = declaring(load(CI1), "r-plain", None, "OBJECT ENCODING t:000000000678")
+    assert (
+        cli.main(
+            [
+                "publish",
+                "--dataset",
+                LINEAGE,
+                "--repo",
+                str(work),
+                str(write(tmp_path, plain)[0]),
+            ]
+        )
+        == 1
+    )

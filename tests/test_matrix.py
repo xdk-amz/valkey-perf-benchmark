@@ -64,6 +64,18 @@ def test_shipped_profiles_compile():
     assert len(smoke) == 22
 
 
+def test_lineage_profiles_compile():
+    quick, cfg = compile_with("lineage-quick")
+    assert len(quick) == 68 and cfg["matrix_run"]["reps"] == 3
+    by = {c["id"]: c for c in quick}
+    assert by["t5-r80w20-p64-iot2"]["io_threads"] == 2
+    assert by["t3-cluster-r80w20-p16-iot8"]["cluster_mode"]
+    steps = {"2c": 2, "4c": 2, "8c": 2, "16c": 4}
+    for step, n in steps.items():
+        cells, _ = compile_with(f"lineage-scaling-{step}")
+        assert len(cells) == n
+
+
 def test_lists_cross_into_cells_with_ids_from_varying_parameters():
     profile = tiny_profile(string={"read_fraction": [0.5, 1.0], "ttl_range": None})
     profile["values"]["pipeline_depth"] = [1, 16]
@@ -336,6 +348,26 @@ def test_window_throughput_excludes_info():
     }
     out = matrix_runner.window_throughput(first, second)
     assert out["server_ops_s"] == 1000.0 and "info" not in out["by_command"]
+    assert out["server_cpu_us_per_op"] is None
+
+
+def test_window_throughput_server_cpu_per_op():
+    first = {
+        "server_time_usec": "1000000",
+        "cmdstat_get": "calls=100",
+        "used_cpu_user": "10.0",
+        "used_cpu_sys": "5.0",
+    }
+    second = {
+        "server_time_usec": "3000000",
+        "cmdstat_get": "calls=2100",
+        "used_cpu_user": "11.5",
+        "used_cpu_sys": "5.5",
+    }
+    out = matrix_runner.window_throughput(first, second)
+    # 2 s of CPU over 2 s and 2000 ops
+    assert out["server_cpu_s_per_s"] == 1.0
+    assert out["server_cpu_us_per_op"] == 1000.0
 
 
 # ---------------------------------------------------------------- verdicts
@@ -429,3 +461,38 @@ def test_remote_server_needs_a_password(monkeypatch, tmp_path):
     args.target_ip, args.results_dir = "10.0.0.1", str(tmp_path)
     with pytest.raises(SystemExit, match="needs a password"):
         matrix_runner.Runner(cfg, args)
+
+
+def test_server_args_reach_the_server_command(monkeypatch, tmp_path):
+    import argparse
+
+    monkeypatch.setenv(matrix_runner.PASSWORD_ENV, "pw")
+    _, cfg = compile_with(tiny_profile())
+    assert cfg["server_args"] == ["--tcp-backlog", "65535", "--maxclients", "60000"]
+    p = argparse.ArgumentParser()
+    matrix_runner.add_arguments(p)
+    args = p.parse_args(["--build", "a=1:/x"])
+    args.target_ip, args.results_dir = "127.0.0.1", str(tmp_path)
+    r = matrix_runner.Runner(cfg, args)
+    seen = []
+
+    class FakeHost:
+        local = True
+
+        def check(self, cmd, timeout=120, stdin=None):
+            seen.append(cmd)
+            return ""
+
+    class FakeConn:
+        def call(self, *a):
+            return "PONG"
+
+        def close(self):
+            pass
+
+    r.server = FakeHost()
+    monkeypatch.setattr(r, "conn", lambda: FakeConn())
+    monkeypatch.setattr(r, "pin_server", lambda cell: {})
+    cell = {"io_threads": 2, "cluster_mode": False}
+    r.start_server("/x/valkey-server", cell)
+    assert "--tcp-backlog 65535 --maxclients 60000" in seen[0]

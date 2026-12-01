@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import cells, fingerprint
+from . import cells, fingerprint, keynames
 
 SCHEMA = "vpb-result"
 DOC_KEYS = {"schema", "run", "cells"}
@@ -50,8 +50,15 @@ FINGERPRINT_KEYS = {
 }
 SHAPE_KEYS = {"type", "encoding", "size", "size_unit"}
 SUMMARY_KEYS = {"median", "min", "max", "cv"}
+# Published data sets, one directory each: lineage-<lineage>-<node>-<screen|certify>-<date>,
+# pr-<repo>-<number>-<date> and version-matrix-<span>-<date>, lowercase, the date as YYYY-MM-DD.
+NAMED_DATA_SET = re.compile(
+    r"^(?:lineage-[a-z0-9][a-z0-9._-]*-(?:screen|certify)|pr-[a-z0-9][a-z0-9._-]*-\d+"
+    r"|version-matrix-[a-z0-9][a-z0-9._-]*)-\d{4}-\d{2}-\d{2}$"
+)
 DATA_SET = re.compile(
-    r"^(?:official-ci|community|curated:[\w.-]+|fork:[\w.-]+/[\w.-]+)$"
+    r"^(?:official-ci|community|curated:[\w.-]+|fork:[\w.-]+/[\w.-]+)$|"
+    + NAMED_DATA_SET.pattern
 )
 RUN_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -91,9 +98,17 @@ def _keys(obj: Any, want, where: str) -> List[str]:
 
 
 def _check_run(run: Dict[str, Any], name: str) -> List[str]:
-    errors = _keys(run, RUN_KEYS, f"{name} run")
+    # key_names came after the other fields: a run file written before it has none
+    want = RUN_KEYS | (
+        {"key_names"} if isinstance(run, dict) and "key_names" in run else set()
+    )
+    errors = _keys(run, want, f"{name} run")
     if errors:
         return errors
+    try:
+        keynames.declaration(run.get("key_names"))
+    except ValueError as e:
+        errors.append(f"{name}: run.{e}")
     if not RUN_ID.match(str(run["id"])):
         errors.append(f"{name}: run.id {run['id']!r} is not a lowercase id")
     if not DATA_SET.match(str(run["data_set"])):
