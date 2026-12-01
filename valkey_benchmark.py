@@ -85,6 +85,24 @@ def deep_merge(base: dict, override: dict) -> dict:
     return result
 
 
+# Lines of a failed command's stderr kept in its error, which becomes the run file's failure reason.
+STDERR_TAIL_LINES = 3
+
+
+def stderr_tail(stderr: Optional[str]) -> str:
+    """': <last lines of stderr>' for an error message, or '' when there is none."""
+    lines = [l.strip() for l in (stderr or "").splitlines() if l.strip()]
+    return ": " + " | ".join(lines[-STDERR_TAIL_LINES:]) if lines else ""
+
+
+class CommandFailed(RuntimeError):
+    """A command that exited nonzero; stderr is what it wrote there."""
+
+    def __init__(self, message: str, stderr: Optional[str] = None):
+        super().__init__(message)
+        self.stderr = stderr
+
+
 class ClientRunner:
     """Run ``valkey-benchmark`` for a given commit and configuration."""
 
@@ -224,7 +242,9 @@ class ClientRunner:
             logging.error(f"Command failed with exit code {e.returncode}: {cmd_str}")
             if e.stderr:
                 logging.error(f"Command stderr: {e.stderr}")
-            raise RuntimeError(f"Command failed: {cmd_str}") from e
+            raise CommandFailed(
+                f"Command failed: {cmd_str}{stderr_tail(e.stderr)}", e.stderr
+            ) from e
         except Exception as e:
             logging.error(f"Unexpected error while running: {cmd_str}")
             raise RuntimeError(f"Unexpected error: {cmd_str}") from e
@@ -367,7 +387,12 @@ class ClientRunner:
         )
 
         if retries <= 0:
-            self._run(command=bench_cmd, cwd=self.valkey_path, timeout=None)
+            self._run(
+                command=bench_cmd,
+                cwd=self.valkey_path,
+                capture_output=True,
+                timeout=None,
+            )
             logging.info(
                 f"Keyspace populated using {write_workload} with {requests} keys"
             )
@@ -376,11 +401,21 @@ class ClientRunner:
         target = min(requests, keyspacelen)
         attempts = retries + 1
         count = 0
+        last_error = None
         for attempt in range(1, attempts + 1):
             try:
-                self._run(command=bench_cmd, cwd=self.valkey_path, timeout=None)
+                self._run(
+                    command=bench_cmd,
+                    cwd=self.valkey_path,
+                    capture_output=True,
+                    timeout=None,
+                )
             except RuntimeError as e:
                 logging.warning(f"Populate attempt {attempt} failed: {e}")
+                # the reason goes into the run file, so it names the error, not the command line and its paths
+                last_error = (
+                    stderr_tail(getattr(e, "stderr", None))[2:] or "exited nonzero"
+                )
 
             count = self._count_loaded_keys()
             if count >= target:
@@ -397,9 +432,10 @@ class ClientRunner:
             if attempt < attempts:
                 time.sleep(POPULATE_RETRY_SLEEP_SECONDS)
 
+        last = f", last attempt: {last_error}" if last_error else ""
         raise RuntimeError(
             f"Populate for scenario {scenario_id!r} reached {count} keys, "
-            f"short of the {target} key target after {attempts} attempts"
+            f"short of the {target} key target after {attempts} attempts{last}"
         )
 
     def _count_loaded_keys(self) -> int:
@@ -997,7 +1033,9 @@ class ClientRunner:
             "group_description": group_description,
         }
         try:
-            # Population failures follow the scenario's normal error policy.
+            # Setup and population failures follow the scenario's normal error policy.
+            for setup_cmd in scenario.get("setup_commands", []):
+                self._execute_setup_command(setup_cmd)
             populated = self._populate_scenario_keyspace(scenario, seed_val)
 
             self._run_scenario_warmup(scenario, group_id, config_set)
@@ -1112,7 +1150,7 @@ class ClientRunner:
         return None
 
     def _prepare_server_state(self, scenario, config_set):
-        """Clean server state before a scenario runs, then run setup commands.
+        """Clean server state before a scenario runs (its setup commands run in its error policy).
 
         Restart when a launcher is available; otherwise flush the database.
         """
@@ -1124,9 +1162,6 @@ class ClientRunner:
                     self._apply_config_set(config_set)
             else:
                 self._flush_database()
-
-        for setup_cmd in scenario.get("setup_commands", []):
-            self._execute_setup_command(setup_cmd)
 
     def _draw_scenario_seed(self, scenario, origin_simple):
         """Draw one seed shared by a populate pass and its main run."""
@@ -1758,7 +1793,7 @@ class ClientRunner:
                 logging.info(f"Setup command result: {result}")
         except Exception as e:
             logging.error(f"Failed to execute setup command '{cmd_str}': {e}")
-            raise
+            raise RuntimeError(f"Setup command {cmd_str!r} failed: {e}") from e
 
     def _normalize_mixed_configs(self, scenario: dict):
         """Apply inherited parent parameters to mixed children."""
