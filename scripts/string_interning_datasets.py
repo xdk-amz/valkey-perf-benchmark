@@ -2,7 +2,7 @@
 """Write the datasets of configs/string-interning.json and their full potential.
 
 One dataset per benchmark shape of the string-interning requirements, with
-fewer keys so one pass fits in under 10 minutes. Element sizes and sharing
+fewer keys for the default run. Element sizes and sharing
 follow the shapes. Each dataset is a TSV that valkey-benchmark writes one
 command per row through ``populate_dataset``, so hashes and sets grow one
 field or member at a time. Strings are letters only (follower IDs are
@@ -72,6 +72,7 @@ def _kind_stats(counts: Counter) -> dict:
     return {
         "strings": sum(counts.values()),
         "distinct": len(counts),
+        "shared": sum(c for c in counts.values() if c > 1),
         "bytes": sum(c * len(s) for s, c in counts.items()),
         "potential_bytes": _repeat_bytes(counts),
     }
@@ -94,42 +95,50 @@ def _hash_meta(prefix, keys, rows, long_keys):
             "field names": _kind_stats(names),
             "field values": _kind_stats(values),
         },
+        # One copy of a string suffices even when both a field name and a
+        # value contain it. The per-kind counts keep one copy in each role.
+        "cross_kind_bytes": sum(len(s) for s in names if s in values),
         "encodings": {"hashtable": len(long_keys), "listpack": keys - len(long_keys)},
         "sample_keys": sample,
     }
 
 
 def objects(name, keys=100_000):
-    """Fixed-schema objects: 4-12 fields from one 12-name schema, values 1-64 B."""
+    """Fixed-schema objects: the same eight names on every key, unique values."""
     g = Strings(name)
-    schema = g.pool(12, 4, 20)
+    schema = g.pool(8, 4, 20)
     rows = []
     for i in range(keys):
         key = f"o:{i:012d}"
-        for field in schema[: g.r.randint(4, 12)]:
-            rows.append((key, field, g.rnd(g.r.randint(1, 64))))
+        for field in schema:
+            rows.append((key, field, g.unique(1, 64)))
     return ["key", "name", "value"], rows, _hash_meta("o:", keys, rows, set())
 
 
-def field_set_hashes(name, prefix, keys, name_len, value_len, long_share):
+def field_set_hashes(name, prefix, keys, name_len, value_len, wide_values):
     """Hashes over 100 field sets of 20-50 names drawn from a 1,000-name pool.
 
-    The fields of all keys arrive in random order. In ``long_share`` of the
-    field sets the last field holds a value over 64 B, so those keys are
-    hashtables.
+    Wide hashes have a long value on every fifth key. Up to a quarter of
+    their values come from a shared vocabulary. Oversized values stay unique.
     """
     g = Strings(name)
     names = g.pool(1000, *name_len)
     sets = [g.r.sample(names, g.r.randint(20, 50)) for _ in range(100)]
-    long_sets = set(range(round(long_share * len(sets))))
+    vocabulary = g.pool(100, *value_len) if wide_values else []
     rows, long_keys = [], set()
     for i in range(keys):
-        k = g.r.randrange(len(sets))
+        k = i % len(sets)
         key = f"{prefix}{i:012d}"
         for j, field in enumerate(sets[k]):
-            if k in long_sets and j == len(sets[k]) - 1:
-                value = g.rnd(g.r.randint(HASH_MAX_LISTPACK_VALUE + 1, 128))
+            if wide_values and i % 5 == 2 and j == len(sets[k]) - 1:
+                value = g.unique(HASH_MAX_LISTPACK_VALUE + 1, 128)
                 long_keys.add(i)
+            elif wide_values:
+                value = (
+                    g.r.choice(vocabulary)
+                    if len(rows) % 4 == 3
+                    else g.unique(*value_len)
+                )
             else:
                 value = g.rnd(g.r.randint(*value_len))
             rows.append((key, field, value))
@@ -137,14 +146,14 @@ def field_set_hashes(name, prefix, keys, name_len, value_len, long_share):
     return ["key", "name", "value"], rows, _hash_meta(prefix, keys, rows, long_keys)
 
 
-def wide(name):
+def wide(name, keys=50_000):
     """Wide settings or feature hashes: ~13 B names and values."""
-    return field_set_hashes(name, "w:", 50_000, (10, 16), (8, 18), 0.20)
+    return field_set_hashes(name, "w:", keys, (10, 16), (8, 18), True)
 
 
-def features(name):
+def features(name, keys=50_000):
     """Hashed-name feature store: 4 B names, 1-16 B values."""
-    return field_set_hashes(name, "f:", 50_000, (4, 4), (1, 16), 0.0)
+    return field_set_hashes(name, "f:", keys, (4, 4), (1, 16), False)
 
 
 def _set_meta(prefix, sizes, rows, string_sets, sample):
@@ -176,6 +185,7 @@ def tags(name, keys=1_000):
     cum = list(_accumulate(sizes))
     total = cum[-1]
     rows = []
+    sizes = [0] * keys
     placed = 0
     while placed < total:
         member = g.unique(20, 40)
@@ -185,11 +195,27 @@ def tags(name, keys=1_000):
         chosen = set()
         while len(chosen) < min(k, keys):
             chosen.update(g.r.choices(range(keys), cum_weights=cum, k=k - len(chosen)))
-        rows.extend((f"t:{s:012d}", member) for s in chosen)
+        chosen = [s for s in chosen if sizes[s] < 10_000]
+        if len(chosen) < 2:
+            continue
+        for s in chosen:
+            rows.append((f"t:{s:012d}", member))
+            sizes[s] += 1
         placed += len(chosen)
+    # Weighted draws fluctuate around the requested sizes. Top up the
+    # smallest tags with existing IDs, preserving cross-key sharing.
+    short = {f"t:{i:012d}": set() for i, n in enumerate(sizes) if n < 100}
+    for key, member in rows:
+        if key in short:
+            short[key].add(member)
+    for key, members in short.items():
+        while len(members) < 100:
+            _, member = g.r.choice(rows)
+            if member not in members:
+                members.add(member)
+                rows.append((key, member))
+        sizes[int(key[2:])] = 100
     g.r.shuffle(rows)
-    real = Counter(k for k, _ in rows)
-    sizes = [real[f"t:{i:012d}"] for i in range(keys)]
     small = next((i for i, n in enumerate(sizes) if n <= 128), None)
     sample = {"hashtable": f"t:{sizes.index(max(sizes)):012d}"}
     if small is not None:
@@ -230,10 +256,10 @@ def followers(name, keys=10_000, universe=1_000_000):
     string_sets = {
         f"g:{i:012d}" for i, n in enumerate(sizes) if n > SET_MAX_INTSET_ENTRIES
     }
-    sample = {
-        "intset": f"g:{min(i for i, n in enumerate(sizes) if n <= SET_MAX_INTSET_ENTRIES):012d}",
-        "hashtable": f"g:{sizes.index(max(sizes)):012d}",
-    }
+    sample = {}
+    for i, n in enumerate(sizes):
+        encoding = "intset" if n <= SET_MAX_INTSET_ENTRIES else "hashtable"
+        sample.setdefault(encoding, f"g:{i:012d}")
     return ["key", "member"], rows, _set_meta("g:", sizes, rows, string_sets, sample)
 
 
@@ -289,10 +315,15 @@ def cache(name, share, keys=200_000, pool=100):
     def length():
         return max(32, min(4096, round(math.exp(g.r.gauss(math.log(230), 0.85)))))
 
-    repeated = [g.rnd(length()) for _ in range(pool)]
+    def unique_value():
+        n = length()
+        return g.unique(n, n)
+
+    repeated = [unique_value() for _ in range(pool)]
+    shared_keys = set(g.r.sample(range(keys), int(share * keys)))
     counts, rows = Counter(), []
     for i in range(keys):
-        v = g.r.choice(repeated) if g.r.random() < share else g.rnd(length())
+        v = g.r.choice(repeated) if i in shared_keys else unique_value()
         counts[v] += 1
         rows.append((f"c:{i:012d}", v))
     meta = {
@@ -321,8 +352,19 @@ DATASETS = {
     "fol": ("follower or graph sets", followers),
     "perm": ("per-user permission sets", permissions),
     "dedup": ("dedup or seen sets, the 0% control", dedup),
-    "cache0": ("cache strings, 0% repeated", lambda n: cache(n, 0.0)),
-    "cache10": ("cache strings, 10% repeated", lambda n: cache(n, 0.10)),
+    "cache0": ("cache strings, 0% repeated", lambda n, **kw: cache(n, 0.0, **kw)),
+    "cache10": ("cache strings, 10% repeated", lambda n, **kw: cache(n, 0.10, **kw)),
+}
+
+FULL_KEYS = {
+    "obj": 1_000_000,
+    "wide": 1_000_000,
+    "feat": 1_000_000,
+    "tag": 10_000,
+    "fol": 100_000,
+    "perm": 1_000_000,
+    "cache0": 10_000_000,
+    "cache10": 10_000_000,
 }
 
 
@@ -331,10 +373,40 @@ def _params_digest() -> str:
     return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
 
 
+def _write_configs(out, datasets):
+    """Bind both VPB configs to these files, key ranges, probes and deadlines."""
+    templates = Path(__file__).resolve().parents[1] / "configs"
+    for filename in ("string-interning.json", "string-interning-step.json"):
+        (cfg,) = json.loads((templates / filename).read_text())
+        for group in cfg["test_groups"]:
+            for cell in group["scenarios"]:
+                for field in ("populate_dataset", "dataset"):
+                    if field in cell:
+                        path = Path(cell[field])
+                        meta = datasets[path.stem]
+                        cell[field] = str(out / path.name)
+                # Reads without a dataset address the preceding load in this group.
+                if "keyspacelen" in cell:
+                    cell["keyspacelen"] = meta["keys"]
+                if cell["id"].endswith("-converge"):
+                    cell["duration"] = math.ceil(meta["units"] * 3600 / 10_000_000) + 2
+                probes = cell.get("post_commands", [])
+                if any(cmd.startswith("OBJECT ENCODING ") for cmd in probes):
+                    cell["post_commands"] = [
+                        cmd for cmd in probes if not cmd.startswith("OBJECT ENCODING ")
+                    ] + [
+                        f"OBJECT ENCODING {key}" for key in meta["sample_keys"].values()
+                    ]
+        (out / filename).write_text(json.dumps([cfg], indent=2) + "\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--output-dir", type=Path, default=Path("datasets/string-interning")
+    )
+    parser.add_argument(
+        "--full-scale", action="store_true", help="use the requirements' key counts"
     )
     args = parser.parse_args()
     out = args.output_dir
@@ -343,15 +415,29 @@ def main() -> None:
     digest = _params_digest()
     if potential_path.exists():
         current = json.loads(potential_path.read_text())
-        if current.get("generator") == digest and all(
-            (out / f"{n}.tsv").exists() for n in DATASETS
+        if (
+            current.get("generator") == digest
+            and current.get("full_scale") == args.full_scale
+            and all((out / f"{n}.tsv").exists() for n in DATASETS)
         ):
+            _write_configs(out, current["datasets"])
             print(f"datasets up to date in {out}")
             return
 
-    potential = {"generator": digest, "datasets": {}}
+    if any(
+        p.is_symlink() for p in (potential_path, *(out / f"{n}.tsv" for n in DATASETS))
+    ):
+        parser.error(f"{out} contains shared symlinks; select a fresh --output-dir")
+    potential = {"generator": digest, "full_scale": args.full_scale, "datasets": {}}
     for name, (shape, generate) in DATASETS.items():
-        header, rows, meta = generate(name)
+        kwargs = (
+            {"keys": FULL_KEYS[name]} if args.full_scale and name in FULL_KEYS else {}
+        )
+        header, rows, meta = generate(name, **kwargs)
+        for kind, limit in (("SET values", 0.10), ("field values", 0.25)):
+            stats = meta["kinds"].get(kind)
+            if stats and stats["shared"] > limit * stats["strings"]:
+                raise ValueError(f"{name} exceeds {limit:.0%} shared {kind}")
         tmp = out / f"{name}.tsv.tmp"
         with open(tmp, "w", encoding="ascii") as f:
             f.write("\t".join(header) + "\n")
@@ -359,7 +445,7 @@ def main() -> None:
                 f.write("\t".join(row) + "\n")
         tmp.rename(out / f"{name}.tsv")
         meta["shape"] = shape
-        meta["potential_bytes"] = sum(
+        meta["potential_bytes"] = meta.get("cross_kind_bytes", 0) + sum(
             k["potential_bytes"] for k in meta["kinds"].values()
         )
         potential["datasets"][name] = meta
@@ -367,7 +453,9 @@ def main() -> None:
             f"{name}: {meta['keys']} keys, {meta['rows']} rows, "
             f"{meta['units']} keys or members, potential {meta['potential_bytes']} B"
         )
+        del rows
     potential_path.write_text(json.dumps(potential, indent=1) + "\n")
+    _write_configs(out, potential["datasets"])
 
 
 if __name__ == "__main__":

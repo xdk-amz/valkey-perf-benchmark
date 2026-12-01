@@ -5,7 +5,10 @@
     "port": 47970,
     "cluster_mode": false,
     "tls_mode": false,
-    "io-threads": 1,
+    "io-threads": [
+      1,
+      4
+    ],
     "server_cpu_range": "48-51",
     "client_cpu_range": "52-55",
     "benchmark-threads": 4,
@@ -25,7 +28,9 @@
             "id": "step-hash-obj",
             "type": "read",
             "setup_commands": [
-              "FLUSHALL SYNC"
+              "FLUSHALL SYNC",
+              "LATENCY RESET",
+              "CONFIG RESETSTAT"
             ],
             "configs": {
               "latency-monitor-threshold": "1",
@@ -105,7 +110,8 @@
             "post_commands": [
               "LATENCY LATEST",
               "INFO latencystats",
-              "INFO all"
+              "INFO all",
+              "INFO debug"
             ]
           }
         ]
@@ -118,7 +124,9 @@
             "id": "step-set-perm",
             "type": "read",
             "setup_commands": [
-              "FLUSHALL SYNC"
+              "FLUSHALL SYNC",
+              "LATENCY RESET",
+              "CONFIG RESETSTAT"
             ],
             "configs": {
               "latency-monitor-threshold": "1",
@@ -212,24 +220,29 @@
             "post_commands": [
               "LATENCY LATEST",
               "INFO latencystats",
-              "INFO all"
+              "INFO all",
+              "INFO debug"
             ]
           }
         ]
       },
       {
         "group": 3,
-        "description": "Step bar, converge: load tag and fol with interning off, turn it on with the ramp and convergence knobs, read for 120 s",
+        "description": "Step bar, converge: load tag and fol OFF, turn ON at speed 1, change to 50 during reads, then turn OFF",
         "scenarios": [
           {
             "id": "step-converge-tag",
             "type": "read",
             "setup_commands": [
-              "FLUSHALL SYNC"
+              "FLUSHALL SYNC",
+              "LATENCY RESET",
+              "CONFIG RESETSTAT"
             ],
             "configs": {
               "latency-monitor-threshold": "1",
-              "string-interning-enabled": "no"
+              "string-interning-enabled": "no",
+              "string-interning-ramp-speed": "1",
+              "string-interning-converge": "yes"
             },
             "populate_with": "SADD __field:key__ __field:member__",
             "populate_dataset": "datasets/string-interning/tag.tsv",
@@ -256,9 +269,37 @@
             "id": "step-converge-on",
             "type": "read",
             "configs": {
-              "string-interning-ramp-speed": "10",
-              "string-interning-converge": "yes",
               "string-interning-enabled": "yes"
+            },
+            "command": "SISMEMBER __field:key__ __field:member__",
+            "dataset": "datasets/string-interning/tag.tsv",
+            "clients": 4,
+            "pipeline": 1,
+            "duration": 15,
+            "post_commands": [
+              "CONFIG GET string-interning-enabled string-interning-ramp-speed string-interning-converge",
+              "INFO debug",
+              "LATENCY LATEST",
+              "INFO latencystats",
+              "INFO all"
+            ],
+            "info_before_configs": [
+              "run_id",
+              "server_time_usec",
+              "used_memory_dataset",
+              "db0",
+              "intern_converge_step_max_us"
+            ],
+            "setup_commands": [
+              "LATENCY RESET",
+              "CONFIG RESETSTAT"
+            ]
+          },
+          {
+            "id": "step-converge-ramp",
+            "type": "read",
+            "configs": {
+              "string-interning-ramp-speed": "50"
             },
             "command": "SISMEMBER __field:key__ __field:member__",
             "dataset": "datasets/string-interning/tag.tsv",
@@ -266,9 +307,49 @@
             "pipeline": 1,
             "duration": 120,
             "post_commands": [
+              "CONFIG GET string-interning-enabled string-interning-ramp-speed string-interning-converge",
+              "INFO debug",
               "LATENCY LATEST",
               "INFO latencystats",
               "INFO all"
+            ],
+            "info_before_configs": [
+              "run_id",
+              "server_time_usec",
+              "used_memory_dataset",
+              "db0",
+              "intern_converge_step_max_us"
+            ],
+            "setup_commands": [
+              "LATENCY RESET",
+              "CONFIG RESETSTAT"
+            ]
+          },
+          {
+            "id": "step-converge-off",
+            "type": "read",
+            "configs": {
+              "string-interning-enabled": "no"
+            },
+            "command": "PING",
+            "clients": 1,
+            "pipeline": 1,
+            "duration": 2,
+            "setup_commands": [
+              "LATENCY RESET",
+              "CONFIG RESETSTAT"
+            ],
+            "post_commands": [
+              "CONFIG GET string-interning-enabled string-interning-ramp-speed string-interning-converge",
+              "INFO debug",
+              "LATENCY LATEST",
+              "INFO latencystats",
+              "INFO all"
+            ],
+            "info_before_configs": [
+              "run_id",
+              "db0",
+              "intern_converge_step_max_us"
             ]
           }
         ]
