@@ -1,6 +1,7 @@
 [
   {
     "test_name": "String interning step bar",
+    "key_names": {"prefixes": ["f:", "g:", "o:", "p:", "t:", "w:"], "index_digits": 12},
     "port": 47970,
     "cluster_mode": false,
     "tls_mode": false,
