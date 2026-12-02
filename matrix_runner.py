@@ -623,6 +623,19 @@ class Runner:
             c.close()
         return keys
 
+    def memory(self, stage: str) -> Dict[str, Any]:
+        """mem_<stage>_* (vpb_result.memory_reading) from the server's INFO memory; {} when it can't be read."""
+        try:
+            c = self.conn()
+            try:
+                info = parse_info(c.call("INFO", "memory"))
+            finally:
+                c.close()
+            return vpb_result.memory_reading([info], stage)
+        except (OSError, RuntimeError) as e:
+            logging.warning(f"INFO memory ({stage}): {e}")
+            return {}
+
     # ---- measurements
     def info(self, c: Optional[Conn] = None) -> Dict[str, str]:
         own = c is None
@@ -725,6 +738,8 @@ class Runner:
         try:
             row["window_pinning"] = self.start_server(binary, cell)
             row["window_keyspace"] = self.preload(cell)
+            # before any generator starts, so the reading is outside the window
+            row.update(self.memory("load"))
             try:
                 row["window_server_build"], row["window_server_config"] = (
                     self.server_facts(cell, label, sha, binary)
@@ -789,6 +804,8 @@ class Runner:
             for t in threads_:
                 t.join()
             ic.close()
+            # after the window and the generators are done, so the window's ops/s does not see this INFO
+            memory_run = self.memory("run")
             through = window_throughput(info0, info1)
             connected = int(info1.get("connected_clients", 0)) - 1  # minus this reading
             busy = {h: busy_pct(cpu0[h], cpu1[h]) for h in cpu0}
@@ -830,6 +847,7 @@ class Runner:
                     "error": "; ".join(reasons) if reasons else None,
                 }
             )
+            row.update(memory_run)
             if rtt_bound(self.gates, self.rtt_ms, row["p50_ms"]):
                 row["window_flags"] = ["rtt_bound"]
         except Exception as e:  # noqa: BLE001 - a failed rep is recorded, not fatal

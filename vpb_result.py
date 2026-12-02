@@ -1005,6 +1005,41 @@ def _worst(rows, field) -> Optional[float]:
     return max(vals) if vals else None
 
 
+# INFO memory fields every measured rep records twice: at the end of the load (mem_load_<field>) and at the end
+# of the measured run (mem_run_<field>), so a change in allocation shows in the run file beside ops/s.
+MEMORY_FIELDS = (
+    "used_memory",
+    "used_memory_rss",
+    "allocator_allocated",
+    "allocator_resident",
+    "mem_fragmentation_ratio",
+)
+MEMORY_STAGES = ("load", "run")
+
+
+def memory_reading(infos: List[Dict[str, Any]], stage: str) -> Dict[str, Any]:
+    """mem_<stage>_<field> for MEMORY_FIELDS from the INFO memory of every node of a server: bytes summed over the
+    nodes, and the fragmentation ratio a single node reports (over several, their summed rss over their summed
+    used_memory). A field no node reports is left out."""
+    if stage not in MEMORY_STAGES:
+        raise ValueError(f"memory stage {stage!r}")
+    out: Dict[str, Any] = {}
+    for f in MEMORY_FIELDS[:-1]:
+        vals = [int(i[f]) for i in infos if i.get(f) not in (None, "")]
+        if vals and len(vals) == len(infos):
+            out[f"mem_{stage}_{f}"] = sum(vals)
+    ratio = "mem_fragmentation_ratio"
+    if len(infos) == 1 and infos[0].get(ratio) not in (None, ""):
+        out[f"mem_{stage}_{ratio}"] = round(float(infos[0][ratio]), 3)
+    elif len(infos) > 1 and out.get(f"mem_{stage}_used_memory"):
+        rss = out.get(f"mem_{stage}_used_memory_rss")
+        if rss is not None:
+            out[f"mem_{stage}_{ratio}"] = round(
+                rss / out[f"mem_{stage}_used_memory"], 3
+            )
+    return out
+
+
 # metrics measure() derives itself from differently named row fields
 BUILTIN_ROW_METRICS = {
     "ops",
@@ -1291,9 +1326,16 @@ def matrix_runs(
             cells.rep(
                 r["run"],
                 {
-                    m: r.get(f)
-                    for m, f in MATRIX_METRICS.items()
-                    if r.get(f) is not None
+                    **{
+                        m: r.get(f)
+                        for m, f in MATRIX_METRICS.items()
+                        if r.get(f) is not None
+                    },
+                    **{
+                        k: r[k]
+                        for k in cells.METRICS
+                        if k.startswith("mem_") and r.get(k) is not None
+                    },
                 },
                 pair=f"r{r['run']}",
                 t=r.get("timestamp"),

@@ -1126,6 +1126,8 @@ class ClientRunner:
             lap("after_populate")
 
             self._run_scenario_warmup(scenario, group_id, config_set)
+            # the server as the measured run finds it: loaded, its steps run and warmed up
+            populated.update(self._memory_reading("load"))
 
             self._start_scenario_profiling(
                 profiler, scenario_profiling_enabled, effective_profiling, profile_id
@@ -1151,6 +1153,7 @@ class ClientRunner:
                         )
                     self._check_preload_after_run(scenario)
                     lap("run")
+                    populated.update(self._memory_reading("run"))
                     populated.update(
                         self._run_steps(scenario.get("after_run", []), "after_run")
                     )
@@ -1169,6 +1172,7 @@ class ClientRunner:
                     )
                 self._check_preload_after_run(scenario)
                 lap("run")
+                populated.update(self._memory_reading("run"))
                 populated.update(
                     self._run_steps(scenario.get("after_run", []), "after_run")
                 )
@@ -1355,6 +1359,23 @@ class ClientRunner:
             loaded["populate_rps"] = rps
         logging.info(f"Populated keyspace: {loaded}")
         return loaded
+
+    def _memory_reading(self, stage: str) -> dict:
+        """mem_<stage>_* (vpb_result.memory_reading) from INFO memory of every active port, or {} when the server
+        can't say: the reading is observability, so a failure only drops the fields from the row.
+        """
+        try:
+            infos = []
+            for port in self._get_active_ports():
+                client = self._create_client(port)
+                try:
+                    infos.append(client.info("memory"))
+                finally:
+                    client.close()
+            return vpb_result.memory_reading(infos, stage)
+        except Exception as e:
+            logging.warning(f"Could not read INFO memory ({stage}): {e}")
+            return {}
 
     def _try_keys_and_used_memory(self) -> Optional[tuple]:
         """Return _keys_and_used_memory(), or None when the server can't say.
