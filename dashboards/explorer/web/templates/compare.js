@@ -243,14 +243,17 @@ function judge(ra, rb, m) {
   const delta = perCall ? (a, b) => 1e9 / b - 1e9 / a : (a, b) => b - a;
   const am = new Map(ra.runs.filter(ok).filter((x) => x.p).map((x) => [x.p, x.v]));
   const pairs = rb.runs.filter(ok).filter((x) => x.p && am.has(x.p)).map((x) => ({ p: x.p, a: am.get(x.p), b: x.v }));
-  let pct, dabs, ref, agree, how, ratios;
+  // a verdict needs MIN_REPS pairs, or without pairs MIN_REPS valid reps a side; with fewer the change is shown but
+  // judged "too few reps", never Pass
+  let pct, dabs, ref, agree, how, ratios, enough;
   if (pairs.length) {
     ratios = pairs.map((x) => x.b / x.a);
     const ps = pairs.map((x) => 100 * (x.b / x.a - 1));
     pct = median(ps);
     dabs = median(pairs.map((x) => delta(x.a, x.b)));
     ref = median(pairs.map((x) => x.a));
-    agree = pairs.length >= 5 && (ps.every((x) => x > 0) || ps.every((x) => x < 0));
+    enough = pairs.length >= MIN_REPS;
+    agree = enough && (ps.every((x) => x > 0) || ps.every((x) => x < 0));
     how = `${pairs.length} pairs`;
   } else {
     const va = ra.runs.filter(ok).map((x) => x.v), vb = rb.runs.filter(ok).map((x) => x.v);
@@ -258,7 +261,8 @@ function judge(ra, rb, m) {
     pct = 100 * (rb.value / ra.value - 1);
     dabs = delta(ra.value, rb.value);
     ref = ra.value;
-    agree = va.length >= 5 && vb.length >= 5 && (Math.max(...vb) < Math.min(...va) || Math.min(...vb) > Math.max(...va));
+    enough = va.length >= MIN_REPS && vb.length >= MIN_REPS;
+    agree = enough && (Math.max(...vb) < Math.min(...va) || Math.min(...vb) > Math.max(...va));
     how = `${va.length} and ${vb.length} unpaired reps`;
   }
   const flag = agree && Math.abs(pct) > relBar && Math.abs(dabs) > absBar;
@@ -270,9 +274,12 @@ function judge(ra, rb, m) {
   } else {
     band = [Math.max(0.01, Math.min(1 - relBar / 100, 1 - absBar / ref)), Math.max(1 + relBar / 100, 1 + absBar / ref)];
   }
-  return { status: flag ? (worse ? "fail" : "exceed") : "pass", pct, dabs, pairs, ratios, band, how, a: ra.value, b: rb.value, na: ra.n, nb: rb.n };
+  return { status: !enough ? "few" : flag ? (worse ? "fail" : "exceed") : "pass", pct, dabs, pairs, ratios, band, how, a: ra.value, b: rb.value, na: ra.n, nb: rb.n,
+    why: enough ? null : `too few reps to judge: ${how}, a verdict needs ${MIN_REPS} pairs or ${MIN_REPS} reps a side` };
 }
-const compared = (j) => ["pass", "fail", "exceed"].includes(j.status);
+const MIN_REPS = 5;
+// a judged cell, or one with a change but too few reps to judge: both have a change to draw
+const compared = (j) => ["pass", "fail", "exceed", "few"].includes(j.status);
 // The metric a cell is judged on: the tab's, except that TPS takes both sides' client rate where the two do not
 // both have the server-side one (a cell the server rate was not sampled for), so such a cell is still judged.
 const cellMetric = (c, m) => (m === "server_ops" && !(c.a.server_ops && c.b.server_ops) && c.a.ops && c.b.ops ? "ops" : m);
@@ -293,7 +300,7 @@ function absText(m, v) {
   if (u === "ms") return `${sign(v)}${a < 1 ? `${+(a * 1000).toPrecision(3)} µs` : `${+a.toPrecision(3)} ms`}`;
   return `${sign(v)}${+a.toPrecision(3)} ${u}`;
 }
-const STATUS_TEXT = { fail: "Fail", exceed: "Exceed", pass: "Pass", nodata: "no data" };
+const STATUS_TEXT = { fail: "Fail", exceed: "Exceed", pass: "Pass", few: "Too few reps", nodata: "no data" };
 
 // ---------- panels (the #4959 report's per-command panels) ----------
 const TICKS = [-75, -50, -25, -10, -5, -2, 0, 2, 5, 10, 25, 50, 100, 200, 300];
@@ -401,6 +408,7 @@ function panels(cells, m) {
       h("span", { class: "sw worse" }), "Fail",
       h("span", { class: "sw inside" }), "Pass",
       h("span", { class: "sw better" }), "Exceed",
+      [...cells.values()].some((c) => onBoth(c) && verdict(c, m).status === "few") ? [h("span", { class: "sw few" }), `Too few reps (under ${MIN_REPS} pairs)`] : null,
       h("span", { class: "sw cband" }), `bar: ${rel}% and ${abs} ${unit}`,
       h("span", { class: "sw whisker" }), "min to max",
       h("span", { class: "sw sdband" }), "\u00b11 std dev",
@@ -416,7 +424,7 @@ function tally(cells, m) {
     h("p", { class: "empty" }, "A and B have no cell in common, so there is nothing to judge. The cells each one has are listed below."));
   const js = both.map((c) => verdict(c, m));
   const t = Object.fromEntries(Object.keys(STATUS_TEXT).map((s) => [s, js.filter((j) => j.status === s).length]));
-  const cols = [["fail", "Fail"], ["pass", "Pass"], ["exceed", "Exceed"], ...(t.nodata ? [["nodata", "No data"]] : [])];
+  const cols = [["fail", "Fail"], ["pass", "Pass"], ["exceed", "Exceed"], ...(t.few ? [["few", "Too few reps"]] : []), ...(t.nodata ? [["nodata", "No data"]] : [])];
   return h("section", { class: "block", id: "tally" },
     h("table", { class: "coverage tally" },
       h("thead", {}, h("tr", {}, h("td", {}), cols.map(([, x]) => h("th", { scope: "col", class: "num" }, x)))),

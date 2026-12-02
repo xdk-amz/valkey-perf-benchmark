@@ -654,6 +654,7 @@ def test_a_metric_missing_on_either_side_is_no_data(tmp_path):
         "fail": 0,
         "pass": 0,
         "exceed": 0,
+        "few": 0,
         "nodata": 72,
         "notOnBoth": 43,
     }
@@ -1632,3 +1633,51 @@ def test_compare_shows_the_session_the_other_side_ran_in():
     }
     n, same, five, ratios = harness("eval:compare", q, PR)["one"]
     assert n > 0 and same and five and ratios
+
+
+def reps_of(doc, run_id, n, factor, pairs=True):
+    """A copy of a run with each cell cut to its first n reps, ops scaled, the reps paired by id when pairs."""
+    d = scaled(doc, run_id, {"ops": factor})
+    for c in d["cells"]:
+        c["runs"] = c["runs"][:n]
+        for r in c["runs"]:
+            r["pair"] = f"p.{r['rep']}" if pairs else None
+    return schema.finish(d)
+
+
+@node
+def test_a_change_on_too_few_reps_is_never_a_pass(tmp_path):
+    ci = load(CI1)
+    files = write(
+        tmp_path,
+        reps_of(ci, "a3", 3, 1.0),
+        reps_of(ci, "b3", 3, 0.7),  # 30% slower on 3 pairs
+        reps_of(ci, "a5", 5, 1.0),
+        reps_of(ci, "b5", 5, 0.7),
+        reps_of(ci, "u3", 3, 0.7, pairs=False),
+        reps_of(ci, "u5a", 5, 1.0, pairs=False),
+        reps_of(ci, "u5b", 5, 0.7, pairs=False),
+    )
+    q = {
+        "three": "#a=a3&b=b3",
+        "five": "#a=a5&b=b5",
+        "unpaired": "#a=u5a&b=u3",
+        "unpaired5": "#a=u5a&b=u5b",
+    }
+    got = harness("compare", q, *files)
+    c = got["three"]["counts"]
+    assert (c["few"], c["pass"], c["fail"]) == (12, 0, 0)
+    assert got["five"]["counts"]["fail"] == 12
+    assert got["unpaired"]["counts"]["few"] == 12
+    assert got["unpaired5"]["counts"]["fail"] == 12
+    one = harness(
+        "eval:compare",
+        {
+            "j": "(async () => { S = parseHash('#a=a3&b=b3'); const st = await compareState();"
+            " const c = [...st.cells.values()][0]; const j = verdict(c, st.m);"
+            " return [j.status, Math.round(j.pct), j.why, STATUS_TEXT[j.status], compared(j)]; })()"
+        },
+        *files,
+    )["j"]
+    assert one[:2] == ["few", -30] and "needs 5 pairs" in one[2]
+    assert one[3] == "Too few reps" and one[4] is True
