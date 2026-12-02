@@ -342,6 +342,7 @@ def test_build_inline_writes_self_contained_pages(tmp_path):
         == 0
     )
     assert sorted(p.name for p in out.iterdir()) == [
+        "cells.html",
         "compare.html",
         "history.html",
         "index.html",
@@ -1962,3 +1963,50 @@ def test_a_variant_cell_pairs_with_the_base_cell_of_another_build(tmp_path):
     bad = copy.deepcopy(on)
     bad["cells"][0]["base"] = bad["cells"][0]["id"]
     assert schema.check_doc(bad, "x")
+
+
+# ---------- per-second series ----------
+def with_series(doc, run_id, scale=1.0):
+    """A copy of a run whose first cell's reps carry series: a 2 s populate, then 3 s of run at 100, 200 and 300
+    ops/s times scale."""
+    d = copy.deepcopy(doc)
+    d["run"]["id"] = run_id
+    for r in d["cells"][0]["reps"]:
+        pop = 2.0
+        r["series"] = {
+            "t0": "2026-12-02T10:00:00+00:00",
+            "phases": {"populate": 0.0, "run": pop},
+            "t": [0.0, 1.0, *[pop + k for k in range(3)]],
+            "ops": [50, 50, *[scale * 100 * (k + 1) for k in range(3)]],
+        }
+    return schema.finish(d)
+
+
+@node
+def test_a_cells_line_is_its_reps_median_per_second_from_the_start_of_its_run(tmp_path):
+    a, b = with_series(load(CI1), "ts-a"), with_series(load(CI1), "ts-b", 2.0)
+    files = write(tmp_path, a, b)
+    ca, cb = a["cells"][0]["id"], b["cells"][0]["id"]
+    got = harness(
+        "eval:cells",
+        {
+            "line": f"getRun('ts-a').then((d) => cellLine(d.cells[0], 'ops'))",
+            "ids": "getRun('ts-a').then((d) => seriesIds([d.cells[0], d.cells[1]]))",
+            "hash": f"(() => {{ const s = parseHash('#c=ts-a%2F{ca}&c=ts-b%2F{cb}&off=used_memory&hide=ts-b%2F{cb}');"
+            " return [s.cells, [...s.off], [...s.hide], toHash(parseHash(toHash(s))) === toHash(s)]; })()",
+            "same": f"cellsOf(['ts-a/{ca}']).then((cs) => sameCells(cs).map(([k]) => k))",
+            "href": f"cellsHref([cellKey('ts-a', '{ca}')])",
+        },
+        *files,
+    )
+    line = got["line"]
+    # every rep's run starts at 0, its populate before it
+    assert line["med"] == [[-2, 50], [-1, 50], [0, 100], [1, 200], [2, 300]]
+    assert line["phases"] == [["populate", -2], ["run", 0]]
+    assert got["ids"] == ["ops"]
+    assert got["hash"][0] == [f"ts-a/{ca}", f"ts-b/{cb}"] and got["hash"][1] == [
+        "used_memory"
+    ]
+    assert got["hash"][2] == [f"ts-b/{cb}"] and got["hash"][3]
+    assert f"ts-b/{cb}" in got["same"] and f"ts-a/{ca}" not in got["same"]
+    assert got["href"] == f"cells.html#c=ts-a%2F{ca.replace('/', '%2F')}"

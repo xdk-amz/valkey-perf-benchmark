@@ -2312,7 +2312,9 @@ class TestPerSecondSamplingWiring:
 
         assert sampler_cls.call_args.kwargs["sources"] == expected
 
-    def test_wraps_only_the_measured_phase(self, minimal_client_runner):
+    def test_samples_the_setup_apart_from_the_measured_phase(
+        self, minimal_client_runner
+    ):
         runner = minimal_client_runner
         runner.config["per_second_sampling"] = True
         calls = []
@@ -2337,7 +2339,17 @@ class TestPerSecondSamplingWiring:
                 runner, _sampling_scenario(), metrics_processor=_processor()
             )
 
-        assert calls == ["populate", "warmup", "start", "benchmark", "stop", "append"]
+        # the setup sampler's rows stay out of timeseries.jsonl
+        assert calls == [
+            "start",
+            "populate",
+            "warmup",
+            "stop",
+            "start",
+            "benchmark",
+            "stop",
+            "append",
+        ]
         ap.assert_called_once_with(
             runner.results_dir / "timeseries.jsonl", sampler.rows
         )
@@ -2416,8 +2428,9 @@ class TestPerSecondSamplingWiring:
             )
 
         assert result == [{"rps": 1.0}]
-        assert cls.call_count == sampler.start.call_count == 1
-        assert sampler.stop.call_count == 1
+        # one for the setup, one for the whole measured client set
+        assert cls.call_count == sampler.start.call_count == 2
+        assert sampler.stop.call_count == 2
 
     @pytest.mark.parametrize("failing", ["construct", "start", "stop", "append"])
     def test_sampler_failure_does_not_fail_run(
@@ -2448,8 +2461,55 @@ class TestPerSecondSamplingWiring:
             )
 
         assert result == {"rps": 1.0}
-        failing_call.assert_called_once()
+        assert failing_call.called
         assert "sampler boom" in caplog.text
+
+    def test_the_reps_series_runs_from_the_populate_to_the_end_of_the_run(
+        self, minimal_client_runner
+    ):
+        runner = minimal_client_runner
+        runner.config["per_second_sampling"] = True
+
+        def row(sec, calls, **extra):
+            info = {
+                "server_time_usec": str(sec * 10**6),
+                "cmdstat_set": f"calls={calls}",
+            }
+            return {
+                "sample_time": f"2026-12-02T10:00:0{sec}.000+00:00",
+                "valkey_info": info,
+                **extra,
+            }
+
+        setup = MagicMock(
+            context={}, rows=[row(0, 0, phase="populate"), row(1, 500, phase="warmup")]
+        )
+        measured = MagicMock(context={}, rows=[row(2, 1500), row(3, 2500)])
+        phases = []
+        with (
+            patch("valkey_benchmark.MetricsSampler", side_effect=[setup, measured]),
+            patch("valkey_benchmark.append_jsonl"),
+            patch.object(
+                runner,
+                "_populate_scenario_keyspace",
+                side_effect=lambda *a: phases.append(setup.context["phase"]),
+            ),
+            patch.object(
+                runner,
+                "_run_scenario_warmup",
+                side_effect=lambda *a: phases.append(setup.context["phase"]),
+            ),
+            patch.object(runner, "_run", return_value=MagicMock()),
+            patch.object(runner, "_build_scenario_metrics", return_value={"rps": 1.0}),
+        ):
+            _invoke_scenario(
+                runner, _sampling_scenario(), metrics_processor=_processor()
+            )
+
+        assert phases == ["populate", "warmup"] and setup.start_delay == 0
+        s = runner.scenario_series
+        assert s["phases"] == {"populate": 0.0, "warmup": 1.0, "run": 2.0}
+        assert s["t"] == [0.0, 1.0, 2.0, 3.0] and s["ops"] == [None, 500, 1000, 1000]
 
     def test_two_scenarios_append_to_one_jsonl(self, minimal_client_runner, tmp_path):
         runner = minimal_client_runner

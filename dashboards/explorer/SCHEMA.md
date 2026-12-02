@@ -92,8 +92,22 @@ hardware, io-threads) are only in `run`, never in a cell.
 | `mix` | TTL or expiry mix: `none`, or the scenario's mix id (`10pct`, `exp_half`). |
 | `pipeline`, `clients` | Pipeline depth per connection and total client connections. |
 | `metrics` | Every metric a valid rep measured: `median`, `min`, `max` and `cv` of its valid reps. |
-| `reps` | Every rep: `rep` (1, 2, ...), `pair` (shared by the reps of builds made back to back on one host pair, else null: `matrix_runner.py` sets it per rotation, `benchmark.py` from `--pair-id`, `scenario.py` per ABA group as `<base>.<group>`), `t` (start time), `ok`, `why` when `ok` is false, and each metric's value. |
+| `reps` | Every rep: `rep` (1, 2, ...), `pair` (shared by the reps of builds made back to back on one host pair, else null: `matrix_runner.py` sets it per rotation, `benchmark.py` from `--pair-id`, `scenario.py` per ABA group as `<base>.<group>`), `t` (start time), `ok`, `why` when `ok` is false, each metric's value and, when the server was sampled (`per_second_sampling`), `series`. |
 | `missing` | Why no rep is valid; null when `metrics` has any. |
+
+A rep's `series` holds its per-second readings of the server from the populate to the end of
+the measured run (`metrics_sampler.series`): `t0` (the first reading's time), `t` (seconds
+since `t0`, rising), `phases` (the `t` each phase's readings start at: `populate`,
+`after_populate`, `warmup`, `run`) and a value or null per `t` for each series the server
+reported:
+
+| Series | Unit | From |
+|---|---|---|
+| `ops` | ops/s | The change in every command's `cmdstat` calls, the sampler's own left out, over the change in `server_time_usec`. |
+| `server_p50_us`, `server_p99_us` | µs | `LATENCY HISTOGRAM` over the same commands between two readings, interpolated inside its power-of-2 buckets: the server's time in the command, not the client's latency. |
+| `used_memory`, `used_memory_rss` | B | `INFO memory`. |
+| `values_in_memory_pct` | % | Keys (`INFO keyspace`) whose value is not in external storage (`storage_engine_total_num_items`). |
+| `storage_bytes` | B | `storage_engine_allocated_db_size_bytes`: the values external storage holds. |
 
 A file written before December 2026 names `reps` `runs`. `check`, `build`,
 `publish`, `vpb_result.py` and the pages read both and write `reps`.
@@ -125,7 +139,8 @@ null included. Two runs of one build with one fingerprint are one run.
 
 - `schema` is `vpb-result`; `run`, each cell and each rep have exactly the
   fields above (a rep: `rep`, `pair`, `t`, `ok`, `why` exactly when `ok` is
-  false, and metric values).
+  false, metric values and an optional `series` whose `t` rises and whose
+  series each have a number or null per `t`).
 - `run.id` is a lowercase id, `run.data_set` a data set, `run.build.sha` 40 hex.
 - `run.fingerprint.hash` equals the hash of the run's fields.
 - Every metric is defined in `metrics.json` (`--metrics`); each cell's

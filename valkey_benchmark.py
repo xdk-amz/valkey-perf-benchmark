@@ -21,7 +21,7 @@ import preload
 from process_metrics import MetricsProcessor
 from valkey_server import ServerLauncher, apply_config_to_servers
 from profiler import PerformanceProfiler
-from metrics_sampler import MetricsSampler, append_jsonl, summarize_window
+from metrics_sampler import MetricsSampler, append_jsonl, series, summarize_window
 from samplers import DEFAULT_SOURCES
 from utils.git_utils import resolve_ref, get_commit_timestamp
 from utils.cpu_utils import format_core_list, parse_core_range
@@ -520,6 +520,7 @@ class ClientRunner:
         several = self._get_effective_runs() > 1
         for scenario_data in self._iterate_test_groups_scenarios():
             started = vpb_result.now()
+            self.scenario_series = None
             result = self._run_single_scenario(
                 scenario_data["scenario"],
                 scenario_data["group_id"],
@@ -547,6 +548,7 @@ class ClientRunner:
                         "group": scenario_data["group_id"],
                         "rows": rows,
                         "time": started,
+                        "series": self.scenario_series,
                         "pair": (
                             f"{pair_id}.{self.current_run}"
                             if pair_id and several
@@ -1096,6 +1098,9 @@ class ClientRunner:
             mark[0] = now
 
         result_rows: list = []
+        # the rep's sampled rows, populate to the end of the run, for its per-second series in the run file
+        series_rows: list = []
+        self.scenario_series = None
 
         self._prepare_server_state(scenario, config_set)
         lap("restart")
@@ -1112,6 +1117,8 @@ class ClientRunner:
             "config_set": config_set,
             "group_description": group_description,
         }
+        # samples the phases before the measured one, each row naming its phase; never written to timeseries.jsonl
+        setup = self._start_setup_sampler(scenario, group_id, **sampling_metadata)
         try:
             # Setup, configs and population failures follow the scenario's normal error policy.
             configured = self._setup_scenario(scenario)
@@ -1120,14 +1127,17 @@ class ClientRunner:
                 **(self._populate_scenario_keyspace(scenario, seed_val) or {}),
             }
             lap("populate")
+            self._set_phase(setup, "after_populate")
             populated.update(
                 self._run_steps(scenario.get("after_populate", []), "after_populate")
             )
             lap("after_populate")
+            self._set_phase(setup, "warmup")
 
             self._run_scenario_warmup(scenario, group_id, config_set)
             # the server as the measured run finds it: loaded, its steps run and warmed up
             populated.update(self._memory_reading("load"))
+            series_rows += self._stop_setup_sampler(setup)
 
             self._start_scenario_profiling(
                 profiler, scenario_profiling_enabled, effective_profiling, profile_id
@@ -1141,7 +1151,7 @@ class ClientRunner:
                     # the server, not the clients. The rows it collects after the
                     # last client exits cover in-memory aggregation only.
                     with self._per_second_sampling(
-                        scenario, group_id, **sampling_metadata
+                        scenario, group_id, rows_out=series_rows, **sampling_metadata
                     ) as measured:
                         metrics_list = self._run_mixed_workload(
                             scenario,
@@ -1165,7 +1175,7 @@ class ClientRunner:
 
                 # Invocation errors reach the outer scenario error policy.
                 with self._per_second_sampling(
-                    scenario, group_id, **sampling_metadata
+                    scenario, group_id, rows_out=series_rows, **sampling_metadata
                 ) as measured:
                     proc, aggregated_row = self._execute_benchmark_run(
                         scenario, seed_val
@@ -1227,6 +1237,10 @@ class ClientRunner:
                         return None
                     raise
             finally:
+                try:  # observability: a bad reading drops the series, never the rep
+                    self.scenario_series = series(series_rows)
+                except Exception as e:
+                    logging.warning(f"Could not derive the per-second series: {e}")
                 self._stop_scenario_profiling(
                     profiler, scenario_profiling_enabled, profile_id
                 )
@@ -1238,6 +1252,7 @@ class ClientRunner:
                         row["phase_teardown_s"] = phases["phase_teardown_s"]
 
         except Exception as e:
+            self._stop_setup_sampler(setup)
             if origin_simple:
                 raise
             logging.error(f"Scenario {group_id}_{scenario_id} failed: {e}")
@@ -1763,13 +1778,53 @@ class ClientRunner:
         except Exception as e:
             logging.warning(f"Failed to finalize per-second samples for {test_id}: {e}")
 
+    def _start_setup_sampler(
+        self, scenario: dict, group_id, **row_metadata
+    ) -> Optional[MetricsSampler]:
+        """With per_second_sampling, a sampler of the phases before the measured one, from the populate on: its
+        rows name their phase (populate, after_populate, warmup). None without per_second_sampling or on a
+        failure, which is logged."""
+        value = self.config.get("per_second_sampling")
+        if not (value is True or isinstance(value, dict)):
+            return None
+        try:
+            sampler = self._build_metrics_sampler(scenario, group_id, **row_metadata)
+            sampler.start_delay = 0
+            sampler.context["phase"] = "populate"
+            sampler.start()
+            return sampler
+        except Exception as e:
+            logging.warning(f"Setup sampling disabled: {e}")
+            return None
+
+    @staticmethod
+    def _set_phase(sampler: Optional[MetricsSampler], phase: str) -> None:
+        """Name the phase the sampler's next rows are in."""
+        if sampler is not None:
+            sampler.context["phase"] = phase
+
+    @staticmethod
+    def _stop_setup_sampler(sampler: Optional[MetricsSampler]) -> list:
+        """Stop a setup sampler, which may be stopped already, and return its rows ([] for None)."""
+        if sampler is None:
+            return []
+        try:
+            sampler.stop()
+            return sampler.rows
+        except Exception as e:
+            logging.warning(f"Failed to finalize setup samples: {e}")
+            return []
+
     @contextmanager
-    def _per_second_sampling(self, scenario: dict, group_id, **row_metadata):
+    def _per_second_sampling(
+        self, scenario: dict, group_id, rows_out: Optional[list] = None, **row_metadata
+    ):
         """Sample the server for the measured phase of a scenario only.
 
         Unless the root config opts in with ``per_second_sampling``, this is a
         no-op and the sampler class is never constructed. row_metadata is
-        passed to _build_metrics_sampler. Every sampler failure is logged and
+        passed to _build_metrics_sampler. rows_out, when given, gets the rows
+        too, each with phase "run". Every sampler failure is logged and
         swallowed: sampling is observability and must never fail a benchmark
         run.
         """
@@ -1783,6 +1838,8 @@ class ClientRunner:
         finally:
             if sampler is not None:
                 self._stop_metrics_sampler(sampler, scenario, group_id)
+                if rows_out is not None:
+                    rows_out += [dict(r, phase="run") for r in sampler.rows]
                 window = scenario.get("window", self.config.get("window"))
                 if window:
                     try:

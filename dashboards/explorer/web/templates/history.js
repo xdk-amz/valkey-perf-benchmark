@@ -96,8 +96,6 @@ function historyOf(docs, m) {
 }
 
 // ---------- graphs ----------
-const SERIES = ["oklch(45% 0.11 255)", "oklch(62% 0.14 52)", "oklch(52% 0.11 155)", "oklch(48% 0.14 330)",
-  "oklch(58% 0.09 210)", "oklch(55% 0.12 100)", "oklch(40% 0.03 260)", "oklch(62% 0.13 15)"];
 function graph(g, model) {
   const m = model.metric, md = DATA.metrics[m];
   const fig = (...kids) => h("figure", { class: "panel" }, h("figcaption", {}, g.title), ...kids);
@@ -114,11 +112,11 @@ function graph(g, model) {
   const Y = (v) => TOP + PH * (1 - (v - lo) / (hi - lo));
   const ns = g.series.length, dx = Math.min(5, (step * 0.5) / Math.max(1, ns));
   // a colour per series while the colours last; past that, a colour per shape (and setup), the mix in the hover table
-  const byShape = ns > SERIES.length;
+  const byShape = ns > LINE_COLORS.length;
   const group = (s) => (byShape ? [s.shape, s.setup].join("\u0001") : s.key);
   const groupLabel = (s) => (byShape ? [shapeShort(s.shape), s.setup || null].filter(Boolean).join(" · ") : s.label);
   const groups = [...new Map(g.series.map((s) => [group(s), groupLabel(s)])).entries()];
-  const colorOf = (s) => SERIES[groups.findIndex(([k]) => k === group(s)) % SERIES.length];
+  const colorOf = (s) => LINE_COLORS[groups.findIndex(([k]) => k === group(s)) % LINE_COLORS.length];
   const kids = [];
   for (const t of niceTicks(lo, hi, 5)) {
     kids.push(svg("line", { class: "grid", x1: L, x2: W - R, y1: Y(t), y2: Y(t) }));
@@ -152,7 +150,7 @@ function graph(g, model) {
     }
   });
   const key = groups.length > 1
-    ? h("p", { class: "skey" }, groups.map(([, label], i) => h("span", {}, h("span", { class: "sw", style: `background: ${SERIES[i % SERIES.length]}` }), label)))
+    ? h("p", { class: "skey" }, groups.map(([, label], i) => h("span", {}, h("span", { class: "sw", style: `background: ${LINE_COLORS[i % LINE_COLORS.length]}` }), label)))
     : null;
   return fig(svg("svg", { class: "history", viewBox: `0 0 ${W} ${H}`, width: "100%", role: "img", "aria-label": `${g.title}: ${mlabel(m)} by commit` }, kids), key);
 }

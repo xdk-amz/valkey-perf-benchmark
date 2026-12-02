@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 
 METRICS_PATH = Path(__file__).resolve().parent / "metrics.json"
 METRICS_SCHEMA = "vpb-metrics"
-REP_KEYS = {"rep", "pair", "t", "ok", "why"}
+REP_KEYS = {"rep", "pair", "t", "ok", "why", "series"}
 # an error that names the server's address says <server-ip>, as the reproduce line does
 IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 CELL_KEYS = (
@@ -25,6 +25,16 @@ CELL_KEYS = (
     "metrics",
     "reps",
     "missing",
+)
+# the per-second series a rep may carry (metrics_sampler.series), each a value per second of its t
+SERIES_IDS = (
+    "ops",
+    "server_p50_us",
+    "server_p99_us",
+    "used_memory",
+    "used_memory_rss",
+    "values_in_memory_pct",
+    "storage_bytes",
 )
 # a cell may also name its base: the cell of another config it is a variant of (a config that extends it)
 CELL_OPTIONAL = ("base",)
@@ -104,12 +114,16 @@ def rep(
     t: Optional[str] = None,
     ok: bool = True,
     why: Optional[str] = None,
+    series: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """One rep of a cell: its number, pair id, time, validity and the value of every metric it measured."""
+    """One rep of a cell: its number, pair id, time, validity, the value of every metric it measured and, when
+    the server was sampled, its per-second series (metrics_sampler.series)."""
     r: Dict[str, Any] = {"rep": int(n), "pair": pair, "t": t, "ok": bool(ok)}
     if not ok:
         r["why"] = IPV4.sub("<server-ip>", why or "invalid")
     r.update({k: num(v) for k, v in values.items()})
+    if series:
+        r["series"] = series
     return r
 
 

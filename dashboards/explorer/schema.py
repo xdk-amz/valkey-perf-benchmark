@@ -144,6 +144,41 @@ def _check_run(run: Dict[str, Any], name: str) -> List[str]:
     return errors
 
 
+def _num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _check_series(s: Any, where: str) -> List[str]:
+    """A rep's per-second series: t0, phases, t rising, and each series a number or null per t."""
+    if not isinstance(s, dict) or not {"t0", "phases", "t"} <= set(s):
+        return [f"{where}: series needs t0, phases and t"]
+    errors = []
+    t = s["t"]
+    if not isinstance(t, list) or not t or not all(map(_num, t)):
+        return [f"{where}: series t is not a list of seconds"]
+    if any(b <= a for a, b in zip(t, t[1:])):
+        errors.append(f"{where}: series t does not rise")
+    ph = s["phases"]
+    if not isinstance(ph, dict) or not all(
+        isinstance(k, str) and _num(v) for k, v in ph.items()
+    ):
+        errors.append(f"{where}: series phases is not phase -> seconds")
+    for k, v in s.items():
+        if k in ("t0", "phases", "t"):
+            continue
+        if k not in cells.SERIES_IDS:
+            errors.append(
+                f"{where}: series {k} is not one of {', '.join(cells.SERIES_IDS)}"
+            )
+        elif (
+            not isinstance(v, list)
+            or len(v) != len(t)
+            or not all(x is None or _num(x) for x in v)
+        ):
+            errors.append(f"{where}: series {k} is not a number or null per t")
+    return errors
+
+
 def _check_cell(c: Dict[str, Any], where: str, metrics: Dict[str, Any]) -> List[str]:
     opt = [k for k in cells.CELL_OPTIONAL if isinstance(c, dict) and k in c]
     errors = _keys(c, cells.CELL_KEYS + tuple(opt), where)
@@ -170,6 +205,8 @@ def _check_cell(c: Dict[str, Any], where: str, metrics: Dict[str, Any]) -> List[
         reps.add(r["rep"])
         if (not r["ok"]) != ("why" in r):
             errors.append(f"{rw}: why is set exactly when ok is false")
+        if "series" in r:
+            errors += _check_series(r["series"], rw)
         for m, v in cells.rep_metrics(r).items():
             if m not in metrics:
                 errors.append(f"{rw}: metric {m} is not defined in metrics.json")

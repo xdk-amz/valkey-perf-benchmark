@@ -28,6 +28,9 @@ function svg(tag, attrs, ...kids) {
 }
 
 // ---------- labels ----------
+// a colour per line of a chart
+const LINE_COLORS = ["oklch(45% 0.11 255)", "oklch(62% 0.14 52)", "oklch(52% 0.11 155)", "oklch(48% 0.14 330)",
+  "oklch(58% 0.09 210)", "oklch(55% 0.12 100)", "oklch(40% 0.03 260)", "oklch(62% 0.13 15)"];
 const MIX_ORDER = ["none", "one", "10pct", "half", "all", "exp_one", "exp_10pct", "exp_half", "exp_all_but_1"];
 const MIX_LABEL = { one: "1 member", "10pct": "10%", half: "50%", all: "100%",
   exp_one: "1 member", exp_10pct: "10%", exp_half: "50%", exp_all_but_1: "all but 1" };
@@ -511,7 +514,7 @@ function niceTicks(lo, hi, n) {
 }
 
 // every rep of a cell with each metric's value
-function runsTable(cell, ms) {
+function repsTable(cell, ms) {
   const reps = cell.reps;
   if (!reps.length) return h("p", { class: "note" }, "No reps.");
   const rows = reps.map((r) => h("tr", {}, h("th", { scope: "row" }, r.rep), h("td", {}, r.pair || ""), h("td", {}, sessionOf(r.pair) ?? ""),

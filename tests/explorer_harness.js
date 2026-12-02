@@ -17,6 +17,7 @@ const noop = () => {};
 const ctx = vm.createContext({ console, URLSearchParams, Promise, addEventListener: noop, location: { hash: "" }, history: { replaceState: noop } });
 const run = (code, name) => vm.runInContext(code, ctx, { filename: name });
 run(fs.readFileSync(path.join(WEB, "common.js"), "utf8"), "common.js");
+run(fs.readFileSync(path.join(WEB, "series.js"), "utf8"), "series.js");
 ctx.start = noop; // the template's boot step needs a page; the harness drives it instead
 run(fs.readFileSync(path.join(WEB, "templates", `${template}.js`), "utf8"), `${template}.js`);
 ctx.__docs = files.map(read);

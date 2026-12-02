@@ -1534,6 +1534,11 @@ Each JSONL row is one line; this example is wrapped for readability:
 }
 ```
 
+Each scenario's populate, the steps after it and its warmup are sampled too, by a second
+sampler that stops before the measured phase starts. Its rows stay out of
+`timeseries.jsonl`: with the measured rows they make the rep's per-second series in its run
+file (`dashboards/explorer/SCHEMA.md`), which the explorer charts over time.
+
 `utils/push_to_postgres.py` pushes these rows together with `metrics.json`. With
 `--table X` they go to `benchmark_timeseries_X`, so `--table tiering` fills the
 `benchmark_timeseries_tiering` table used by the `valkey-tiering` dashboard. See

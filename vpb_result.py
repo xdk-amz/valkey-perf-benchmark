@@ -1172,7 +1172,15 @@ def benchmark_cells(
         c = out.setdefault(cell["id"], dict(cell, metrics={}, reps=[], missing=None))
         n = inv.get("rep") or len(c["reps"]) + 1
         c["reps"].append(
-            cells.rep(n, vals, pair=inv.get("pair"), t=inv.get("time"), ok=ok, why=why)
+            cells.rep(
+                n,
+                vals,
+                pair=inv.get("pair"),
+                t=inv.get("time"),
+                ok=ok,
+                why=why,
+                series=inv.get("series"),
+            )
         )
     return list(out.values())
 

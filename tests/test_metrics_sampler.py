@@ -12,6 +12,7 @@ from metrics_sampler import (
     MetricsSampler,
     append_jsonl,
     is_local_address,
+    series,
 )
 from samplers import SampleSource
 
@@ -283,3 +284,62 @@ class TestBackgroundThread:
             sampler.start()
             sampler.stop()
         assert sampler.rows == []
+
+
+# ---------- series ----------
+def _row(sec, calls, hist=None, phase=None, **info):
+    r = {
+        "sample_time": f"2026-12-02T10:00:{sec:02d}.000+00:00",
+        "valkey_info": {
+            "server_time_usec": str(sec * 10**6),
+            "cmdstat_get": f"calls={calls},usec=1",
+            "cmdstat_info": "calls=99,usec=1",
+            **info,
+        },
+        "latency_histogram": {
+            "get": {"calls": calls, "histogram_usec": hist or {}},
+            "info": {"calls": 99, "histogram_usec": {"1024": 99}},
+        },
+    }
+    return dict(r, phase=phase) if phase else r
+
+
+def test_series_derives_rates_and_percentiles_between_readings():
+    rows = [
+        _row(0, 0, phase="populate", used_memory="100"),
+        # 100 calls: 50 at or under 1 us, 49 more by 2 us, 1 more by 8 us
+        _row(1, 100, {"1": 50, "2": 99, "8": 100}, used_memory="200"),
+        _row(3, 300, {"1": 150, "2": 297, "8": 300}, used_memory="300"),
+    ]
+    s = series(rows[::-1])  # in time order whatever order they come in
+    assert s["t0"] == rows[0]["sample_time"] and s["t"] == [0.0, 1.0, 3.0]
+    assert s["phases"] == {"populate": 0.0, "run": 1.0}
+    assert s["ops"] == [None, 100, 100]  # the sampler's INFO calls are left out
+    assert s["server_p50_us"] == [None, 1.0, 1.0]
+    assert s["server_p99_us"] == [None, 2.0, 2.0]
+    assert s["used_memory"] == [100, 200, 300]
+    assert "storage_bytes" not in s and "values_in_memory_pct" not in s
+
+
+def test_series_reads_external_storage_when_the_build_reports_it():
+    store = {
+        "db0": "keys=600,expires=0",
+        "db1": "keys=400,expires=0",
+        "storage_engine_total_num_items": "800",
+        "storage_engine_allocated_db_size_bytes": "4096",
+    }
+    s = series([_row(0, 0, **store), _row(1, 10)])
+    assert s["values_in_memory_pct"] == [20.0, None]
+    assert s["storage_bytes"] == [4096, None]
+
+
+def test_series_keeps_the_later_of_two_rows_in_one_tenth_of_a_second():
+    setup = _row(0, 0, phase="populate")
+    run = dict(_row(0, 5), sample_time="2026-12-02T10:00:00.040+00:00")
+    s = series([setup, run, _row(1, 105)])
+    assert s["t"] == [0.0, 1.0] and s["phases"] == {"run": 0.0}
+    assert s["ops"] == [None, 100]
+
+
+def test_series_is_none_without_an_info_reading():
+    assert series([{"sample_time": "2026-12-02T10:00:00+00:00"}]) is None

@@ -621,7 +621,7 @@ function renderCell(m, cell) {
       h("p", { class: "note" }, h("span", { class: "mono" }, c.id), " · run ", h("a", { href: runHref(st.f, doc.run.id), target: "_self", class: "mono" }, doc.run.id),
         sessionText(by[mm]) ? ` · ${sessionText(by[mm])}` : ""),
       strip(by[mm] || (mm === "server_ops" ? by.ops : null)),
-      runsTable(c, ms),
+      repsTable(c, ms),
       h("h3", { style: "margin-top: 16px" }, `Rerun ${name}`),
       reproBlock(doc.run));
   };
@@ -645,7 +645,14 @@ function renderCell(m, cell) {
       h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Pair", "A", "B", "Change"].map((x, i) => h("th", { scope: "col", class: i ? "num" : "" }, x)))),
         h("tbody", {}, j.pairs.map((p) => h("tr", {}, h("th", { scope: "row" }, p.p), h("td", { class: "num" }, compact(p.a, unit)),
           h("td", { class: "num" }, compact(p.b, unit)), h("td", { class: "num" }, pctText(100 * (p.b / p.a - 1))))))))) : null,
+    overTimeLink(cell),
     h("div", { class: "sides" }, side("A", S.a, cell.a, cell.ca, cell.da), side("B", S.b, cell.b, cell.cb, cell.db)))];
+}
+// both sides' cells in Cells over time, when either has per-second series
+function overTimeLink(cell) {
+  const sides = [[cell.da, cell.ca], [cell.db, cell.cb]].filter(([d, c]) => d && c);
+  if (!sides.some(([, c]) => hasSeries(c))) return null;
+  return h("p", {}, h("a", { href: cellsHref(sides.map(([d, c]) => cellKey(d.run.id, c.id))), target: "_self" }, "A and B over time, per second"));
 }
 
 // ---------- render ----------

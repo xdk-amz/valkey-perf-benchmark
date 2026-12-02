@@ -15,7 +15,7 @@ import pytest
 import benchmark
 import matrix_runner
 import vpb_result
-from dashboards.explorer import fingerprint, idscan, schema
+from dashboards.explorer import cells, fingerprint, idscan, schema
 from process_metrics import MetricsProcessor
 from scenarios import lib
 
@@ -1009,3 +1009,27 @@ def test_matrix_run_file_carries_the_memory_readings():
         c = d["cells"][0]
         assert c["reps"][0]["mem_run_used_memory"] == 1000
         assert c["metrics"]["mem_run_mem_fragmentation_ratio"]["median"] == 2.73
+
+
+def test_a_rep_carries_its_per_second_series_and_check_reads_it():
+    cfg = load("write-read/sampler-smoke")[0]
+    invs = invocations(cfg)
+    s = {"t0": "2026-12-02T10:00:00+00:00", "phases": {"populate": 0, "run": 2.0}}
+    invs[0]["series"] = dict(s, t=[0, 1.0, 2.0], ops=[None, 10, 20])
+    doc, _ = emit("sampler-smoke.json", cfg, invs=invs)
+    rep = doc["cells"][0]["reps"][0]
+    assert rep["series"]["ops"] == [None, 10, 20] and "series" not in cells.rep_metrics(
+        rep
+    )
+    assert schema.check_doc(doc, "x") == []
+    for bad, why in [
+        (
+            dict(s, t=[0, 1.0, 2.0], ops=[1, 2]),
+            "series ops is not a number or null per t",
+        ),
+        (dict(s, t=[0, 2.0, 1.0]), "series t does not rise"),
+        (dict(s, t=[0], qps=[1]), "series qps is not one of"),
+        ({"t": [0]}, "series needs t0, phases and t"),
+    ]:
+        rep["series"] = bad
+        assert any(why in e for e in schema.check_doc(doc, "x")), why

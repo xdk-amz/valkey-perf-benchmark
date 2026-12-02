@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional
 
 import valkey
 
+from dashboards.explorer.cells import SERIES_IDS
 from samplers import DEFAULT_SOURCES, SOURCES, SamplerContext, SampleSource
 from utils.cpu_utils import parse_core_range
 
@@ -139,6 +140,128 @@ def summarize_window(rows: List[Dict[str, Any]], window: List[int]) -> Dict[str,
         "window_error_replies": errors,
         **({"window_used_sec": used} if used else {}),
     }
+
+
+# INFO fields a series takes as they are; a build that does not report one has no such series
+SERIES_INFO = {
+    "used_memory": "used_memory",
+    "used_memory_rss": "used_memory_rss",
+    # bytes of values an external storage engine holds, its garbage not counted
+    "storage_bytes": "storage_engine_allocated_db_size_bytes",
+}
+# items an external storage engine holds: the keys whose value is not in memory
+STORAGE_ITEMS = "storage_engine_total_num_items"
+
+
+def _keys(info: Dict[str, Any]) -> int:
+    """Keys over every db<n> line of an INFO keyspace reading."""
+    n = 0
+    for k, v in info.items():
+        if k.startswith("db") and k[2:].isdigit():
+            for part in str(v).split(","):
+                name, _, number = part.partition("=")
+                if name == "keys":
+                    n += int(number)
+    return n
+
+
+def _histogram(row: Dict[str, Any]) -> Dict[int, int]:
+    """Calls at or under each bucket (µs) over the commands in a LATENCY HISTOGRAM reading, the sampler's left out."""
+    cmds = [
+        {int(b): int(n) for b, n in h.get("histogram_usec", {}).items()}
+        for cmd, h in (row.get("latency_histogram") or {}).items()
+        if cmd not in SAMPLER_COMMANDS and isinstance(h, dict)
+    ]
+    # a bucket a command does not list holds what its next lower bucket does
+    at = lambda h, b: max((n for c, n in h.items() if c <= b), default=0)
+    return {
+        b: sum(at(h, b) for h in cmds) for b in sorted({b for h in cmds for b in h})
+    }
+
+
+def _percentiles(before: Dict[int, int], after: Dict[int, int], qs) -> List[Any]:
+    """The qs quantiles of the calls between two cumulative histograms, in µs, interpolated inside the
+    power-of-2 bucket the quantile falls in; None when no call came in between."""
+    buckets = sorted(set(before) | set(after))
+    at = lambda h, b: max((n for c, n in h.items() if c <= b), default=0)
+    delta = [(b, at(after, b) - at(before, b)) for b in buckets]
+    total = delta[-1][1] if delta else 0
+    if total <= 0:
+        return [None for _ in qs]
+    out = []
+    for q in qs:
+        want, lo, below = q * total, 0, 0
+        for b, n in delta:
+            if n >= want:
+                frac = (want - below) / (n - below) if n > below else 1
+                out.append(float(f"{lo + frac * (b - lo):.3g}"))
+                break
+            lo, below = b, n
+    return out
+
+
+def series(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The per-second series of one rep from its sampled rows, in time order: t (seconds since the first row),
+    phases (the t each phase's rows start at), and for each of SERIES_IDS a value per t, null where a reading is
+    missing: ops (server-side calls per second, the sampler's left out), server_p50_us and server_p99_us
+    (server-side command time from LATENCY HISTOGRAM, in µs), used_memory, used_memory_rss, storage_bytes and
+    values_in_memory_pct (keys whose value is not in external storage). A series no row has is left out; None
+    when no row has an INFO reading."""
+    rows = sorted(
+        (r for r in rows if isinstance(r.get("valkey_info"), dict)),
+        key=lambda r: r["sample_time"],
+    )
+    if not rows:
+        return None
+    t0 = datetime.fromisoformat(rows[0]["sample_time"])
+    at = lambda r: round(
+        (datetime.fromisoformat(r["sample_time"]) - t0).total_seconds(), 1
+    )
+    # a row within 0.1 s of the one before (the measured phase's first tick right after the setup's last) takes its place
+    kept: List[Dict[str, Any]] = []
+    for r in rows:
+        if kept and at(r) <= at(kept[-1]):
+            kept.pop()
+        kept.append(r)
+    rows = kept
+    out: Dict[str, Any] = {"t0": rows[0]["sample_time"], "phases": {}, "t": []}
+    vals: Dict[str, List[Any]] = {k: [] for k in SERIES_IDS}
+    prev = None
+    for r in rows:
+        info = r["valkey_info"]
+        t = at(r)
+        out["phases"].setdefault(r.get("phase", "run"), t)
+        out["t"].append(t)
+        ops = p50 = p99 = None
+        if prev is not None:
+            pinfo = prev["valkey_info"]
+            try:
+                secs = (
+                    int(info["server_time_usec"]) - int(pinfo["server_time_usec"])
+                ) / 1e6
+            except (KeyError, ValueError):
+                secs = 0
+            if secs > 0:
+                calls = lambda i: sum(
+                    n for c, n in _command_calls(i).items() if c not in SAMPLER_COMMANDS
+                )
+                n = calls(info) - calls(pinfo)
+                ops = round(n / secs) if n >= 0 else None  # None across a stats reset
+            p50, p99 = _percentiles(_histogram(prev), _histogram(r), (0.5, 0.99))
+        vals["ops"].append(ops)
+        vals["server_p50_us"].append(p50)
+        vals["server_p99_us"].append(p99)
+        for k, f in SERIES_INFO.items():
+            v = info.get(f)
+            vals[k].append(int(v) if v not in (None, "") else None)
+        keys, items = _keys(info), info.get(STORAGE_ITEMS)
+        pct = None
+        if keys and items not in (None, ""):
+            pct = round(100 * max(0, keys - int(items)) / keys, 2)
+        vals["values_in_memory_pct"].append(pct)
+        prev = r
+    out.update({k: v for k, v in vals.items() if any(x is not None for x in v)})
+    return out
 
 
 def _can_bind(family: int, address: str) -> bool:

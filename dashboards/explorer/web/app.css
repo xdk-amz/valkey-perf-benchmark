@@ -250,3 +250,19 @@ details.only > summary { cursor: pointer; font-weight: 600; margin-top: var(--s2
 .tabs .tab:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 footer.pin { padding: 0 var(--s5) var(--s5); color: var(--ink-2); font-size: 0.85em; }
 footer.pin a { color: inherit; }
+
+/* per-second series (series.js): a line per rep or cell, phase marks, a readout under the pointer */
+svg.tseries { display: block; overflow: visible; }
+svg.tseries .grid { stroke: var(--hair); stroke-width: 1; }
+svg.tseries .axis { stroke: var(--ink-2); stroke-width: 1; }
+svg.tseries .tick, svg.tseries .atitle { fill: var(--mute); font-size: 10px; }
+svg.tseries .atitle { fill: var(--ink-2); }
+svg.tseries .series { fill: none; stroke-width: 1.6; }
+svg.tseries .series.thin { stroke-width: 0.8; opacity: 0.35; }
+svg.tseries .phase { stroke: var(--mute); stroke-width: 1; stroke-dasharray: 3 3; }
+svg.tseries .phase-lab { fill: var(--ink-2); font-size: 10px; }
+svg.tseries .cursor { stroke: var(--ink); stroke-width: 0.8; pointer-events: none; }
+svg.tseries .hit { fill: transparent; outline: none; }
+svg.tseries .hit:focus-visible { stroke: var(--focus); stroke-width: 2; }
+.tchart .readout { min-height: 1.45em; overflow-wrap: anywhere; }
+.panel .nodata { color: var(--mute); margin: var(--s4) 0; }

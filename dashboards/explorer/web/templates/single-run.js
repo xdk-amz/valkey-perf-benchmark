@@ -342,10 +342,19 @@ function renderCell(run, cell) {
     sessionsTable(cell.by[run.m] || cell.by[ms[0]]),
     c.missing ? h("p", { class: "note" }, `Missing: ${c.missing}`) : null,
     strip(cell.by[run.m] || cell.by[run.shown[0]] || cell.by[ms[0]]),
+    h("h3", { style: "margin-top: 20px" }, "Over time"),
+    overTime(r, c),
     h("h3", { style: "margin-top: 20px" }, "Rerun"),
     reproBlock(r),
-    runsTable(c, ms),
+    repsTable(c, ms),
     h("details", {}, h("summary", {}, "Cell as stored"), h("pre", { class: "mono raw" }, JSON.stringify(c, null, 1))))];
+}
+
+// the cell's per-second series, each rep and their median, and the way to compare it with other cells
+function overTime(r, c) {
+  if (!hasSeries(c)) return h("p", { class: "note" }, "This cell's reps carry no per-second series.");
+  return [h("p", { class: "note" }, `Each rep thin, their median per second thick. ${SERIES_NOTE}`), cellCharts(c),
+    h("p", { class: "note" }, h("a", { href: cellsHref([cellKey(r.id, c.id)]), target: "_self" }, "Compare this cell over time with other cells"))];
 }
 
 // a cell's sessions in one metric, the shown one marked, then all of them pooled, labelled as such
