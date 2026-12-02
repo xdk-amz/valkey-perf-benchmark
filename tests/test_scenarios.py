@@ -311,7 +311,7 @@ def test_aba_refuses_a_cell_with_one_leg(monkeypatch, tmp_path):
 
 
 def test_hot_pct_with_per_key_bytes_leaves_that_share_of_value_bytes_in_memory():
-    c = lib.expand(lib.load("mixed-rw", "zipf80-hot20"))[0]
+    c = lib.expand(lib.load("mixed-rw", "zipf80-tiering"))[0]
     keys, value = 4000000, 512
     assert c["root"] == "zipf80" and c["keyspace"] == keys
     assert c["maxmemory"] == keys * 140 + (1 << 20) + keys * 640 * 20 // 100
@@ -324,7 +324,7 @@ def test_hot_pct_with_per_key_bytes_leaves_that_share_of_value_bytes_in_memory()
 
 def test_config_steps_reach_every_scenario_and_measure_after_load_and_run():
     cfg = lib.vpb_config(
-        "mixed-rw", lib.expand(lib.load("mixed-rw", "unif80-hot20"))[0]
+        "mixed-rw", lib.expand(lib.load("mixed-rw", "unif80-tiering"))[0]
     )
     benchmark.validate_config(copy.deepcopy(cfg))
     sc = cfg["test_groups"][0]["scenarios"][0]
@@ -358,7 +358,7 @@ def test_scenario_run_ids_name_the_config():
         "test_name": "mixed-rw",
         "scenario_model": {
             "scenario": "mixed-rw",
-            "config": "zipf80-hot20",
+            "config": "zipf80-tiering",
             "cell": "zipf80",
         },
     }
@@ -390,7 +390,7 @@ def test_scenario_run_ids_name_the_config():
         facts=facts,
     )
     assert doc["run"]["id"].startswith(
-        "2026-12-01-mixed-rw-zipf80-hot20-unstable-aaaaaaaaa-"
+        "2026-12-01-mixed-rw-zipf80-tiering-unstable-aaaaaaaaa-"
     )
     again = vpb_result.rewrite(doc, name="zipf80-tier")
     assert again["run"]["id"].startswith(
@@ -405,7 +405,7 @@ def test_scenario_run_ids_name_the_config():
 def test_value_size_cells_keep_20pct_in_1023_mib(v, keys):
     for root in ("zipf80", "unif80"):
         mem = lib.expand(lib.load("mixed-rw", f"{root}-v{v}"))[0]
-        tier = lib.expand(lib.load("mixed-rw", f"{root}-v{v}-hot20"))[0]
+        tier = lib.expand(lib.load("mixed-rw", f"{root}-v{v}-tiering"))[0]
         assert mem["root"] == tier["root"] == f"{root}-v{v}"
         assert mem["keyspace"] == tier["keyspace"] == keys and mem["item_size"] == v
         assert mem["maxmemory"] == 0 and "maxmemory" not in lib.server_settings(mem)
@@ -425,7 +425,7 @@ def test_shards_take_whole_cells_and_balance_the_load():
     names = []
     for v in (128, 256, 512, 1024):
         for r in ("zipf80", "unif80"):
-            names += [f"{r}-v{v}", f"{r}-v{v}-hot20"]
+            names += [f"{r}-v{v}", f"{r}-v{v}-tiering"]
     cells = S.plan("mixed-rw", names, b)
     import matrix_runner
 

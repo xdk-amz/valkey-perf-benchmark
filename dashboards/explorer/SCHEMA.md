@@ -3,7 +3,7 @@
 | Term | Meaning |
 |---|---|
 | rep | One measurement of a cell. |
-| cell | One config of a scenario (`mixed-rw` `zipf80-v5120-hot20`) on given hardware, branch and commit, with its reps. |
+| cell | One config of a scenario (`mixed-rw` `zipf80-v5120-tiering`) on given hardware, branch and commit, with its reps. |
 | run | The cells run for a scenario on the same hardware, branch, commit and session. |
 | run file | The runs of one fingerprint: one build on one host setup with one config. |
 
@@ -83,8 +83,8 @@ hardware, io-threads) are only in `run`, never in a cell.
 
 | Field | Meaning |
 |---|---|
-| `id` | The scenario's id in the run (`listpack16.none.sadd_new.P1`, `SET-d16-p1-c1600`). A `scenario.py` cell is its config and sweep point (`zipf80-hot20`, `size-sweep.item-size-500`). Unique in the file. |
-| `base` | Optional: the id of the cell this one is a variant of, a config it extends (`zipf80` for `zipf80-hot20`). Compare pairs the cell with that cell of another build when the other build has no cell of this id. Absent when the cell is its own base. |
+| `id` | The scenario's id in the run (`listpack16.none.sadd_new.P1`, `SET-d16-p1-c1600`). A `scenario.py` cell is its config and sweep point (`zipf80-tiering`, `size-sweep.item-size-500`). Unique in the file. |
+| `base` | Optional: the id of the cell this one is a variant of, a config it extends (`zipf80` for `zipf80-tiering`). Compare pairs the cell with that cell of another build when the other build has no cell of this id. Absent when the cell is its own base. |
 | `family` | Scenario family: the config's `test_name`, lowercased (`continuous` for the basic format). |
 | `command` | Lowercase command or workload id. |
 | `command_line` | The command template the load generator sent. |

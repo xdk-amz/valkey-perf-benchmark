@@ -176,7 +176,7 @@ function setupsOf(docs) {
   const ofA = new Map(), usedB = new Set();
   for (const [, i, j] of cand) if (!ofA.has(i) && !usedB.has(j)) { ofA.set(i, j); usedB.add(j); }
   // a run left over pairs with the other side's closest run that holds a cell it matches (matchIds), so a
-  // variant of a config (zipf80-hot20) on one side meets the base config's run on the other, which already paired
+  // variant of a config (zipf80-tiering) on one side meets the base config's run on the other, which already paired
   const usedA = new Set(ofA.keys());
   const closest = (n, pick) => cand.filter((x) => pick(x) === n).find(([, i, j]) => matchable(docs.a[i], docs.b[j]));
   const reA = docs.a.map((_, i) => i).filter((i) => !usedA.has(i)).map((i) => [i, closest(i, (x) => x[1])]).filter(([, x]) => x);
@@ -188,7 +188,7 @@ function setupsOf(docs) {
     ...docs.b.filter((_, j) => !usedB.has(j)).map((d) => ({ a: null, b: d }))];
 }
 // A cell's id on the other side: its own when the other run has that cell, else its base when the other run has
-// that (a variant of a config, such as zipf80-hot20 against zipf80), else its own
+// that (a variant of a config, such as zipf80-tiering against zipf80), else its own
 function matchIds(da, db) {
   const ids = (d, k) => new Set(seriesCells(d, S[k]).map((c) => c.id));
   const ia = ids(da, "a"), ib = ids(db, "b");

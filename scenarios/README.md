@@ -85,7 +85,7 @@ it at every boot, so a restarted host is ready again with nobody touching it.
 
 ## Cells, legs and order
 
-Every config and sweep point is its own cell (`zipf80-hot20`). The configs that share a root (the top of their
+Every config and sweep point is its own cell (`zipf80-tiering`). The configs that share a root (the top of their
 `extends` chain) and a sweep point share a base cell (`zipf80`, `lib.base_id`) and its data set, and run as one
 sequence: its legs are every build on every one of those configs. The anchor is the first build on the first
 config given. A cell whose base is another records it (`base` in the run file), so Compare pairs it with the base
@@ -137,7 +137,7 @@ and what each build's probe returned.
 Sizing rules, in this order. `dataset_bytes` sets keyspace to `dataset_bytes` over the value bytes of a key.
 `maxmemory_mb` holds maxmemory there and sets keyspace to (maxmemory - overhead) / (keysize + 64 + `hot_pct`% of
 the value bytes of a key). Without it, `hot_pct` sets maxmemory to keyspace x (keysize + 64) + overhead +
-`hot_pct`% of the data set. Per-key bytes are `per_key_bytes`, the memory one key costs on the build with its value in external storage (measured, see `-hot20`), else keysize + 64. With `value_mem_bytes`, what one value costs in memory (measured), the data set is keyspace x `value_mem_bytes`. Overhead is `overhead_mb` (20). `maxmemory_override` then sets maxmemory and leaves the
+`hot_pct`% of the data set. Per-key bytes are `per_key_bytes`, the memory one key costs on the build with its value in external storage (measured, see `-tiering`), else keysize + 64. With `value_mem_bytes`, what one value costs in memory (measured), the data set is keyspace x `value_mem_bytes`. Overhead is `overhead_mb` (20). `maxmemory_override` then sets maxmemory and leaves the
 keyspace alone, so an in-memory config can keep the keyspace of the cap it was sized for.
 
 ## mixed-rw
@@ -160,9 +160,9 @@ rest write (SET, HSET, LSET, SADD, ZADD, XADD) at the same time, with the config
 | `size-sweep` | 500 B, 5 KB, 500 KB, 5 MB values, keyspace so 10% fits in 512mb | 512mb cap, 10gb |
 | `size-sweep-large` | 500 KB and 5 MB values, keyspace so half fits in 512mb, 50 clients | 512mb cap, 10gb |
 | `smoke` | 20K keys of 512 B for 5 s, to check a host | 4mb cap, 1gb |
-| `zipf80-hot20`, `unif80-hot20` | zipf80 and unif80 with maxmemory = 4M x (140 B + 20% x 640 B) + 1 MiB, so about 20% of the values stay in DRAM. On the tiering fork a key costs about 140 B in memory with its value on flash, its share of the hashtable included, and a 512 B value held in memory takes jemalloc's 640 B size class (fits of used_memory at the cap). They count every key's `storage_state` with `DEBUG OBJECT` after the load and after the run (`mem_values_pct`, `mem_values_pct_end`) | FlashCache 8gb |
+| `zipf80-tiering`, `unif80-tiering` | zipf80 and unif80 with maxmemory = 4M x (140 B + 20% x 640 B) + 1 MiB, so about 20% of the values stay in DRAM. On the tiering fork a key costs about 140 B in memory with its value on flash, its share of the hashtable included, and a 512 B value held in memory takes jemalloc's 640 B size class (fits of used_memory at the cap). They count every key's `storage_state` with `DEBUG OBJECT` after the load and after the run (`mem_values_pct`, `mem_values_pct_end`) | FlashCache 8gb |
 | `zipf80-tier-split` | zipf80-tier with the share of values in DRAM counted the same way | |
-| `zipf80-v<size>`, `unif80-v<size>` (128, 256, 512, 1024, 5120) | zipf80 and unif80 at that value size, keysize 100, with the key count set so 20% of the values fit in 1023 MiB: (maxmemory - 1 MiB) / (per_key_bytes + 20% x value_mem_bytes), from the fork's measured cost per spilled key and jemalloc's size class per value. 512 B keeps 4M keys | `-hot20`: the 1023 MiB cap, FlashCache 8gb, the DRAM share counted after the load and the run, INFO storage_engine after the run |
+| `zipf80-v<size>`, `unif80-v<size>` (128, 256, 512, 1024, 5120) | zipf80 and unif80 at that value size, keysize 100, with the key count set so 20% of the values fit in 1023 MiB: (maxmemory - 1 MiB) / (per_key_bytes + 20% x value_mem_bytes), from the fork's measured cost per spilled key and jemalloc's size class per value. 512 B keeps 4M keys | `-tiering`: the 1023 MiB cap, FlashCache 8gb, the DRAM share counted after the load and the run, INFO storage_engine after the run |
 
 ## mixed-size
 
