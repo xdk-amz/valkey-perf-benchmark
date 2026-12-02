@@ -1,5 +1,5 @@
 {
- "description": "Every cell: strings, hashes, lists, sets, sorted sets, streams and multi-key commands at pipeline depth 1, 16 and 64 and io-threads 1, 8 and 32, value sizes, Zipf, hot keys, keyspace sizes, TTLs, eviction and cluster mode; t3-maxmem-* are the t1 P16 cells with maxmemory far above the data set",
+ "description": "Every cell: strings, hashes, lists, sets, sorted sets, streams and multi-key commands at pipeline depth 1, 16 and 64 and io-threads 1, 8 and 32, value sizes, Zipf, hot keys, keyspace sizes, a single hot stream, TTLs, eviction and cluster mode; t3-maxmem-* are the t1 P16 cells with maxmemory far above the data set",
  "reps": 3,
  "instance_shapes": {
   "server": "c8g.metal-24xl",
@@ -305,6 +305,12 @@
   "t3-maxmem-get-p16-iot8",
   "t3-maxmem-get-p16-iot32",
   "t3-maxmem-r80w20-p16-iot8",
-  "t3-maxmem-r80w20-p16-iot32"
+  "t3-maxmem-r80w20-p16-iot32",
+  "t3-keys1-xadd-p1-iot1",
+  "t3-keys1-xadd-p16-iot1",
+  "t3-keys1-xadd-p1-iot8",
+  "t3-keys1-xadd-p16-iot8",
+  "t3-keys1-xadd-p1-iot32",
+  "t3-keys1-xadd-p16-iot32"
  ]
 }

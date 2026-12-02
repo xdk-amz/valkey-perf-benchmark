@@ -338,7 +338,7 @@ fields, the sizing rules and every scenario.
 | Scenario | Runs with | Configs and sets |
 |---|---|---|
 | `commands` | `benchmark.py` | one valkey-benchmark test at a time for every combination of its lists: `default`, `arm`, `tag-arm`, `cluster-tls` |
-| `command-throughput` | `matrix_runner.py` | server-side ops/s of one command shape in a fixed window, load from generator hosts; one config per cell, sets `full`, `quick`, `scaling-2c` to `scaling-16c`, `iot4-p1`, `smoke-loopback` |
+| `command-throughput` | `matrix_runner.py` | server-side ops/s of one command shape in a fixed window, load from generator hosts; one config per cell, sets `full`, `quick`, `scaling-2c` to `scaling-16c`, `hot-stream`, `iot4-p1`, `smoke-loopback` |
 | `set-commands` | `benchmark.py` | set commands over set shapes and TTL mixes: `full`, `smoke` |
 | `search` | `benchmark.py` | valkey-search phases, each an index load and its queries: `fts-arm`, `fts-shortened-arm`, `module-smoke-arm` |
 | `mixed-rw` | `scenario.py`, `benchmark.py` | mixed reads and writes, in memory and tiered: the tiering tests, sets `nightly` and `nightly-mem` |

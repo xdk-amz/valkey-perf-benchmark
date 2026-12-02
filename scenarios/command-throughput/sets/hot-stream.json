@@ -1,0 +1,16 @@
+{
+ "description": "XADD to a single stream (one key) at pipeline depth 1 and 16 and io-threads 1, 8 and 32; the t2-xadd cells with the keyspace collapsed to one key",
+ "reps": 3,
+ "instance_shapes": {
+  "server": "c8g.metal-24xl",
+  "generator": "c8g.metal-24xl"
+ },
+ "configs": [
+  "t3-keys1-xadd-p1-iot1",
+  "t3-keys1-xadd-p16-iot1",
+  "t3-keys1-xadd-p1-iot8",
+  "t3-keys1-xadd-p16-iot8",
+  "t3-keys1-xadd-p1-iot32",
+  "t3-keys1-xadd-p16-iot32"
+ ]
+}
