@@ -1,0 +1,6 @@
+{
+ "description": "The step bar: what one interning step costs on creation, deletion, flushing and convergence",
+ "configs": [
+  "step"
+ ]
+}

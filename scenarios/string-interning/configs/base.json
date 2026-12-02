@@ -1,0 +1,85 @@
+{
+  "abstract": true,
+  "description": "The interning datasets and the host settings both interning configs run with",
+  "port": 47970,
+  "cluster_mode": false,
+  "tls_mode": false,
+  "io_threads": [1, 4],
+  "server_cpu_range": "48-51",
+  "client_cpu_range": "52-55",
+  "benchmark_threads": 4,
+  "per_second_sampling": {
+    "sources": {"valkey_info": {}, "process_cpu": {}},
+    "cpu_range": "62"
+  },
+  "dataset_dir": "datasets/string-interning",
+  "index_digits": 12,
+  "clients": 16,
+  "pipeline": 16,
+  "populate_clients": 16,
+  "read_duration": 8,
+  "read_window": [3, 7],
+  "flip_duration": 2,
+  "converge_window": [3, 14],
+  "ramp_speed": "10",
+  "ramp_speed_fast": "50",
+  "step_duration": 1,
+  "datasets": {
+    "obj": {
+      "datatype": "hash",
+      "prefix": "o:",
+      "keys": 100000,
+      "encodings": ["o:000000000000"],
+      "converge_duration": 38
+    },
+    "wide": {
+      "datatype": "hash",
+      "prefix": "w:",
+      "keys": 50000,
+      "encodings": ["w:000000000000", "w:000000000002"],
+      "converge_duration": 20
+    },
+    "feat": {
+      "datatype": "hash",
+      "prefix": "f:",
+      "keys": 50000,
+      "encodings": ["f:000000000000"],
+      "converge_duration": 20
+    },
+    "tag": {
+      "datatype": "set",
+      "prefix": "t:",
+      "encodings": ["t:000000000678", "t:000000000020"],
+      "converge_duration": 804
+    },
+    "fol": {
+      "datatype": "set",
+      "prefix": "g:",
+      "encodings": ["g:000000000000", "g:000000000017"],
+      "converge_duration": 346
+    },
+    "perm": {
+      "datatype": "set",
+      "prefix": "p:",
+      "encodings": ["p:000000000000"],
+      "converge_duration": 497
+    },
+    "dedup": {
+      "datatype": "set",
+      "prefix": "d:",
+      "encodings": ["d:000000000000"]
+    },
+    "cache0": {
+      "datatype": "string",
+      "prefix": "c:",
+      "keys": 200000,
+      "label": "cache0, 0% repeated"
+    },
+    "cache10": {
+      "datatype": "string",
+      "prefix": "c:",
+      "keys": 200000,
+      "converge_duration": 74
+    }
+  }
+}
