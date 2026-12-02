@@ -61,6 +61,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shlex
 import socket
 import statistics
@@ -426,6 +427,26 @@ def write_preload(spec: Dict[str, Any], gen: generators.Generator, path: Path) -
     return count
 
 
+def server_version(text: str) -> Tuple[int, int]:
+    """(major, minor) from a server's --version line, "Valkey server v=8.0.1 sha=..." or
+    "Redis server v=7.2.4 ..."."""
+    m = re.search(r"\bv=(\d+)\.(\d+)", text)
+    if not m:
+        raise SystemExit(f"cannot read a server version from {text.strip()!r}")
+    return int(m[1]), int(m[2])
+
+
+def versioned_args(since: Dict[str, List[Any]], version: Tuple[int, int]) -> List[str]:
+    """The server_args_since args for a build: each "major.minor" entry applies to builds at or
+    past that version, since older builds refuse to start on an option they do not know.
+    """
+    out: List[str] = []
+    for v, extra in sorted(since.items(), key=lambda kv: server_version(f"v={kv[0]}")):
+        if version >= server_version(f"v={v}"):
+            out += [str(a) for a in extra]
+    return out
+
+
 # ---------------------------------------------------------------- the runner
 class Runner:
     def __init__(self, cfg: Dict[str, Any], args: argparse.Namespace):
@@ -478,6 +499,8 @@ class Runner:
         self.manifest: Dict[str, Any] = {}
         # build label -> vpb_result.server_build(), read once per build from its server's INFO
         self.build_facts: Dict[str, Dict[str, Any]] = {}
+        # binary -> (major, minor) from its --version, read once per binary
+        self.versions: Dict[str, Tuple[int, int]] = {}
         self.run_files: set = set()
 
     # ---- helpers
@@ -520,6 +543,16 @@ class Runner:
             timeout=30,
         )
 
+    def version_args(self, binary: str) -> List[str]:
+        since = self.cfg.get("server_args_since") or {}
+        if not since:
+            return []
+        if binary not in self.versions:
+            self.versions[binary] = server_version(
+                self.server.check(f"{shlex.quote(binary)} --version", timeout=30)
+            )
+        return versioned_args(since, self.versions[binary])
+
     def start_server(self, binary: str, cell: Dict[str, Any]):
         w = self.wdir(self.server)
         bind = " ".join(dict.fromkeys([self.bind, "127.0.0.1"]))
@@ -535,6 +568,9 @@ class Runner:
         # Valkey's default backlog of 511, thousands of clients connecting at once overflow the accept
         # queue on a busy server, and the dropped connects retry for seconds past the window
         args += [str(a) for a in self.cfg.get("server_args", [])]
+        # and the ones only some builds know, such as max-new-connections-per-cycle (8.0 and later): a build
+        # gets them when its --version is at or past theirs, so 7.2 builds in a version matrix still start
+        args += self.version_args(binary)
         if cell["cluster_mode"]:
             # announce the address clients use, or CLUSTER SLOTS gives them none
             args += ["--cluster-enabled", "yes", "--cluster-config-file", f"nodes-{self.port}.conf",
@@ -715,8 +751,10 @@ class Runner:
 
     def server_facts(self, cell, label, sha, binary):
         """The build (once per label) and the CONFIG GET settings of the server just started, for
-        its run file."""
+        its run file. The settings server_args_since gave this build are read too, so they are in its
+        fingerprint."""
         keys = list((cell.get("server_config") or {}).keys())
+        keys += [a[2:] for a in self.version_args(binary) if a.startswith("--")]
         c = self.conn()
         try:
             info = parse_info(c.call("INFO", "server", "memory"))

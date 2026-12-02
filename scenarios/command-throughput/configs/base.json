@@ -9,6 +9,12 @@
   "--maxclients",
   "60000"
  ],
+ "server_args_since": {
+  "8.0": [
+   "--max-new-connections-per-cycle",
+   "1000"
+  ]
+ },
  "gates": {
   "require_all_clients": true,
   "max_generator_busy_pct": 90,

@@ -478,7 +478,9 @@ values every cell starts from.
   features it needs (Zipf, hot keys, random TTLs, per-request random data, one-stream read/write mixes, multi-key
   commands in cluster mode); a cell whose generator lacks one is rejected before anything runs.
 - `server_mode` is `CME` (a single node owning every slot) or `CMD`.
-- `test_name`, `port`, `server_args`, `gates` and `verdict` are run-level: every config of a run has the same.
+- `test_name`, `port`, `server_args`, `server_args_since`, `gates` and `verdict` are run-level: every config of a
+  run has the same. `server_args_since` maps a `major.minor` server version to start args that only builds at or
+  past it get, read from each build's `--version`, so a version matrix with 7.2 builds still starts.
 - A set lists cells in run order with the run's `reps` and the `instance_shapes` the runner checks the hosts
   against.
 

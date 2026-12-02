@@ -208,7 +208,10 @@ Server-side throughput of one command shape in a fixed window, with the load fro
 run by `matrix_runner.py`. A config is one cell, named by the cell's id; `template` picks the command shape from
 `shapes.json`, which also gives every parameter's meaning, type, unit and domain. The abstract `base`,
 `base-iot4-p1` and `base-smoke` configs hold the values cells start from. `test_name`, `port`, `server_args`,
-`gates` and `verdict` are run-level, the same in every config of one run.
+`server_args_since`, `gates` and `verdict` are run-level, the same in every config of one run. `server_args_since`
+gives start args by server version: `base` raises `max-new-connections-per-cycle` to 1000 on Valkey 8.0 and later
+(the default of 10 accepts too few connections per event loop cycle at io-threads 1), and 7.2 builds start
+without it.
 
 | Set | Cells | Shapes |
 |---|---|---|
