@@ -1,0 +1,15 @@
+{
+  "description": "Zipfian 80/20 over 20K keys of 512 B for 5 seconds, a quick check of a host and builds",
+  "access_pattern": "zipfian",
+  "zipfian_alpha": 1.0,
+  "read_pct": 80,
+  "clients": 20,
+  "duration": 5,
+  "keyspace": 20000,
+  "item_size": 512,
+  "keysize": 100,
+  "populate_clients": 10,
+  "populate_retries": 2,
+  "maxmemory_policy": "allkeys-lru",
+  "server": {"activedefrag": "yes"}
+}

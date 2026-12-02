@@ -1,0 +1,22 @@
+{
+  "description": "1M string keys of 400 B spilled to FlashCache, read once each with 200 clients, unpaced",
+  "server": {
+    "enable-debug-command": "yes",
+    "latency-tracking": "yes",
+    "latency-tracking-info-percentiles": "50 99 99.9 100"
+  },
+  "maxmemory_policy": "noeviction",
+  "maxmemory": "8gb",
+  "key_count": 1000000,
+  "keysize": 100,
+  "value_size": 400,
+  "rps": 0,
+  "clients": 200,
+  "spill": true,
+  "tiering": {
+    "engine": "flashcache",
+    "path": "/mnt/nvme/flashcache",
+    "capacity": "2gb"
+  },
+  "spill_command": "DEBUG EXT-STORAGE SPILL"
+}

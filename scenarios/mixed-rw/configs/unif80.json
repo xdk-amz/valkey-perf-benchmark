@@ -1,0 +1,18 @@
+{
+  "description": "Uniform 80/20 mixed read/write over 4M keys, in memory",
+  "datatype": "string",
+  "read_pct": 80,
+  "clients": 200,
+  "duration": 60,
+  "pipeline": 1,
+  "keyspace": 4000000,
+  "item_size": 512,
+  "keysize": 100,
+  "populate_clients": 50,
+  "populate_retries": 20,
+  "maxmemory_policy": "allkeys-lru",
+  "server": {
+    "activedefrag": "yes"
+  },
+  "access_pattern": "uniform"
+}

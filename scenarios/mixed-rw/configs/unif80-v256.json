@@ -1,0 +1,24 @@
+{
+  "description": "Uniform 80/20 mixed read/write, 256 B values, keys sized so 20% of the values fit in 1023 MiB, in memory",
+  "datatype": "string",
+  "read_pct": 80,
+  "clients": 200,
+  "duration": 60,
+  "pipeline": 1,
+  "keyspace": 4000000,
+  "item_size": 256,
+  "keysize": 100,
+  "populate_clients": 50,
+  "populate_retries": 20,
+  "maxmemory_policy": "allkeys-lru",
+  "server": {
+    "activedefrag": "yes"
+  },
+  "access_pattern": "uniform",
+  "per_key_bytes": 137,
+  "value_mem_bytes": 320,
+  "hot_pct": 20,
+  "overhead_mb": 1,
+  "maxmemory_mb": 1023,
+  "maxmemory_override": 0
+}

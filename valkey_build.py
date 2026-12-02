@@ -172,3 +172,29 @@ class ServerBuilder:
         if self.valkey_dir.exists():
             logging.info(f"Removing Valkey directory {self.valkey_dir}")
             shutil.rmtree(self.valkey_dir)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """python valkey_build.py <tree> [MAKE_ARG ...]: build the tree's checked-out commit the way benchmark.py does
+    (SOURCE_DATE_EPOCH, the build stamp, make arguments such as BUILD_EXT_STORAGE=yes), for scenario.py --build.
+    """
+    import argparse
+
+    p = argparse.ArgumentParser(prog="valkey_build.py", description=main.__doc__)
+    p.add_argument("tree", help="a valkey git tree, at the commit to build")
+    p.add_argument(
+        "make_args", nargs="*", metavar="MAKE_ARG", help="NAME=value make arguments"
+    )
+    p.add_argument("--tls", action="store_true")
+    args = p.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    builder = ServerBuilder("HEAD", args.tls, args.tree, args.make_args)
+    builder.build()
+    if not (Path(args.tree) / "src" / "valkey-server").exists():
+        logging.error("the build produced no src/valkey-server")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

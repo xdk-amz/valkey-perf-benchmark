@@ -1,0 +1,65 @@
+{
+  "extends": "unif80-v512",
+  "description": "Uniform 80/20 mixed read/write, 512 B values, 20% of the values in DRAM and the rest on FlashCache",
+  "maxmemory_policy": "allkeys-lru",
+  "tiering": {
+    "engine": "flashcache",
+    "path": "/mnt/nvme/flashcache",
+    "capacity": "8gb"
+  },
+  "server": {
+    "enable-debug-command": "local"
+  },
+  "after_populate": [
+    {
+      "wait_info": {
+        "section": "ext_storage",
+        "field": "ext_storage_num_items_spilling_to_storage",
+        "value": 0,
+        "timeout": 300
+      }
+    },
+    {
+      "key_states": {
+        "command": "DEBUG OBJECT",
+        "args": [
+          "fast"
+        ],
+        "field": "storage_state",
+        "in_memory": [
+          0,
+          1
+        ],
+        "as": "mem_values_pct"
+      }
+    }
+  ],
+  "after_run": [
+    {
+      "wait_info": {
+        "section": "ext_storage",
+        "field": "ext_storage_num_items_spilling_to_storage",
+        "value": 0,
+        "timeout": 300
+      }
+    },
+    {
+      "key_states": {
+        "command": "DEBUG OBJECT",
+        "args": [
+          "fast"
+        ],
+        "field": "storage_state",
+        "in_memory": [
+          0,
+          1
+        ],
+        "as": "mem_values_pct_end"
+      }
+    }
+  ],
+  "post_commands": [
+    "INFO storage_engine"
+  ],
+  "maxmemory_override": null
+}
