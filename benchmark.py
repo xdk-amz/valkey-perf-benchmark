@@ -8,7 +8,6 @@ import logging
 import platform
 import re
 import shlex
-from itertools import product
 from pathlib import Path
 from typing import List, Optional
 import sys
@@ -22,18 +21,13 @@ from valkey_server import (
 )
 from valkey_benchmark import (
     ClientRunner,
-    ORIGIN_FIELD,
-    ORIGIN_SIMPLE,
-    READ_COMMANDS,
-    READ_POPULATE_MAP,
     WRITE_COMMANDS,
 )
 from benchmark_build import BenchmarkBuilder
 import preload
 from samplers import SOURCES
-from set_matrix import compile_set_matrix
-import config_loader
 import matrix_runner
+from scenarios import lib as scenario_lib
 import vpb_result
 from dashboards.explorer import keynames
 from utils.cpu_utils import (
@@ -45,17 +39,8 @@ from utils.cpu_utils import (
 
 # ---------- Constants --------------------------------------------------------
 DEFAULT_RESULTS_ROOT = Path("results")
-DEFAULT_CONFIG_FILE = "./configs/benchmark-configs.json"
-REQUIRED_KEYS = [
-    "keyspacelen",
-    "data_sizes",
-    "pipelines",
-    "clients",
-    "commands",
-    "cluster_mode",
-    "tls_mode",
-    "warmup",
-]
+DEFAULT_SCENARIO = "commands"
+DEFAULT_CONFIG = "default"
 
 OPTIONAL_CONF_KEYS = [
     "io-threads",
@@ -80,7 +65,6 @@ OPTIONAL_CONF_KEYS = [
     "custom-server-config-file",
     "build_args",
     "key_names",
-    "maxmemory_sizing",
 ]
 
 BUILD_ARG_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
@@ -189,13 +173,23 @@ def parse_args() -> argparse.Namespace:
         help="Server IP visible to the client.",
     )
     parser.add_argument(
+        "--scenario",
+        default=DEFAULT_SCENARIO,
+        help=f"Scenario to run, scenarios/<scenario> (default {DEFAULT_SCENARIO}).",
+    )
+    parser.add_argument(
         "--config",
         default=None,
         help=(
-            "Path to benchmark-configs.json. Each entry is an explicit benchmark "
-            "configuration and combinations are not generated automatically."
-            "Defaults to './configs/benchmark-configs.json' if not provided."
+            "The scenario's configs, comma-separated, or @<set> for a set of them "
+            f"(default {DEFAULT_CONFIG}). Each config point is one run config."
         ),
+    )
+    parser.add_argument(
+        "--overrides",
+        default="{}",
+        help="JSON object merged into every config point before it compiles "
+        "(objects key by key, null deletes a key)",
     )
     parser.add_argument(
         "--results-dir",
@@ -286,13 +280,7 @@ def parse_args() -> argparse.Namespace:
         "Used to generate commit links in comparison reports.",
     )
 
-    parser.add_argument(
-        "--profile",
-        default=None,
-        help="Run profile for a config with a 'matrix' block: a name under "
-        "the config's profiles/ directory, or a path. Overrides the config's.",
-    )
-    matrix_runner.add_arguments(parser.add_argument_group("matrix configs"))
+    matrix_runner.add_order_arguments(parser.add_argument_group("several builds"))
     vpb_result.add_arguments(parser.add_argument_group("run files"))
 
     parser.add_argument(
@@ -426,142 +414,13 @@ def _validate_per_second_sampling(value) -> None:
 # ---------- Helpers ----------------------------------------------------------
 
 
-def compile_simple_config(cfg: dict) -> None:
-    """Compile the basic 'commands' format into generated test_groups.
-
-    Each parameter combination becomes a single-scenario group, preserving
-    consecutive run ordering. The origin marker preserves the basic metrics
-    schema and shared seed. Cluster-specific filtering happens later, after
-    cluster mode has been scalarized.
-    """
-    requests_list = (
-        cfg["requests"] if cfg.get("requests") is not None else [None]
-    )  # duration mode has no requests
-
-    groups = []
-    for requests, keyspacelen, data_size, pipeline, clients, command in product(
-        requests_list,
-        cfg["keyspacelen"],
-        cfg["data_sizes"],
-        cfg["pipelines"],
-        cfg["clients"],
-        cfg["commands"],
-    ):
-        if command not in READ_COMMANDS + WRITE_COMMANDS:
-            logging.warning(f"Unsupported command: {command}, skipping.")
-            continue
-
-        scenario = {
-            ORIGIN_FIELD: ORIGIN_SIMPLE,
-            "id": command,
-            "test": command,
-            "data_size": data_size,
-            "pipeline": pipeline,
-            "clients": clients,
-            "keyspacelen": keyspacelen,
-            "warmup_inline": cfg["warmup"],
-            "restart_before": True,
-        }
-        if cfg.get("duration") is not None:
-            scenario["duration"] = cfg["duration"]
-        else:
-            scenario["requests"] = requests
-        if command in READ_COMMANDS:
-            scenario["populate_with"] = READ_POPULATE_MAP[command]
-
-        groups.append({"group": len(groups) + 1, "scenarios": [scenario]})
-
-    cfg["test_groups"] = groups
-
-
-SIZING_KEYS = {"hot_pct", "per_key_bytes", "value_mem_bytes", "overhead_mb", "keys"}
-
-
-def compile_maxmemory_sizing(cfg: dict) -> None:
-    """Set custom-server-configs.maxmemory from the config's maxmemory_sizing block, so a share of the values stays
-    in memory and the rest go to external storage:
-
-        maxmemory = keys x per_key_bytes + overhead_mb MiB + hot_pct% x keys x value_mem_bytes
-
-    per_key_bytes is what a key costs in memory with its value elsewhere and value_mem_bytes what one value costs
-    in memory, both measured on the build. keys defaults to the config's first keyspacelen, overhead_mb to 1.
-    """
-    s = cfg["maxmemory_sizing"]
-    if not isinstance(s, dict) or set(s) - SIZING_KEYS:
-        raise ValueError(
-            f"'maxmemory_sizing' takes {', '.join(sorted(SIZING_KEYS))}, got {s!r}"
-        )
-    keys = s.get("keys", (cfg.get("keyspacelen") or [None])[0])
-    for name in ("hot_pct", "per_key_bytes", "value_mem_bytes"):
-        _validate_positive_int(s.get(name), f"maxmemory_sizing.{name}")
-    _validate_positive_int(keys, "maxmemory_sizing.keys")
-    if s["hot_pct"] > 100:
-        raise ValueError("'maxmemory_sizing.hot_pct' must be at most 100")
-    overhead = s.get("overhead_mb", 1)
-    _validate_non_negative_int(overhead, "maxmemory_sizing.overhead_mb")
-    custom = cfg.setdefault("custom-server-configs", {})
-    if "maxmemory" in custom:
-        raise ValueError(
-            "set maxmemory in 'custom-server-configs' or 'maxmemory_sizing', not both"
-        )
-    hot = keys * s["value_mem_bytes"] * s["hot_pct"] // 100
-    custom["maxmemory"] = str(keys * s["per_key_bytes"] + (overhead << 20) + hot)
-
-
 def validate_config(cfg: dict) -> None:
-    """Validate config (commands, set_matrix or test_groups format)."""
-    if "maxmemory_sizing" in cfg:
-        compile_maxmemory_sizing(cfg)
+    """Validate a run config: a scenario config compiled by scenarios/lib.py (test_groups and run-level fields)."""
     if "key_names" in cfg:
         cfg["key_names"] = keynames.declaration(cfg["key_names"])
-    if "scenarios" in cfg and "test_groups" not in cfg:
-        cfg["test_groups"] = [{"scenarios": cfg["scenarios"]}]
-        del cfg["scenarios"]
-
-    if "set_matrix" in cfg:
-        if "test_groups" in cfg or "commands" in cfg:
-            raise ValueError(
-                "'set_matrix' generates test_groups, so it cannot be combined "
-                "with 'test_groups' or 'commands'"
-            )
-        cfg["test_groups"] = compile_set_matrix(cfg["set_matrix"])
-
-    has_commands = "commands" in cfg
-    has_test_groups = "test_groups" in cfg
-
-    if not (has_commands or has_test_groups):
-        raise ValueError("Config must have either 'commands' or 'test_groups'")
-
-    if has_commands:
-        for k in REQUIRED_KEYS:
-            if k not in cfg:
-                raise ValueError(f"Missing required key: {k}")
-
-        has_requests = "requests" in cfg and cfg["requests"] is not None
-        has_duration = "duration" in cfg and cfg["duration"] is not None
-
-        if not has_requests and not has_duration:
-            raise ValueError("Either 'requests' or 'duration' must be provided")
-        if has_requests and has_duration:
-            raise ValueError("Cannot specify both 'requests' and 'duration'")
-
-        # Use helpers for validation
-        _validate_positive_int_list(cfg["keyspacelen"], "keyspacelen")
-        _validate_positive_int_list(cfg["data_sizes"], "data_sizes")
-        _validate_positive_int_list(cfg["pipelines"], "pipelines")
-        _validate_positive_int_list(cfg["clients"], "clients")
-        _validate_non_negative_int(cfg["warmup"], "warmup")
-
-        # Validate commands (special case: non-empty strings)
-        if (
-            not isinstance(cfg["commands"], list)
-            or not cfg["commands"]
-            or not all(isinstance(x, str) and x.strip() for x in cfg["commands"])
-        ):
-            raise ValueError("'commands' must be a non-empty list of non-empty strings")
-
-    if has_test_groups:
-        validate_test_groups(cfg)
+    if "test_groups" not in cfg:
+        raise ValueError("Config must have 'test_groups'")
+    validate_test_groups(cfg)
 
     # Validate optional keys using helpers
     if "io-threads" in cfg:
@@ -630,23 +489,40 @@ def validate_config(cfg: dict) -> None:
     if "tls_mode" in cfg:
         cfg["tls_mode"] = parse_bool(cfg["tls_mode"])
 
-    if has_commands and not has_test_groups:
-        compile_simple_config(cfg)
 
-
-def load_configs(path: str, profile: Optional[str] = None) -> List[dict]:
-    """Load benchmark configurations from a JSON file.
-
-    A config with a ``matrix`` block is compiled by ``config_loader``: its run
-    profile (``profile`` overrides the config's) expands into test_groups.
+def load_configs(
+    scenario: str, spec: str, overrides: Optional[dict] = None
+) -> List[dict]:
+    """The run configs of a scenario's --config value: every config point, with overrides merged in (objects key
+    by key, null deletes), compiled and validated, in order. A set's fields besides its configs (such as
+    test_name, build_args or cpu_allocation) are run-level fields of every config it runs.
     """
-    with open(path, "r") as fp:
-        configs = json.load(fp)
-    for i, c in enumerate(configs):
-        if "matrix" in c:
-            configs[i] = config_loader.prepare(c, path, profile)
-        else:
-            validate_config(c)
+    if scenario_lib.engine(scenario) != "benchmark":
+        raise ValueError(f"{scenario} runs with matrix_runner.py, not benchmark.py")
+    names, one_set = scenario_lib.config_list(scenario, spec)
+    check = getattr(scenario_lib.runner(scenario), "check", scenario_lib._check)
+    configs = []
+    for name in names:
+        base = scenario_lib.load(scenario, name)
+        if overrides:
+            base = scenario_lib.deep_merge(base, overrides)
+            check(base, f"{scenario}/{name}")
+        for point in scenario_lib.expand(base):
+            cfg = scenario_lib.vpb_config(scenario, point)
+            cfg["scenario_model"]["path"] = f"scenarios/{scenario}/configs/{name}.json"
+            if overrides:
+                cfg["scenario_model"]["overrides"] = overrides
+            if one_set:
+                cfg["scenario_model"]["set"] = one_set["name"]
+                cfg.update(
+                    {
+                        k: copy.deepcopy(v)
+                        for k, v in one_set.items()
+                        if k not in ("configs", "description", "name")
+                    }
+                )
+            validate_config(cfg)
+            configs.append(cfg)
     return configs
 
 
@@ -1122,7 +998,7 @@ def run_build_order(cfg: dict, args: argparse.Namespace, module_path=None) -> No
     # scheme included, is in invocations, and each slot names its attempt
     manifest = {
         **({k: old[k] for k in scheme} if old else scheme),
-        "config": old.get("config", str(args.config)),
+        "config": old.get("config", cfg["scenario_model"]["path"]),
         "builds": list(known.values()),
         "invocations": old.get("invocations", []) + [invocation],
         "slots": old.get("slots", []),
@@ -1320,7 +1196,6 @@ def _execute_benchmark_run(
             result_info={
                 "data_set": getattr(args, "data_set", "community"),
                 "ref": getattr(args, "ref", None),
-                "config_path": getattr(args, "config", None),
                 "server_local": launcher is not None
                 or vpb_result.loopback(args.target_ip),
                 "server_type": getattr(args, "server_instance_type", None),
@@ -1408,30 +1283,19 @@ def main() -> None:
 
     # Load and validate configs
     if args.config is None:
-        args.config = DEFAULT_CONFIG_FILE
+        args.config = DEFAULT_CONFIG
         print(
-            f"WARNING: --config not specified, using default: '{DEFAULT_CONFIG_FILE}'",
+            f"WARNING: --config not specified, using {args.scenario} config {DEFAULT_CONFIG}",
             file=sys.stderr,
         )
 
-    configs_list = load_configs(args.config, args.profile)
+    configs_list = load_configs(
+        args.scenario, args.config, json.loads(args.overrides or "{}")
+    )
 
     if not configs_list:
-        print("ERROR: No configurations found in config file")
+        print("ERROR: No configurations found")
         sys.exit(1)
-
-    if any("matrix_run" in c for c in configs_list):
-        # Matrix configs run on their own runner: per-cell server settings,
-        # several generator hosts, alternating builds (--build) and gates.
-        if args.reps is None and args.runs > 1:
-            args.reps = args.runs
-        for c in configs_list:
-            if args.groups:
-                c["groups_to_run"] = set(int(g) for g in args.groups.split(","))
-            if args.scenarios:
-                c["scenario_filter"] = set(s.strip() for s in args.scenarios.split(","))
-        matrix_runner.run_configs(configs_list, args)
-        return
 
     # Use first config for initial setup
     config = configs_list[0]
@@ -1460,6 +1324,8 @@ def main() -> None:
             cmd = [
                 "python3",
                 "scripts/setup_datasets.py",
+                "--scenario",
+                args.scenario,
                 "--config",
                 args.config,
                 "--files",
@@ -1524,7 +1390,7 @@ def main() -> None:
                 cfg=cfg,
                 args=args,
                 module_path=module_path,
-                config_name=Path(args.config).name if args.module else None,
+                config_name=f"{args.scenario}/{args.config}" if args.module else None,
                 module_commit=args.module_commit,
                 module_commit_timestamp=args.module_commit_timestamp,
             )

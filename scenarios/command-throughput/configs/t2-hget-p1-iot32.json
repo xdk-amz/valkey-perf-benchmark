@@ -1,0 +1,13 @@
+{
+ "extends": "base",
+ "pipeline_depth": 1,
+ "connections": 9600,
+ "client_threads": 64,
+ "io_threads": 32,
+ "template": "hget",
+ "fields_per_hash": 10,
+ "field_selector": "index",
+ "field_index": 3,
+ "keys": 100000,
+ "preload_keys": 100000
+}

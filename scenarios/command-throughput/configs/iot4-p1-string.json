@@ -1,0 +1,8 @@
+{
+ "extends": "base-iot4-p1",
+ "keys": 1000000,
+ "preload_keys": 1000000,
+ "read_fraction": 0.8,
+ "ttl_range": null,
+ "template": "string"
+}

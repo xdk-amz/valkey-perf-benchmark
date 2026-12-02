@@ -134,7 +134,8 @@ the latest 60 commits whose `test_type` matches the selected config.
 `.github/workflows/tiering_benchmark.yml` benchmarks the commits of
 `dubey02/valkey-data-tiering` branch `data-tiering-unstable` that are not on
 upstream `valkey-io/valkey` `unstable`, following merges only through their
-first parent, so an upstream sync is benchmarked once as its merge commit. It runs `configs/tiering.json` daily at
+first parent, so an upstream sync is benchmarked once as its merge commit. It runs the mixed-rw scenario's
+`nightly` set (`scenarios/mixed-rw/sets/nightly.json`) daily at
 06:00 UTC and on manual dispatch, on the self-hosted runner labeled
 `data-tiering-benchmark-arm`. The server and clients run on that runner, and
 the clients connect to `127.0.0.1`.
@@ -146,10 +147,10 @@ Manual dispatch inputs:
 | `max_commits` | 1 | Commits to benchmark when `commits` is empty |
 | `commits` | empty | Space-separated SHAs to benchmark instead |
 | `num_runs` | 1 | Runs per scenario |
-| `groups` | empty | Test groups, e.g. `1,2`. Empty runs all groups |
+| `tests` | empty | Tests, e.g. `zipf80,unif80`. Empty runs every test of the set |
 | `engine` | `flashcache` | `flashcache`, `mock` or `none` |
-| `custom_config` | empty | Config JSON to run instead of `configs/tiering.json`, exactly as entered |
-| `config_name` | empty | Name to save `custom_config` results under. Required with `custom_config` |
+| `custom_overrides` | empty | JSON merged into every config of the run, after the engine's |
+| `config_name` | empty | Name to save `custom_overrides` results under. Required with `custom_overrides` |
 | `timeout_minutes` | 720 | Job timeout |
 
 Each run is saved under a config name, which the workflow passes as
@@ -157,10 +158,10 @@ Each run is saved under a config name, which the workflow passes as
 
 | Run | Config name | Server settings |
 |-----|-------------|-----------------|
-| `engine: flashcache` | `tiering` | `configs/tiering.json` as is |
-| `engine: mock` | `tiering-mock` | `ext-storage-engine mock` and `maxmemory-policy allkeys-lru`, no storage file |
-| `engine: none` | `tiering-off` | No `ext-storage-*` settings and no `maxmemory` or `maxmemory-policy`, so all data stays in memory |
-| `custom_config` | `config_name` | The entered config. `engine` is not applied to it |
+| `engine: flashcache` | `tiering` | `@nightly` as is: the `-tier` configs |
+| `engine: mock` | `tiering-mock` | `@nightly` with `ext-storage-engine mock` and `maxmemory-policy allkeys-lru`, no storage file |
+| `engine: none` | `tiering-off` | `@nightly-mem`: the same tests with no `ext-storage-*` settings and no `maxmemory`, so all data stays in memory |
+| `custom_overrides` | `config_name` | The engine's configs with the entered overrides |
 
 `config_name` cannot be one of the three engine names. To run plain Valkey,
 use `engine: none` with an upstream `valkey-io/valkey` `unstable` SHA in

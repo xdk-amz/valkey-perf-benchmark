@@ -1,0 +1,7 @@
+{
+ "extends": "base-iot4-p1",
+ "fields_per_hash": 10,
+ "field_selector": "index",
+ "field_index": 3,
+ "template": "hset"
+}

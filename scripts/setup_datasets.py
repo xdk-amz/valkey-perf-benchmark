@@ -797,8 +797,10 @@ def generate_queries(output_dir: Path, config: dict, filename: str) -> Path:
 def main():
     parser = argparse.ArgumentParser(description="Generate FTS test datasets")
     parser.add_argument("--output-dir", type=Path, default=Path("datasets"))
+    parser.add_argument("--scenario", default="search")
     parser.add_argument(
-        "--config", type=Path, help="Config JSON with dataset_generation section"
+        "--config",
+        help="the scenario's config (or @<set>) whose dataset_generation and query_generation to use",
     )
     parser.add_argument("--files", nargs="+", help="Specific files to generate")
     args = parser.parse_args()
@@ -809,10 +811,13 @@ def main():
     dataset_configs = {}
     query_configs = {}
     if args.config:
-        with open(args.config) as f:
-            config_data = json.load(f)[0]
-            dataset_configs = config_data.get("dataset_generation", {})
-            query_configs = config_data.get("query_generation", {})
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from scenarios import lib
+
+        names = lib.config_list(args.scenario, args.config)[0]
+        config_data = lib.load(args.scenario, names[0])
+        dataset_configs = config_data.get("dataset_generation", {})
+        query_configs = config_data.get("query_generation", {})
 
     files_to_gen = args.files or list(dataset_configs.keys())
 

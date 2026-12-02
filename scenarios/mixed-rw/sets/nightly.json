@@ -1,0 +1,20 @@
+{
+ "description": "The data tiering nightly: every tiering test under its DRAM cap with FlashCache, on the tiering fork built with ext-storage",
+ "test_name": "tiering",
+ "build_args": [
+  "BUILD_EXT_STORAGE=yes"
+ ],
+ "io-threads": 1,
+ "cpu_allocation": {
+  "cores_per_server": 8,
+  "cores_per_client": 24
+ },
+ "configs": [
+  "zipf80-tier",
+  "unif80-tier",
+  "bal50-tier",
+  "zipfttl-tier",
+  "v500-tier",
+  "v5k-tier"
+ ]
+}

@@ -1,0 +1,13 @@
+{
+ "extends": "base",
+ "pipeline_depth": 64,
+ "connections": 960,
+ "client_threads": 60,
+ "io_threads": 1,
+ "template": "zadd",
+ "zset_size": 10,
+ "member_selector": "new",
+ "score": 5,
+ "keys": 100000,
+ "preload_keys": 100000
+}

@@ -1,0 +1,12 @@
+{
+ "description": "Core scaling on a 4-core server (c8gn.xlarge): 80/20 GET/SET at pipeline depth 16, and a 60 s GET at depth 16",
+ "reps": 3,
+ "instance_shapes": {
+  "server": "c8gn.xlarge",
+  "generator": "c8g.metal-24xl"
+ },
+ "configs": [
+  "4c-r80w20-p16",
+  "4c-get-p16-sustain"
+ ]
+}

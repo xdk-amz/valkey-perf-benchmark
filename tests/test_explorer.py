@@ -202,9 +202,10 @@ def account_hits(tmp_path, texts):
 
 
 def compiled_key_prefixes():
-    """Every key prefix the shipped configs compile to, set and matrix scenarios included."""
+    """Every key prefix the shipped scenario configs compile to, set and window scenarios included."""
     import benchmark
-    import config_loader
+    import matrix_runner
+    from scenarios import lib
 
     found = set()
 
@@ -219,15 +220,13 @@ def compiled_key_prefixes():
             for v in o:
                 walk(v)
 
-    root = HERE.parent / "configs"
-    for f in sorted(root.glob("*.json")):
-        walk(benchmark.load_configs(str(f)))
-    for prof in sorted((root / "matrix" / "profiles").glob("*.json")):
-        walk(
-            config_loader.load(
-                str(root / "matrix" / "perf-matrix.json"), profile=prof.stem
-            )
-        )
+    for s in lib.scenario_names():
+        if lib.engine(s) == "window":
+            for name in lib.set_names(s):
+                walk(matrix_runner.load(s, "@" + name))
+            continue
+        for c in lib.config_names(s):
+            walk(benchmark.load_configs(s, c))
     return found
 
 

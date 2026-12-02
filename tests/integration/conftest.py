@@ -312,15 +312,6 @@ def minimal_benchmark_config() -> Dict:
 
 
 @pytest.fixture
-def minimal_config_file(tmp_path, minimal_benchmark_config) -> Path:
-    """Create a minimal config file for testing."""
-    config_path = tmp_path / "configs" / "test-config.json"
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(json.dumps([minimal_benchmark_config], indent=2))
-    return config_path
-
-
-@pytest.fixture
 def results_dir(tmp_path) -> Path:
     """Create a results directory for test output."""
     results = tmp_path / "results"

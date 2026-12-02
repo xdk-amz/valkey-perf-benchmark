@@ -1,0 +1,7 @@
+{
+ "extends": "base-smoke",
+ "list_length": 10,
+ "range_start": 0,
+ "range_count": 10,
+ "template": "lrange"
+}

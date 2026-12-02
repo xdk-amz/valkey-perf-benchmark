@@ -20,87 +20,69 @@ from benchmark import (
 # ---------------------------------------------------------------------------
 
 
-class TestValidateConfigMissingKeys:
-    """WHEN validate_config is called with a config missing required keys,
-    it SHALL raise a ValueError."""
+def commands_check(cfg):
+    from scenarios import lib
 
-    def test_missing_keyspacelen(self, minimal_valid_config):
-        del minimal_valid_config["keyspacelen"]
-        with pytest.raises(ValueError, match="Missing required key"):
-            validate_config(minimal_valid_config)
-
-    def test_missing_commands(self, minimal_valid_config):
-        del minimal_valid_config["commands"]
-        # Without commands AND without test_groups → "must have either"
-        with pytest.raises(ValueError):
-            validate_config(minimal_valid_config)
-
-    def test_missing_warmup(self, minimal_valid_config):
-        del minimal_valid_config["warmup"]
-        with pytest.raises(ValueError, match="Missing required key"):
-            validate_config(minimal_valid_config)
-
-    def test_missing_cluster_mode(self, minimal_valid_config):
-        del minimal_valid_config["cluster_mode"]
-        with pytest.raises(ValueError, match="Missing required key"):
-            validate_config(minimal_valid_config)
+    lib.runner("commands").check(cfg, "test")
 
 
-# ---------------------------------------------------------------------------
-# validate_config — both requests and duration
-# ---------------------------------------------------------------------------
+class TestCommandsConfigMissingKeys:
+    """WHEN a commands config misses a required key, its check SHALL raise a ValueError."""
+
+    @pytest.mark.parametrize(
+        "key", ["keyspacelen", "commands", "warmup", "cluster_mode"]
+    )
+    def test_missing_key(self, minimal_commands_config, key):
+        del minimal_commands_config[key]
+        with pytest.raises(ValueError, match="missing required key"):
+            commands_check(minimal_commands_config)
 
 
-class TestValidateConfigBothRequestsAndDuration:
-    """WHEN validate_config is called with both 'requests' and 'duration',
-    it SHALL raise a ValueError."""
+class TestCommandsConfigRequestsOrDuration:
+    """WHEN a commands config gives both or neither of 'requests' and 'duration', its check SHALL raise."""
 
-    def test_both_requests_and_duration(self, minimal_valid_config):
-        minimal_valid_config["duration"] = 10
-        with pytest.raises(ValueError, match="Cannot specify both"):
-            validate_config(minimal_valid_config)
+    def test_both_requests_and_duration(self, minimal_commands_config):
+        minimal_commands_config["duration"] = 10
+        with pytest.raises(
+            ValueError, match="exactly one of 'requests' and 'duration'"
+        ):
+            commands_check(minimal_commands_config)
 
+    def test_neither_requests_nor_duration(self, minimal_commands_config):
+        del minimal_commands_config["requests"]
+        with pytest.raises(
+            ValueError, match="exactly one of 'requests' and 'duration'"
+        ):
+            commands_check(minimal_commands_config)
 
-# ---------------------------------------------------------------------------
-# validate_config — neither requests nor duration
-# ---------------------------------------------------------------------------
-
-
-class TestValidateConfigNeitherRequestsNorDuration:
-    """WHEN validate_config is called with neither 'requests' nor 'duration',
-    it SHALL raise a ValueError."""
-
-    def test_neither_requests_nor_duration(self, minimal_valid_config):
-        del minimal_valid_config["requests"]
-        with pytest.raises(ValueError, match="Either 'requests' or 'duration'"):
-            validate_config(minimal_valid_config)
-
-    def test_requests_none_and_no_duration(self, minimal_valid_config):
-        minimal_valid_config["requests"] = None
-        with pytest.raises(ValueError, match="Either 'requests' or 'duration'"):
-            validate_config(minimal_valid_config)
-
-
-# ---------------------------------------------------------------------------
-# validate_config — valid commands-based config
-# ---------------------------------------------------------------------------
+    def test_requests_none_and_no_duration(self, minimal_commands_config):
+        minimal_commands_config["requests"] = None
+        with pytest.raises(
+            ValueError, match="exactly one of 'requests' and 'duration'"
+        ):
+            commands_check(minimal_commands_config)
 
 
 class TestValidateConfigCommandsFormat:
-    """WHEN validate_config is called with a valid commands-based config,
-    it SHALL complete without error."""
+    """WHEN validate_config is given a compiled commands config, it SHALL accept it."""
 
     def test_valid_commands_config(self, minimal_valid_config):
         validate_config(minimal_valid_config)  # should not raise
 
-    def test_valid_commands_config_with_duration(self, minimal_valid_config):
-        del minimal_valid_config["requests"]
-        minimal_valid_config["duration"] = 30
-        validate_config(minimal_valid_config)  # should not raise
+    def test_valid_commands_config_with_duration(self, minimal_commands_config):
+        from conftest import compile_simple_config
+
+        del minimal_commands_config["requests"]
+        minimal_commands_config["duration"] = 30
+        validate_config(compile_simple_config(minimal_commands_config))
+
+    def test_a_config_without_test_groups_is_refused(self, minimal_commands_config):
+        with pytest.raises(ValueError, match="must have 'test_groups'"):
+            validate_config(minimal_commands_config)
 
 
 # ---------------------------------------------------------------------------
-# validate_config — valid test_groups-based config
+# validate_config — test_groups format
 # ---------------------------------------------------------------------------
 
 

@@ -1,0 +1,7 @@
+{
+ "extends": "base-iot4-p1",
+ "stream_length": 10,
+ "fields_per_entry": 1,
+ "maxlen": 100,
+ "template": "xadd"
+}

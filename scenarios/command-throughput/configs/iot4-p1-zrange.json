@@ -1,0 +1,8 @@
+{
+ "extends": "base-iot4-p1",
+ "zset_size": 10,
+ "range_start": 0,
+ "range_count": 5,
+ "withscores": true,
+ "template": "zrange"
+}

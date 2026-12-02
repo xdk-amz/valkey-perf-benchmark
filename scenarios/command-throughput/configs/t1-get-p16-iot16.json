@@ -1,0 +1,10 @@
+{
+ "extends": "base",
+ "pipeline_depth": 16,
+ "connections": 2400,
+ "client_threads": 60,
+ "io_threads": 16,
+ "template": "string",
+ "read_fraction": 1.0,
+ "ttl_range": null
+}

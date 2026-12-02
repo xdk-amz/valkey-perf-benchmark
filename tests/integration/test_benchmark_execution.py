@@ -21,12 +21,13 @@ from process_metrics import MetricsProcessor
 # ---------------------------------------------------------------------------
 
 
-def _write_config(tmp_path: Path, config: list, name: str = "config.json") -> Path:
-    """Write a benchmark config list to a JSON file and return its path."""
-    path = tmp_path / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(config, indent=2))
-    return path
+def _commands_config(**fields):
+    """The commands scenario's default config with fields replaced, compiled as benchmark.py loads it."""
+    overrides = {"io_threads": None, "benchmark_threads": None}
+    if "requests" in fields:
+        overrides["duration"] = None
+    overrides.update(fields)
+    return load_configs("commands", "default", overrides)
 
 
 def _make_runner(config, *, tls_mode=False, cores=None) -> ClientRunner:
@@ -62,36 +63,21 @@ _DEFAULT_BUILD_SCENARIO = dict(
 class TestBenchmarkConfigLoading:
     """Test benchmark configuration loading and validation."""
 
-    def test_load_minimal_config(self, minimal_config_file):
-        configs = load_configs(str(minimal_config_file))
+    def test_load_minimal_config(self):
+        configs = _commands_config(commands=["GET", "SET"], requests=[1000])
         assert len(configs) == 1
         assert configs[0]["commands"] == ["GET", "SET"]
 
-    def test_config_validation_rejects_invalid(self, tmp_path):
-        config_path = _write_config(tmp_path, [{"commands": ["GET"]}], "invalid.json")
+    def test_config_validation_rejects_invalid(self):
         with pytest.raises(ValueError):
-            load_configs(str(config_path))
+            _commands_config(warmup=None)
 
-    def test_config_with_duration_mode(self, tmp_path):
-        config_path = _write_config(
-            tmp_path,
-            [
-                {
-                    "keyspacelen": [100],
-                    "data_sizes": [16],
-                    "pipelines": [1],
-                    "clients": [1],
-                    "commands": ["GET"],
-                    "cluster_mode": False,
-                    "tls_mode": False,
-                    "warmup": 0,
-                    "duration": 1,
-                }
-            ],
-            "duration.json",
-        )
-
-        assert load_configs(str(config_path))[0]["duration"] == 1
+    def test_config_with_duration_mode(self):
+        cfg = _commands_config(
+            keyspacelen=[100], data_sizes=[16], pipelines=[1], clients=[1],
+            commands=["GET"], warmup=0, duration=1,
+        )[0]  # fmt: skip
+        assert cfg["duration"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -257,22 +243,18 @@ class TestEndToEndWithMock:
 
     def test_full_benchmark_flow_with_mock(self, mock_valkey_repo, tmp_path):
         """Validate CLI arg parsing and config loading proceed to server wait."""
-        config_path = _write_config(
-            tmp_path,
-            [
-                {
-                    "requests": [10],
-                    "keyspacelen": [100],
-                    "data_sizes": [16],
-                    "pipelines": [1],
-                    "clients": [1],
-                    "commands": ["SET"],
-                    "cluster_mode": False,
-                    "tls_mode": False,
-                    "warmup": 0,
-                }
-            ],
-        )
+        overrides = {
+            "requests": [10],
+            "duration": None,
+            "keyspacelen": [100],
+            "data_sizes": [16],
+            "pipelines": [1],
+            "clients": [1],
+            "commands": ["SET"],
+            "warmup": 0,
+            "io_threads": None,
+            "benchmark_threads": None,
+        }
 
         try:
             result = subprocess.run(
@@ -283,8 +265,12 @@ class TestEndToEndWithMock:
                     str(mock_valkey_repo.path),
                     "--valkey-benchmark-path",
                     str(mock_valkey_repo.path / "src" / "valkey-benchmark"),
+                    "--scenario",
+                    "commands",
                     "--config",
-                    str(config_path),
+                    "default",
+                    "--overrides",
+                    json.dumps(overrides),
                     "--results-dir",
                     str(tmp_path / "results"),
                     "--use-running-server",
@@ -346,7 +332,7 @@ class TestEndToEndWithMock:
             cwd=PROJECT_ROOT,
         )
         assert result.returncode == 0
-        for flag in ("--config", "--valkey-path", "--mode"):
+        for flag in ("--scenario", "--config", "--valkey-path", "--mode"):
             assert flag in result.stdout
 
     def test_benchmark_cli_validates_args(self):
@@ -408,23 +394,10 @@ class TestCompiledBasicFormatRun:
         return f'{self._CSV_HEADER}\n"{name}",{self._CSV_ROW}\n'
 
     def test_run_ordering_and_metrics_schema(self, tmp_path):
-        config_path = _write_config(
-            tmp_path,
-            [
-                {
-                    "requests": [100],
-                    "keyspacelen": [1000],
-                    "data_sizes": [16],
-                    "pipelines": [1],
-                    "clients": [1],
-                    "commands": ["SET", "GET"],
-                    "cluster_mode": False,
-                    "tls_mode": False,
-                    "warmup": 0,
-                }
-            ],
-        )
-        cfg = load_configs(str(config_path))[0]
+        cfg = _commands_config(
+            requests=[100], keyspacelen=[1000], data_sizes=[16], pipelines=[1],
+            clients=[1], commands=["SET", "GET"], warmup=0,
+        )[0]  # fmt: skip
 
         runner = ClientRunner(
             commit_id="abc123",

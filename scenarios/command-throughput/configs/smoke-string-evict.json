@@ -1,0 +1,12 @@
+{
+ "extends": "base-smoke",
+ "template": "string",
+ "keys": 30000,
+ "preload_keys": 10000,
+ "read_fraction": 0.5,
+ "ttl_range": null,
+ "server_config": {
+  "maxmemory": "4mb",
+  "maxmemory-policy": "allkeys-lru"
+ }
+}

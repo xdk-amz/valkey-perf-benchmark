@@ -1,0 +1,13 @@
+{
+ "extends": "base",
+ "pipeline_depth": 16,
+ "connections": 2400,
+ "client_threads": 60,
+ "io_threads": 32,
+ "template": "xadd",
+ "stream_length": 10,
+ "fields_per_entry": 1,
+ "maxlen": 100,
+ "keys": 100000,
+ "preload_keys": 100000
+}

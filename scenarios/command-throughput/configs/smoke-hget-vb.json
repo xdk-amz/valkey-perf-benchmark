@@ -1,0 +1,8 @@
+{
+ "extends": "base-smoke",
+ "template": "hget",
+ "generator": "valkey-benchmark",
+ "fields_per_hash": 10,
+ "field_selector": "index",
+ "field_index": 3
+}

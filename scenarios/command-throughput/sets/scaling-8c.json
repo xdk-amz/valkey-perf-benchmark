@@ -1,0 +1,12 @@
+{
+ "description": "Core scaling on an 8-core server (c8gn.2xlarge): GET at pipeline depth 16, and the same for 60 s",
+ "reps": 3,
+ "instance_shapes": {
+  "server": "c8gn.2xlarge",
+  "generator": "c8g.metal-24xl"
+ },
+ "configs": [
+  "8c-get-p16",
+  "8c-get-p16-sustain"
+ ]
+}

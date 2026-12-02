@@ -290,36 +290,35 @@ class TestShouldUseParallel:
 
 
 # ---------------------------------------------------------------------------
-# compile_simple_config (benchmark.py) replaces _generate_combinations:
-# the basic 'commands' format now compiles into generated test_groups.
+# the commands scenario (scenarios/commands/run.py) compiles its lists into generated test_groups.
 # ---------------------------------------------------------------------------
 
 
 class TestCompileSimpleConfig:
     """Tests for benchmark.compile_simple_config."""
 
-    def test_default_config(self, minimal_valid_config):
-        from benchmark import compile_simple_config
+    def test_default_config(self, minimal_commands_config):
+        from conftest import compile_simple_config
 
-        compile_simple_config(minimal_valid_config)
-        groups = minimal_valid_config["test_groups"]
+        compile_simple_config(minimal_commands_config)
+        groups = minimal_commands_config["test_groups"]
         assert len(groups) == 2
         assert all(len(g["scenarios"]) == 1 for g in groups)
 
-    def test_cartesian_product_count(self, minimal_valid_config):
-        from benchmark import compile_simple_config
+    def test_cartesian_product_count(self, minimal_commands_config):
+        from conftest import compile_simple_config
 
-        minimal_valid_config["data_sizes"] = [64, 128]
-        minimal_valid_config["pipelines"] = [1, 10]
-        compile_simple_config(minimal_valid_config)
-        assert len(minimal_valid_config["test_groups"]) == 8
+        minimal_commands_config["data_sizes"] = [64, 128]
+        minimal_commands_config["pipelines"] = [1, 10]
+        compile_simple_config(minimal_commands_config)
+        assert len(minimal_commands_config["test_groups"]) == 8
 
-    def test_generated_scenario_structure(self, minimal_valid_config):
-        from benchmark import compile_simple_config
+    def test_generated_scenario_structure(self, minimal_commands_config):
+        from conftest import compile_simple_config
         from valkey_benchmark import ORIGIN_FIELD, ORIGIN_SIMPLE
 
-        compile_simple_config(minimal_valid_config)
-        first = minimal_valid_config["test_groups"][0]["scenarios"][0]
+        compile_simple_config(minimal_commands_config)
+        first = minimal_commands_config["test_groups"][0]["scenarios"][0]
 
         assert first[ORIGIN_FIELD] == ORIGIN_SIMPLE
         assert first["test"] == "GET"
@@ -331,45 +330,46 @@ class TestCompileSimpleConfig:
         assert first["warmup_inline"] == 0
         assert first["restart_before"] is True
         assert first["populate_with"] == "SET"
-        second = minimal_valid_config["test_groups"][1]["scenarios"][0]
+        second = minimal_commands_config["test_groups"][1]["scenarios"][0]
         assert second["test"] == "SET"
         assert "populate_with" not in second
 
-    def test_duration_mode(self, minimal_valid_config):
-        from benchmark import compile_simple_config
+    def test_duration_mode(self, minimal_commands_config):
+        from conftest import compile_simple_config
 
-        del minimal_valid_config["requests"]
-        minimal_valid_config["duration"] = 30
-        compile_simple_config(minimal_valid_config)
+        del minimal_commands_config["requests"]
+        minimal_commands_config["duration"] = 30
+        compile_simple_config(minimal_commands_config)
 
-        first = minimal_valid_config["test_groups"][0]["scenarios"][0]
+        first = minimal_commands_config["test_groups"][0]["scenarios"][0]
         assert first["duration"] == 30
         assert "requests" not in first
 
-    def test_unsupported_command_dropped(self, minimal_valid_config):
-        from benchmark import compile_simple_config
+    def test_unsupported_command_dropped(self, minimal_commands_config):
+        from conftest import compile_simple_config
 
-        minimal_valid_config["commands"] = ["GET", "XRANGE"]
-        compile_simple_config(minimal_valid_config)
+        minimal_commands_config["commands"] = ["GET", "XRANGE"]
+        compile_simple_config(minimal_commands_config)
 
         tests = [
             s["test"]
-            for g in minimal_valid_config["test_groups"]
+            for g in minimal_commands_config["test_groups"]
             for s in g["scenarios"]
         ]
         assert tests == ["GET"]
 
-    def test_groups_numbered_sequentially(self, minimal_valid_config):
-        from benchmark import compile_simple_config
+    def test_groups_numbered_sequentially(self, minimal_commands_config):
+        from conftest import compile_simple_config
 
-        compile_simple_config(minimal_valid_config)
-        assert [g["group"] for g in minimal_valid_config["test_groups"]] == [1, 2]
+        compile_simple_config(minimal_commands_config)
+        assert [g["group"] for g in minimal_commands_config["test_groups"]] == [1, 2]
 
-    def test_compiled_config_passes_validation(self, minimal_valid_config):
-        from benchmark import compile_simple_config, validate_test_groups
+    def test_compiled_config_passes_validation(self, minimal_commands_config):
+        from benchmark import validate_test_groups
+        from conftest import compile_simple_config
 
-        compile_simple_config(minimal_valid_config)
-        validate_test_groups(minimal_valid_config)  # should not raise
+        compile_simple_config(minimal_commands_config)
+        validate_test_groups(minimal_commands_config)  # should not raise
 
 
 # ---------------------------------------------------------------------------
@@ -650,7 +650,7 @@ class TestIterateCompiledScenarios:
     """Compiled basic-format groups flow through the unified iterator."""
 
     def _compiled_runner(self, config, cluster_mode=False):
-        from benchmark import compile_simple_config
+        from conftest import compile_simple_config
 
         compile_simple_config(config)
         return ClientRunner(
@@ -691,7 +691,7 @@ class TestIterateCompiledScenarios:
         assert [i["scenario"]["test"] for i in items] == ["MSET", "MGET", "SET"]
 
     def test_runs_repeat_each_compiled_group_consecutively(self, minimal_valid_config):
-        from benchmark import compile_simple_config
+        from conftest import compile_simple_config
 
         compile_simple_config(minimal_valid_config)
         runner = ClientRunner(
