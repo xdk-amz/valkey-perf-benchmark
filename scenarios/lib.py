@@ -522,7 +522,7 @@ def run_length(cfg: Dict[str, Any], share: Optional[int] = None) -> Dict[str, in
 def with_steps(
     cfg: Dict[str, Any], scenarios: List[Dict[str, Any]]
 ) -> List[Dict[str, Any]]:
-    """The config's after_populate and after_run steps on every scenario a runner returned."""
+    """The config's after_populate, after_run and post_commands on every scenario a runner returned."""
     for sc in scenarios:
         for k in ("after_populate", "after_run", "post_commands"):
             if cfg.get(k):
@@ -577,7 +577,11 @@ def vpb_config(
             {
                 "group": 1,
                 "description": cfg.get("description") or cell_id(cfg),
-                "scenarios": with_steps(cfg, mod.vpb_scenarios(cfg)),
+                "scenarios": [
+                    # one-cell configs time every rep's phases (phase_<name>_s)
+                    dict(sc, phase_times=True)
+                    for sc in with_steps(cfg, mod.vpb_scenarios(cfg))
+                ],
             }
         ]
     if cfg.get("io_threads"):

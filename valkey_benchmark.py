@@ -8,6 +8,7 @@ import re
 import shlex
 import subprocess
 import time
+import zlib
 import csv
 import os
 from contextlib import contextmanager
@@ -94,6 +95,31 @@ def stderr_tail(stderr: Optional[str]) -> str:
     """': <last lines of stderr>' for an error message, or '' when there is none."""
     lines = [l.strip() for l in (stderr or "").splitlines() if l.strip()]
     return ": " + " | ".join(lines[-STDERR_TAIL_LINES:]) if lines else ""
+
+
+# Fraction of keys a key_states step reads unless the step sets sample (1 reads every key).
+KEY_STATES_SAMPLE = 0.01
+
+
+def sampled_key(fraction: float, seed: int):
+    """keep(key): true for about fraction of keys, the same keys for one seed (crc32 of seed and key)."""
+    limit = int(fraction * 2**32)
+    prefix = f"{seed}:".encode()
+
+    def keep(key) -> bool:
+        k = key if isinstance(key, bytes) else str(key).encode()
+        return zlib.crc32(prefix + k) < limit
+
+    return keep
+
+
+def wilson(hits: int, n: int, z: float = 1.96):
+    """95% Wilson score interval of a proportion."""
+    p = hits / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / d
+    return max(0.0, c - h), min(1.0, c + h)
 
 
 class CommandFailed(RuntimeError):
@@ -1057,7 +1083,22 @@ class ClientRunner:
             )
             return None
 
+        # seconds per phase of this rep, recorded on its rows as phase_<name>_s
+        phases: dict = {}
+        mark = [time.monotonic()]
+
+        timed = bool(scenario.get("phase_times"))
+
+        def lap(name: str) -> None:
+            now = time.monotonic()
+            if timed:
+                phases[f"phase_{name}_s"] = round(now - mark[0], 2)
+            mark[0] = now
+
+        result_rows: list = []
+
         self._prepare_server_state(scenario, config_set)
+        lap("restart")
 
         seed_val = self._draw_scenario_seed(scenario, origin_simple)
 
@@ -1078,9 +1119,11 @@ class ClientRunner:
                 **configured,
                 **(self._populate_scenario_keyspace(scenario, seed_val) or {}),
             }
+            lap("populate")
             populated.update(
                 self._run_steps(scenario.get("after_populate", []), "after_populate")
             )
+            lap("after_populate")
 
             self._run_scenario_warmup(scenario, group_id, config_set)
 
@@ -1107,10 +1150,14 @@ class ClientRunner:
                             group_description=group_description,
                         )
                     self._check_preload_after_run(scenario)
+                    lap("run")
                     populated.update(
                         self._run_steps(scenario.get("after_run", []), "after_run")
                     )
+                    lap("after_run")
+                    populated.update(phases)
                     self._add_server_measurements(metrics_list, populated, measured)
+                    result_rows = metrics_list or []
                     return metrics_list if metrics_list else None
 
                 # Invocation errors reach the outer scenario error policy.
@@ -1121,9 +1168,12 @@ class ClientRunner:
                         scenario, seed_val
                     )
                 self._check_preload_after_run(scenario)
+                lap("run")
                 populated.update(
                     self._run_steps(scenario.get("after_run", []), "after_run")
                 )
+                lap("after_run")
+                populated.update(phases)
 
                 if proc is None and aggregated_row is None:
                     logging.error(f"Benchmark failed for scenario {scenario_id}")
@@ -1162,6 +1212,7 @@ class ClientRunner:
                         metrics_processor,
                     )
                     self._add_server_measurements([metrics], populated, measured)
+                    result_rows = [metrics]
                     return metrics
                 except Exception as e:
                     if origin_simple:
@@ -1177,6 +1228,10 @@ class ClientRunner:
                 )
                 self._restore_active_expiry()
                 self._run_post_commands(scenario)
+                lap("teardown")
+                for row in result_rows if timed else []:
+                    if row and row.get("status", "success") == "success":
+                        row["phase_teardown_s"] = phases["phase_teardown_s"]
 
         except Exception as e:
             if origin_simple:
@@ -1940,10 +1995,13 @@ class ClientRunner:
                 raise ValueError(f"unknown {stage} step {step}")
         return measured
 
-    def _each_key(self, client, batch: int, call):
-        """call(pipe, key) for every key, batch keys per pipeline; yields (key, reply)."""
+    def _each_key(self, client, batch: int, call, keep=None):
+        """call(pipe, key) for every key (or every key keep(key) accepts), batch keys per pipeline; yields
+        (key, reply)."""
         keys = []
         for key in client.scan_iter(count=1000):
+            if keep and not keep(key):
+                continue
             keys.append(key)
             if len(keys) == batch:
                 yield from self._pipe(client, keys, call)
@@ -1978,15 +2036,24 @@ class ClientRunner:
         command: str = "DEBUG OBJECT",
         args: Optional[list] = None,
         batch: int = 1000,
+        sample: float = KEY_STATES_SAMPLE,
+        seed: int = 0,
         **kw,
     ) -> dict:
+        """The share of keys in memory, from every key or from a seeded sample (sample: the fraction of keys,
+        picked by a hash of seed and key, so one seed picks the same keys on every run); a sample also records
+        the 95% Wilson interval as <as>_lo and <as>_hi."""
         name = kw.get("as") or f"{field}_in_memory_pct"
         words, extra = shlex.split(command), [str(a) for a in (args or [])]
         want = {str(v) for v in in_memory}
+        sample = float(sample)
+        if not 0 < sample <= 1:
+            raise ValueError(f"key_states sample must be in (0, 1], got {sample}")
+        keep = None if sample >= 1 else sampled_key(sample, int(seed))
         counts: Dict[str, int] = {}
         with self._client_context(socket_timeout=300) as client:
             for key, r in self._each_key(
-                client, batch, lambda p, k: p.execute_command(*words, k, *extra)
+                client, batch, lambda p, k: p.execute_command(*words, k, *extra), keep
             ):
                 if isinstance(r, Exception):
                     raise RuntimeError(f"{command} {key!r} failed: {r}")
@@ -2004,8 +2071,17 @@ class ClientRunner:
             if total
             else None
         )
-        logging.info(f"{name}: {pct}% of {total} keys, {field} counts {counts}")
-        return {name: pct, f"{name}_keys": total}
+        logging.info(
+            f"{name}: {pct}% of {total} keys (sample {sample:g}), {field} counts {counts}"
+        )
+        out = {name: pct, f"{name}_keys": total}
+        if keep and total:
+            hits = sum(n for st, n in counts.items() if st in want)
+            lo, hi = wilson(hits, total)
+            out.update(
+                {f"{name}_lo": round(100 * lo, 2), f"{name}_hi": round(100 * hi, 2)}
+            )
+        return out
 
     def _wait_info(self, section: str, field: str, value, timeout: float = 120) -> None:
         deadline = time.monotonic() + float(timeout)
