@@ -74,6 +74,8 @@ valkey-perf-benchmark/
 │   │   └── sync-dashboards.yml       # Sync Grafana dashboards to the deployment
 │   └── workflow-templates/
 │       └── pr-benchmark-template.yml # Reusable PR-triggered benchmark template
+├── scenarios/                # One runner per scenario and its configs (scenarios/README.md)
+├── scenario.py               # Runs a scenario's configs on any builds, in ABA order
 ├── configs/                  # Benchmark configuration files
 │   ├── benchmark-configs.json           # Standard core benchmark configs
 │   ├── benchmark-config-arm.json        # Core configs tuned for arm hosts
@@ -1307,7 +1309,28 @@ descriptions, and — when supplied — `module_commit` / `module_commit_timesta
 `test_id` is `{group}_{scenario}` and `test_phase` is the scenario type
 (`read`, `write`, or `mixed_read` / `mixed_write` for mixed scenarios).
 
+## Scenarios (`scenario.py`)
+
+`scenarios/` holds one runner per scenario and the configs that say how to run it. `scenario.py` runs a
+scenario's configs on any builds, cell by cell, in ABA order by default, and every leg writes `metrics.json`
+and its vpb-result run file. The build is an input, not part of the config: any build runs any config, and a
+config that asks for tiering runs only on a build whose `CONFIG GET ext-storage-*` has the settings it sets.
+`scenarios/README.md` has the config fields, the scenarios and what moved from `configs/tiering.json`.
+
+```bash
+python valkey_build.py ../valkey
+python valkey_build.py ../valkey-data-tiering BUILD_EXT_STORAGE=yes
+python scenario.py --scenario mixed-rw --config zipf80,zipf80-tier \
+  --build unstable=../valkey --build tiering=../valkey-data-tiering \
+  --client ../valkey-data-tiering/src/valkey-benchmark \
+  --order aba --server-cpus 0-7 --client-cpus 8-15 --skip-unsupported \
+  --results-dir results/tiering-baseline
+```
+
 ## Data tiering benchmarks
+
+Every test below is also a `mixed-rw` scenario pair, an in-memory config and its `-tier` sibling, which
+`scenario.py` runs on tiering and non-tiering builds alike (`scenarios/README.md`).
 
 `configs/tiering.json` ports the Valkey data-tiering benchmarks as one group per
 test. Group 1 is Zipfian 80/20: 4M keys sequentially loaded under a 1gb DRAM cap

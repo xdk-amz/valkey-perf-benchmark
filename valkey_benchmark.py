@@ -639,6 +639,7 @@ class ClientRunner:
             config=vpb_result.harness_config(self.config, info.get("config_path")),
             facts=self._run_facts(sha, entry),
             rerun=" ".join(rerun),
+            reproduce=info.get("reproduce"),
         )
         vpb_result.write_run(self.results_dir, doc)
 

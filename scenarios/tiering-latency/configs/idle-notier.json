@@ -1,0 +1,6 @@
+{
+  "extends": "idle",
+  "description": "10 string keys of 400 B read once each at 1 request per second, in memory",
+  "spill": false,
+  "tiering": null
+}

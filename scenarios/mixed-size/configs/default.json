@@ -1,0 +1,15 @@
+{
+  "description": "512 B strings (70% of traffic) and 4 KB sets (30%) on one server, 10K keys per class, in memory",
+  "classes": [
+    "string:512:100:70",
+    "set:4096:100:30"
+  ],
+  "keyspace": 10000,
+  "ops": 50000,
+  "clients": 50,
+  "read_pct": 80,
+  "access_pattern": "uniform",
+  "items_per_key": 10,
+  "populate_clients": 20,
+  "maxmemory_policy": "noeviction"
+}

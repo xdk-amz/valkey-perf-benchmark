@@ -1,0 +1,11 @@
+{
+  "extends": "compound",
+  "description": "Every compound type, 100K keys of 10 items of 100 B, 80/20, under a 50mb DRAM cap with FlashCache tiering",
+  "maxmemory": "50mb",
+  "maxmemory_policy": "allkeys-lru",
+  "tiering": {
+    "engine": "flashcache",
+    "path": "/mnt/nvme/flashcache",
+    "capacity": "2gb"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "extends": "slam",
+  "description": "1M string keys of 400 B read once each with 200 clients, unpaced, in memory",
+  "spill": false,
+  "tiering": null
+}
