@@ -1,4 +1,5 @@
-"""vpb-result files: one file per run, and the checks every file must pass (SCHEMA.md)."""
+"""vpb-result files: one file per run (every cell of a scenario one build ran on one setup in one session), and
+the checks every file must pass (SCHEMA.md)."""
 
 import re
 from pathlib import Path
@@ -11,15 +12,20 @@ DOC_KEYS = {"schema", "run", "cells"}
 RUN_KEYS = {
     "id",
     "data_set",
+    "scenario",
+    "session",
     "started",
     "finished",
     "build",
     "harness",
+    "configs",
     "fingerprint",
     "reproduce",
+    "key_names",
 }
 BUILD_KEYS = {"repo", "ref", "sha", "time", "version", "source_date_epoch"}
-HARNESS_KEYS = {"repo", "sha", "config", "config_inline"}
+HARNESS_KEYS = {"repo", "sha"}
+CONFIG_KEYS = {"path", "inline"}
 HOST_KEYS = (
     "instance_type",
     "arch",
@@ -100,11 +106,7 @@ def _keys(obj: Any, want, where: str) -> List[str]:
 
 
 def _check_run(run: Dict[str, Any], name: str) -> List[str]:
-    # key_names came after the other fields: a run file written before it has none
-    want = RUN_KEYS | (
-        {"key_names"} if isinstance(run, dict) and "key_names" in run else set()
-    )
-    errors = _keys(run, want, f"{name} run")
+    errors = _keys(run, RUN_KEYS, f"{name} run")
     if errors:
         return errors
     try:
@@ -117,6 +119,17 @@ def _check_run(run: Dict[str, Any], name: str) -> List[str]:
         errors.append(f"{name}: run.data_set {run['data_set']!r}")
     errors += _keys(run["build"], BUILD_KEYS, f"{name} run.build")
     errors += _keys(run["harness"], HARNESS_KEYS, f"{name} run.harness")
+    if not isinstance(run["scenario"], str) or not run["scenario"]:
+        errors.append(f"{name}: run.scenario is not a scenario name")
+    if run["session"] is not None and not isinstance(run["session"], str):
+        errors.append(f"{name}: run.session is not a string")
+    if not isinstance(run["configs"], dict):
+        errors.append(f"{name}: run.configs is not config id -> config")
+    else:
+        for k, c in run["configs"].items():
+            errors += _keys(c, CONFIG_KEYS, f"{name} run.configs.{k}")
+            if not errors and k != cells.config_key(c):
+                errors.append(f"{name}: run.configs.{k} is not its config's id")
     fp = run["fingerprint"]
     errors += _keys(fp, FINGERPRINT_KEYS, f"{name} run.fingerprint")
     if errors:
@@ -192,6 +205,12 @@ def _check_cell(c: Dict[str, Any], where: str, metrics: Dict[str, Any]) -> List[
     for k in ("pipeline", "clients"):
         if not isinstance(c[k], int) or isinstance(c[k], bool):
             errors.append(f"{where}: {k} is not an integer")
+    if c["keyspace"] is not None and (
+        not isinstance(c["keyspace"], int) or isinstance(c["keyspace"], bool)
+    ):
+        errors.append(f"{where}: keyspace is not an integer")
+    if not isinstance(c["server_config"], dict):
+        errors.append(f"{where}: server_config is not an object")
     if not isinstance(c["reps"], list) or not c["reps"]:
         return errors + [f"{where}: no reps"]
     reps = set()
@@ -236,9 +255,9 @@ def check_doc(
     errors = _keys(doc, DOC_KEYS, name)
     if errors:
         return errors
-    # the rerun config is the harness's own config file (bind_ip and the like are settings, not facts)
+    # a scenario config is the harness's own config (bind_ip and the like are settings, not facts)
     scanned = {
-        "run": {k: v for k, v in doc["run"].items() if k != "harness"},
+        "run": {k: v for k, v in doc["run"].items() if k != "configs"},
         "cells": doc["cells"],
     }
     for path in host_id_keys(scanned):
@@ -254,6 +273,76 @@ def check_doc(
         if cid in ids:
             errors.append(f"{where}: id {cid!r} repeated")
         ids.add(cid)
+    return errors or _check_grouping(doc, name)
+
+
+def _check_grouping(doc: Dict[str, Any], name: str) -> List[str]:
+    """What a run's cells share is the run's: its scenario, its configs, and the server settings every cell has
+    with one value, which no cell repeats."""
+    run, cs = doc["run"], doc["cells"]
+    errors = []
+    for i, c in enumerate(cs):
+        if c["family"] != run["scenario"]:
+            errors.append(
+                f"{name} cell {i}: family {c['family']!r} is not run.scenario"
+            )
+        if c["config"] not in run["configs"]:
+            errors.append(
+                f"{name} cell {i}: config {c['config']!r} is not in run.configs"
+            )
+    unused = set(run["configs"]) - {c["config"] for c in cs}
+    if unused:
+        errors.append(f"{name}: run.configs {sorted(unused)} name no cell's config")
+    shared = run["fingerprint"]["server_config"]
+    effective = [
+        (
+            None
+            if shared is None and not c["server_config"]
+            else {**(shared or {}), **c["server_config"]}
+        )
+        for c in cs
+    ]
+    want, own = cells.split_server_config(effective)
+    if shared != want or any(c["server_config"] != o for c, o in zip(cs, own)):
+        errors.append(
+            f"{name}: run.fingerprint.server_config is not exactly the settings every cell has with one value"
+        )
+    return errors
+
+
+REDIRECTS = "vpb-redirects"
+REDIRECTS_FILE = "redirects.json"
+
+
+def is_redirects(doc: Optional[Any]) -> bool:
+    return isinstance(doc, dict) and doc.get("schema") == REDIRECTS
+
+
+def check_redirects(
+    doc: Dict[str, Any], name: str, runs: Dict[str, Dict[str, Any]]
+) -> List[str]:
+    """A redirect map, {"schema": "vpb-redirects", "runs": {old run id: {"run": run id, "cell": cell id or
+    null}}}: each old id published no more, each target a published run and, when named, a cell of it.
+    """
+    errors = _keys(doc, {"schema", "runs"}, name)
+    if errors or not isinstance(doc["runs"], dict):
+        return errors or [f"{name}: runs is not old run id -> target"]
+    for old, t in doc["runs"].items():
+        where = f"{name} runs.{old}"
+        if not RUN_ID.match(str(old)):
+            errors.append(f"{where}: not a run id")
+        if old in runs:
+            errors.append(f"{where}: the run is still published")
+        if not isinstance(t, dict) or set(t) != {"run", "cell"}:
+            errors.append(f"{where}: needs run and cell")
+            continue
+        doc_ = runs.get(t["run"])
+        if doc_ is None:
+            errors.append(f"{where}: {t['run']} is not a published run")
+        elif t["cell"] is not None and t["cell"] not in {
+            c["id"] for c in doc_["cells"]
+        }:
+            errors.append(f"{where}: {t['run']} has no cell {t['cell']}")
     return errors
 
 

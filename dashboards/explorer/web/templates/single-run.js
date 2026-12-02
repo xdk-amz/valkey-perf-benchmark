@@ -27,7 +27,8 @@ function parseHash(hash) {
     for (const [k] of LEVELS) { const keep = xs.filter((x) => x[k] === want[k]); if (keep.length) xs = keep; }
     ({ s, r } = JSON.parse(xs[0].value));
   }
-  const cell = /^[0-9a-f]{8}$/.test(q.get("cell") || "") ? q.get("cell") : "";
+  // a link to a run joined into another opens its cell there
+  const cell = /^[0-9a-f]{8}$/.test(q.get("cell") || "") ? q.get("cell") : res.cell ? fnv(res.cell) : "";
   return { s, r, m: parseTab(q), cell };
 }
 function toHash(st) {
@@ -86,7 +87,7 @@ function runHeader(run) {
       b.time ? ` (${b.time.slice(0, 10)})` : "",
       r.started ? ` · run ${r.started.slice(0, 10)}` : "",
       ` · valkey-perf-benchmark `, h("span", { class: "mono" }, (r.harness.sha || "").slice(0, 7))),
-    keySettingsLine(r, keySettingNames([r])),
+    keySettingsLine(serverConfig(r), keySettingNames([serverConfig(r)])),
     fingerprintLine(fingerprint(r)),
     h("p", { class: "note" }, h("a", { href: `compare.html#${new URLSearchParams({ a: r.id })}`, target: "_self" }, "Compare this run with another")),
   ];
@@ -322,7 +323,7 @@ function renderCell(run, cell) {
       ["Server", fp.server.instance_type || "not recorded"], ["Client host", fp.client.instance_type || "not recorded"],
       ["Cell id", c.id], ["Command sent", c.command_line || "not recorded"],
       ["Harness", `${r.harness.repo} ${r.harness.sha || "not recorded"}`], ["Data set", r.data_set],
-      ...keySettingNames([r]).map((k) => [`Server ${k}`, settingValue(k, serverConfig(r)[k])]),
+      ...keySettingNames([serverConfig(r, c)]).map((k) => [`Server ${k}`, settingValue(k, serverConfig(r, c)[k])]),
     ].map(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))])),
     h("h3", {}, "Values"),
     sessionText(cell.by[run.m]) ? h("p", { class: "note" }, `Each value is ${sessionText(cell.by[run.m])}; every session is below.`) : null,
@@ -345,7 +346,7 @@ function renderCell(run, cell) {
     h("h3", { style: "margin-top: 20px" }, "Over time"),
     overTime(r, c),
     h("h3", { style: "margin-top: 20px" }, "Rerun"),
-    reproBlock(r),
+    reproBlock(r, c),
     repsTable(c, ms),
     h("details", {}, h("summary", {}, "Cell as stored"), h("pre", { class: "mono raw" }, JSON.stringify(c, null, 1))))];
 }

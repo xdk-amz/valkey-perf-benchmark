@@ -352,7 +352,7 @@ def test_measured_split_reaches_the_run_file_as_metrics():
     assert ok and vals["mem_values_pct"] == 19.8 and vals["mem_values_pct_end"] == 21.1
 
 
-def test_scenario_run_ids_name_the_config():
+def test_scenario_run_ids_name_the_scenario_and_build():
     sc = {"id": "zipf80", "type": "mixed"}
     cfg = {
         "test_name": "mixed-rw",
@@ -389,9 +389,8 @@ def test_scenario_run_ids_name_the_config():
         config=(None, {}),
         facts=facts,
     )
-    assert doc["run"]["id"].startswith(
-        "2026-12-01-mixed-rw-zipf80-tiering-unstable-aaaaaaaaa-"
-    )
+    # a run is every config of a scenario one build ran in a session, so no config names it
+    assert doc["run"]["id"].startswith("2026-12-01-mixed-rw-unstable-aaaaaaaaa-")
     again = vpb_result.rewrite(doc, name="zipf80-tier")
     assert again["run"]["id"].startswith(
         "2026-12-01-mixed-rw-zipf80-tier-unstable-aaaaaaaaa-"

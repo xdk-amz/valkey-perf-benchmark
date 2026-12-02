@@ -140,7 +140,7 @@ function tabBar(cur, pick) {
 // ---------- data ----------
 // The site holds one vpb-result file per run (SCHEMA.md) and data/manifest.json listing them; a page loads only
 // the runs it shows. With --inline every run is in the page.
-const DATA = { metrics: {}, runs: [], files: new Map() };
+const DATA = { metrics: {}, runs: [], files: new Map(), redirects: {} };
 
 function manifestEntry(doc) {
   const run = doc.run, fp = run.fingerprint;
@@ -162,13 +162,16 @@ async function load() {
     }
     DATA.metrics = JSON.parse(document.getElementById("vpb-metrics").textContent).metrics;
     spec = JSON.parse(document.getElementById("vpb-fingerprint-fields").textContent);
+    const moved = document.getElementById("vpb-redirects");
+    DATA.redirects = moved ? JSON.parse(moved.textContent) : {};
   } else {
     const [manifest, metrics] = await Promise.all([fetch("data/manifest.json"), fetch("metrics.json")].map(async (p) => (await p).json()));
     DATA.runs = manifest.runs;
+    DATA.redirects = manifest.redirects || {};
     DATA.metrics = metrics.metrics;
     spec = await (await fetch("fingerprint-fields.json")).json();
   }
-  if (spec.schema !== "vpb-fingerprint-fields/3") throw new Error(`unknown fingerprint spec ${spec.schema}`);
+  if (spec.schema !== "vpb-fingerprint-fields/4") throw new Error(`unknown fingerprint spec ${spec.schema}`);
   FP.fields = spec.fields;
 }
 
@@ -243,6 +246,10 @@ const inOrder = (xs, ys) => { let i = 0; for (const y of ys) if (i < xs.length &
 function resolveRun(id) {
   if (!id) return { id: null };
   if (entry(id)) return { id };
+  // a run joined into another (one run per session): the redirect map names where it went, and its cell
+  const moved = DATA.redirects[id];
+  if (moved && entry(moved.run)) return { id: moved.run, cell: moved.cell,
+    note: `The link's run ${id} is now part of run ${moved.run}${moved.cell ? `, as its cell ${moved.cell}` : ""}.` };
   const m = RUN_ID.exec(id);
   const cands = !m ? [] : DATA.runs.map((r) => [r, RUN_ID.exec(r.id)])
     .filter(([, n]) => n && n[1] === m[1] && n[3] === m[3] && n[4] === m[4]).map(([r, n]) => [r, n[2].split("-")]);
@@ -528,9 +535,10 @@ function repsTable(cell, ms) {
 }
 
 // how to rerun a run: its harness, build and config, and the one command
-function reproBlock(run) {
+// how to rerun a cell's run, with the cell's config
+function reproBlock(run, cell) {
   const status = h("span", { class: "status", role: "status" });
-  const hs = run.harness, b = run.build;
+  const hs = run.harness, b = run.build, cf = cellConfig(run, cell);
   const cmd = run.reproduce || "";
   const pre = h("pre", {}, cmd || "No rerun command was recorded with this run.");
   const copy = h("button", { type: "button", class: "copy", onclick: async () => {
@@ -541,13 +549,13 @@ function reproBlock(run) {
     h("dl", { class: "kv" },
       h("dt", {}, "Harness"), h("dd", {}, h("a", { href: `https://github.com/${hs.repo}` }, hs.repo), ` at ${hs.sha || "not recorded"}`),
       h("dt", {}, "Build"), h("dd", {}, h("a", { href: `https://github.com/${b.repo}` }, b.repo), ` at ${b.sha} (${b.ref})`),
-      h("dt", {}, "Config"), h("dd", {}, hs.config || "inline, below")),
+      h("dt", {}, "Config"), h("dd", {}, cf.path || "inline, below")),
     h("div", { class: "note" }, "Command"), pre, cmd && copy, status,
-    hs.config_inline ? h("details", {}, h("summary", { class: "note" }, "Config"), h("pre", {}, JSON.stringify(hs.config_inline, null, 2))) : null);
+    cf.inline ? h("details", {}, h("summary", { class: "note" }, "Config"), h("pre", {}, JSON.stringify(cf.inline, null, 2))) : null);
 }
 
 // ---------- benchmark fingerprint ----------
-// Field spec: fingerprint-fields.json (vpb-fingerprint-fields/3, fingerprint v5): every field and its path in the
+// Field spec: fingerprint-fields.json (vpb-fingerprint-fields/4, fingerprint v6): every field and its path in the
 // run. The run file carries the hash (sha256 over the canonical JSON of {field: value}); a null field is not
 // recorded.
 const FP = { fields: [] };
@@ -675,24 +683,27 @@ function fingerprintDiff(a, b, ignore) {
 
 // ---------- key server settings ----------
 // The server settings a reader needs to tell runs apart at a glance, from the run's recorded server config
-// (fingerprint.server_config): maxmemory and its policy, and every <feature>-enabled setting that is yes on any of
-// the runs in view (a run without it shows "no"). Generic: no setting is named for one fork.
+// (the settings every cell of the run shares, fingerprint.server_config, with a cell's own, server_config): maxmemory
+// and its policy, and every <feature>-enabled setting that is yes on any of the configs in view (one without it
+// shows "no"). Generic: no setting is named for one fork.
 const KEY_SETTINGS = ["maxmemory", "maxmemory-policy"];
-const serverConfig = (run) => (run.fingerprint && run.fingerprint.server_config) || {};
-function keySettingNames(runs) {
+const serverConfig = (run, cell) => ({ ...((run.fingerprint && run.fingerprint.server_config) || {}), ...((cell && cell.server_config) || {}) });
+function keySettingNames(configs) {
   const on = new Set();
-  for (const r of runs) for (const [k, v] of Object.entries(serverConfig(r))) if (/-enabled$/.test(k) && /^(yes|1|true)$/i.test(String(v))) on.add(k);
-  return [...KEY_SETTINGS.filter((k) => runs.some((r) => k in serverConfig(r))), ...[...on].sort()];
+  for (const sc of configs) for (const [k, v] of Object.entries(sc)) if (/-enabled$/.test(k) && /^(yes|1|true)$/i.test(String(v))) on.add(k);
+  return [...KEY_SETTINGS.filter((k) => configs.some((sc) => k in sc)), ...[...on].sort()];
 }
 function settingValue(k, v) {
   if (v === undefined) return /-enabled$/.test(k) ? "no" : "not recorded";
   if (k === "maxmemory") { const n = Number(v); return !n ? "0 (no limit)" : n >= 2 ** 30 && n % 2 ** 20 === 0 && n / 2 ** 30 >= 1 ? `${+(n / 2 ** 30).toPrecision(3)} GiB` : `${Math.round(n / 2 ** 20).toLocaleString("en-US")} MiB`; }
   return String(v);
 }
-// "maxmemory 1 GiB · maxmemory-policy allkeys-lru · ext-storage-enabled yes": a run's key settings among names
-const keySettings = (run, names) => names.map((k) => `${k} ${settingValue(k, serverConfig(run)[k])}`).join(" · ");
-const keySettingsLine = (run, names, label = "Server") =>
-  names.length ? h("p", { class: "note settings" }, `${label}: ${keySettings(run, names)}`) : null;
+// "maxmemory 1 GiB · maxmemory-policy allkeys-lru · ext-storage-enabled yes": a server config's key settings among names
+const keySettings = (sc, names) => names.map((k) => `${k} ${settingValue(k, sc[k])}`).join(" · ");
+const keySettingsLine = (sc, names, label = "Server") =>
+  names.length ? h("p", { class: "note settings" }, `${label}: ${keySettings(sc, names)}`) : null;
+// a cell's scenario config, {path, inline}, from its run's configs
+const cellConfig = (run, cell) => (run.configs || {})[cell.config] || { path: null, inline: null };
 
 // A run's setup: its fingerprint without the build fields. Runs of two builds on one setup compare cell by cell.
 const buildFields = () => FP.fields.filter((f) => f.group === "build").map((f) => f.field);

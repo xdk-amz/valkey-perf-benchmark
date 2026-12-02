@@ -49,14 +49,32 @@ def collect(inputs: List[Path]) -> List[Tuple[str, Dict[str, Any]]]:
     return docs
 
 
+def redirects_in(inputs: List[Path]) -> List[Tuple[str, Dict[str, Any]]]:
+    """(path, redirect map) for every vpb-redirects file in the inputs."""
+    out = []
+    for p in inputs:
+        for f in sorted(p.rglob("*.json")) if p.is_dir() else [p]:
+            doc = _read(f)
+            if schema.is_redirects(doc):
+                out.append((str(f), doc))
+    return out
+
+
 def cmd_build(a) -> int:
     metrics = cells.load_metrics(a.metrics)
     docs = collect(a.inputs)
     errors = [e for n, d in docs for e in schema.check_doc(d, n, metrics)]
+    by_id = {d["run"]["id"]: d for _, d in docs}
+    redirects: Dict[str, Any] = {}
+    for n, r in redirects_in(a.inputs):
+        errors += schema.check_redirects(r, n, by_id)
+        redirects.update(r["runs"])
     if errors:
         print("\n".join(errors[:50]), file=sys.stderr)
         return 1
-    written = site.write_site([d for _, d in docs], a.out, metrics, inline=a.inline)
+    written = site.write_site(
+        [d for _, d in docs], a.out, metrics, inline=a.inline, redirects=redirects
+    )
     hits = site.scan(written, [d for _, d in docs])
     for h in hits[:50]:
         print(h, file=sys.stderr)
@@ -74,12 +92,27 @@ def cmd_check(a) -> int:
     ]
     errors, hits, n = [], [], 0
     ids: Dict[str, str] = {}
+    runs: Dict[str, Dict[str, Any]] = {}
+    maps = []
     for f in files:
         doc = _read(f)
         if doc is None:
             errors.append(f"{f}: not JSON")
             continue
+        if schema.is_redirects(doc):
+            # a results repo keeps its one redirect map at data/redirects.json
+            if (
+                a.data_root
+                and f.resolve() != (a.data_root / schema.REDIRECTS_FILE).resolve()
+            ):
+                errors.append(
+                    f"{f}: a redirect map belongs at {schema.REDIRECTS_FILE} in the data root"
+                )
+            maps.append((f, doc))
+            continue
         n += 1
+        if schema.is_run_doc(doc):
+            runs[str((doc.get("run") or {}).get("id"))] = doc
         errors += schema.check_doc(doc, str(f), metrics)
         if a.data_root:
             errors += schema.check_location(doc, f, a.data_root)
@@ -88,6 +121,8 @@ def cmd_check(a) -> int:
             errors.append(f"{f}: run id {rid} is also {ids[rid]}")
         ids[rid] = str(f)
         hits += list(idscan.scan(f))
+    for f, doc in maps:
+        errors += schema.check_redirects(doc, str(f), runs)
     for line in errors[:50] + hits[:50]:
         print(line)
     print(f"check: {n} files, {len(errors)} errors, {len(hits)} identifier hits")

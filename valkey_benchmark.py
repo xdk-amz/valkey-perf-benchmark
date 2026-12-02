@@ -668,8 +668,10 @@ class ClientRunner:
             facts=self._run_facts(sha, entry),
             rerun=" ".join(rerun),
             reproduce=info.get("reproduce"),
+            session=info.get("session"),
         )
-        vpb_result.write_run(self.results_dir, doc)
+        # the writes of one session go to one folder (runs_dir), where they join into one run per build
+        vpb_result.write_run(Path(info.get("runs_dir") or self.results_dir), doc)
 
     def _get_effective_runs(self) -> int:
         """Return one run while profiling, otherwise the configured count."""

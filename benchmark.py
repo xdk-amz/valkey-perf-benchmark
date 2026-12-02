@@ -37,6 +37,9 @@ from utils.cpu_utils import (
     validate_explicit_cpu_ranges,
 )
 
+# when this invocation started: its runs are of this session unless a caller (scenario.py) names its own
+SESSION = vpb_result.now()
+
 # ---------- Constants --------------------------------------------------------
 DEFAULT_RESULTS_ROOT = Path("results")
 DEFAULT_SCENARIO = "commands"
@@ -1203,6 +1206,9 @@ def _execute_benchmark_run(
                 "server_facts": getattr(args, "server_facts", None),
                 "pair_id": getattr(args, "pair_id", None),
                 "reproduce": getattr(args, "reproduce", None),
+                # one benchmark.py invocation is one session, unless its caller names its own
+                "session": getattr(args, "session", None) or SESSION,
+                "runs_dir": getattr(args, "runs_dir", None),
                 "kind": getattr(args, "kind", None),
                 "order_slot": getattr(args, "order_slot", None),
                 "order_rep": getattr(args, "order_rep", None),

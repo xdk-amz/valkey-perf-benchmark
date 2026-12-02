@@ -35,6 +35,8 @@ from scenarios import lib
 
 # valkey_server.py starts a single server on 6379, so every leg and the probe use it
 PORT = 6379
+# when this sitting started: every run it writes is of this session
+SESSION = vpb_result.now()
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -355,6 +357,9 @@ def run_leg(args, leg, pair: str) -> None:
         server_facts=None,
         pair_id=pair,
         reproduce=reproduce(args, b, point),
+        # every leg of this sitting on one build writes into the build's folder, one run per build
+        session=SESSION,
+        runs_dir=args.results_dir / b["label"],
     )
     exec_config = {
         "cfg": cfg,

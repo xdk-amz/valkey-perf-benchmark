@@ -96,7 +96,12 @@ def _inline_text(text: str) -> str:
     return text.replace("</", "<\\/").replace("<!--", "<\\!--")
 
 
-def _inline_page(page: str, docs: List[Dict[str, Any]], metrics: Dict[str, Any]) -> str:
+def _inline_page(
+    page: str,
+    docs: List[Dict[str, Any]],
+    metrics: Dict[str, Any],
+    redirects: Dict[str, Any],
+) -> str:
     """One page with its stylesheets, scripts and data inlined; the view switch goes, it links other files."""
     page = NAV.sub("", page)
     for href in re.findall(r'<link rel="stylesheet" href="([\w/.-]+\.css)">', page):
@@ -111,6 +116,7 @@ def _inline_page(page: str, docs: List[Dict[str, Any]], metrics: Dict[str, Any])
     )
     spec = SPEC_PATH.read_text(encoding="utf-8").strip()
     blobs.append(tag.format('id="vpb-fingerprint-fields"', _inline_text(spec)))
+    blobs.append(tag.format('id="vpb-redirects"', _inline_text(_json(redirects))))
     srcs = re.findall(r'<script src="([\w/.-]+\.js)"></script>', page)
     for i, src in enumerate(srcs):
         js = (WEB / src).read_text(encoding="utf-8")
@@ -128,8 +134,11 @@ def write_site(
     out: Path,
     metrics: Dict[str, Any],
     inline: bool = False,
+    redirects: Optional[Dict[str, Any]] = None,
 ) -> List[Path]:
-    """docs: vpb-result run files; metrics: the metric definitions. Returns the files written."""
+    """docs: vpb-result run files; metrics: the metric definitions; redirects: old run id -> {run, cell}, which
+    the manifest carries so old links open. Returns the files written."""
+    redirects = redirects or {}
     out.mkdir(parents=True, exist_ok=True)
     written = []
     if inline:
@@ -137,7 +146,9 @@ def write_site(
             dst = out / p
             dst.write_text(
                 _with_footer(
-                    _inline_page((WEB / p).read_text(encoding="utf-8"), docs, metrics)
+                    _inline_page(
+                        (WEB / p).read_text(encoding="utf-8"), docs, metrics, redirects
+                    )
                 ),
                 encoding="utf-8",
             )
@@ -166,7 +177,7 @@ def write_site(
         dst = data / f"{d['run']['id']}.json"
         dst.write_text(_json(d) + "\n", encoding="utf-8")
         written.append(dst)
-    manifest = {"runs": [manifest_entry(d) for d in docs]}
+    manifest = {"runs": [manifest_entry(d) for d in docs], "redirects": redirects}
     (data / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
     written.append(data / "manifest.json")
     return written
