@@ -1681,3 +1681,26 @@ def test_a_change_on_too_few_reps_is_never_a_pass(tmp_path):
     )["j"]
     assert one[:2] == ["few", -30] and "needs 5 pairs" in one[2]
     assert one[3] == "Too few reps" and one[4] is True
+
+
+@node
+def test_exact_values_keep_3_digits_for_units_that_are_not_counts():
+    q = {
+        "ratio": 'exact(1.0347, "ratio")',
+        "pct": 'exact(17.4321, "%")',
+        "s": 'exact(1234.5, "s")',
+        "small": 'exact(0.012345, "s")',
+        "ops": 'exact(198885.4, "ops/s")',
+        "bytes": 'exact(3733710.6, "B")',
+        "ms": 'exact(0.1593, "ms")',
+    }
+    got = harness("eval:single-run", q, CI1)
+    assert got == {
+        "ratio": "1.03 ratio",
+        "pct": "17.4 %",
+        "s": "1,230 s",
+        "small": "0.0123 s",
+        "ops": "198,885 ops/s",
+        "bytes": "3,733,711 B",
+        "ms": "0.159 ms",
+    }

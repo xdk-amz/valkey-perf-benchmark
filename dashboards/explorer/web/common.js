@@ -82,10 +82,13 @@ function exactNum(v, unit) {
   if (unit === "ms") return v.toFixed(3);
   return Number.isInteger(v) || Math.abs(v) >= 1000 ? Math.round(v).toLocaleString("en-US") : String(+v.toPrecision(6));
 }
+// units whose values are whole counts; anything else (%, s, ratio) keeps 3 significant digits
+const WHOLE_UNITS = new Set(["ops/s", "B"]);
 function exact(v, unit) {
   if (v == null) return "missing";
   if (unit === "ms") return `${v < 1 ? v.toFixed(3) : v.toFixed(2)} ms`;
-  return `${Math.round(v).toLocaleString("en-US")} ${unit}`;
+  const n = WHOLE_UNITS.has(unit) ? Math.round(v) : +v.toPrecision(3);
+  return `${n.toLocaleString("en-US", { maximumFractionDigits: 20 })} ${unit}`;
 }
 
 // metric labels on the page: the name and unit only
