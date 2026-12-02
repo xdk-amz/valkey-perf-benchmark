@@ -200,6 +200,106 @@
     3,
     "%"
    ]
+  },
+  "mem_load_used_memory": {
+   "name": "Used memory, after the load",
+   "unit": "B",
+   "better": "lower",
+   "bar": [
+    1,
+    1048576,
+    "B"
+   ]
+  },
+  "mem_load_used_memory_rss": {
+   "name": "Resident memory (RSS), after the load",
+   "unit": "B",
+   "better": "lower",
+   "bar": [
+    1,
+    1048576,
+    "B"
+   ]
+  },
+  "mem_load_allocator_allocated": {
+   "name": "Allocator allocated, after the load",
+   "unit": "B",
+   "better": "lower",
+   "bar": [
+    1,
+    1048576,
+    "B"
+   ]
+  },
+  "mem_load_allocator_resident": {
+   "name": "Allocator resident, after the load",
+   "unit": "B",
+   "better": "lower",
+   "bar": [
+    1,
+    1048576,
+    "B"
+   ]
+  },
+  "mem_load_mem_fragmentation_ratio": {
+   "name": "Fragmentation ratio, after the load",
+   "unit": "ratio",
+   "better": "lower",
+   "bar": [
+    2,
+    0.01,
+    "ratio"
+   ]
+  },
+  "mem_run_used_memory": {
+   "name": "Used memory, after the measured run",
+   "unit": "B",
+   "better": "lower",
+   "bar": [
+    1,
+    1048576,
+    "B"
+   ]
+  },
+  "mem_run_used_memory_rss": {
+   "name": "Resident memory (RSS), after the measured run",
+   "unit": "B",
+   "better": "lower",
+   "bar": [
+    1,
+    1048576,
+    "B"
+   ]
+  },
+  "mem_run_allocator_allocated": {
+   "name": "Allocator allocated, after the measured run",
+   "unit": "B",
+   "better": "lower",
+   "bar": [
+    1,
+    1048576,
+    "B"
+   ]
+  },
+  "mem_run_allocator_resident": {
+   "name": "Allocator resident, after the measured run",
+   "unit": "B",
+   "better": "lower",
+   "bar": [
+    1,
+    1048576,
+    "B"
+   ]
+  },
+  "mem_run_mem_fragmentation_ratio": {
+   "name": "Fragmentation ratio, after the measured run",
+   "unit": "ratio",
+   "better": "lower",
+   "bar": [
+    2,
+    0.01,
+    "ratio"
+   ]
   }
  }
 }

@@ -984,3 +984,16 @@ def test_rewrite_adds_a_configs_key_names_and_keeps_the_run_id(tmp_path):
         vpb_result.main(
             ["rewrite", str(tmp_path / "x"), str(f), "--key-names", str(conf)]
         )
+
+
+def test_matrix_run_file_carries_the_memory_readings():
+    mem = vpb_result.memory_reading(
+        [{"used_memory": "1000", "used_memory_rss": "3000", "allocator_allocated": "1100",
+          "allocator_resident": "2900", "mem_fragmentation_ratio": "2.73"}], "run",
+    )  # fmt: skip
+    docs, _ = matrix_docs(rows_extra=mem)
+    for d in docs:
+        assert schema.check_doc(d, d["run"]["id"]) == []
+        c = d["cells"][0]
+        assert c["runs"][0]["mem_run_used_memory"] == 1000
+        assert c["metrics"]["mem_run_mem_fragmentation_ratio"]["median"] == 2.73
