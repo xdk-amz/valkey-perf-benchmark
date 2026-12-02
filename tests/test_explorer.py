@@ -2025,3 +2025,51 @@ def test_cells_over_time_lines_hash_and_picker(tmp_path):
     assert cell == cb and runs == [["ts-b", True], ["ts-a", False]]
     assert got["narrow"] == [True, ca, 2]
     assert got["href"] == f"cells.html#c=ts-a%2F{ca.replace('/', '%2F')}"
+
+
+@node
+def test_compare_opens_a_cell_as_the_cells_over_time_view(tmp_path):
+    a = with_series(load(CI1), "ts-a")
+    b = with_series(as_build(load(CI1), "ts-b", "e" * 40, 2.0), "ts-b", 2.0)
+    files = write(tmp_path, a, b)
+    ca, plain = (
+        a["cells"][0]["id"],
+        a["cells"][1]["id"],
+    )  # the second cell's reps carry no series
+    hide = f"hide=ts-b%2F{ca.replace('/', '%2F')}"
+    got = harness(
+        "eval:compare",
+        {
+            "cell": "(async () => { S = parseHash('#a=ts-a&b=ts-b');"
+            " const st = await compareState();"
+            " const of = (id) => [...st.cells.values()].find((x) => x.ca && x.ca.id === id);"
+            f" const c = of('{ca}'), cs = overTimeCells(c);"
+            " S.cell = c.hash;"
+            " return { keys: cs.map((x) => [x.name, x.key]), labels: cs.map((x) => x.label),"
+            " colours: new Set(cs.map((x) => x.color)).size, ids: seriesIds(cs.map((x) => x.cell)), cellHash: c.hash,"
+            f" series: cs.map((x) => hasSeries(x.cell)), plain: overTimeCells(of('{plain}')).map((x) => hasSeries(x.cell)),"
+            " hash: toHash(S), href: cellsHref(cs.map((x) => x.key)) }; })()",
+            # the view's own state is in the keys Cells over time uses, and only while a cell is open
+            "state": f"(() => {{ const s = parseHash('#a=ts-a&b=ts-b&cell=abcdef12&off=used_memory&{hide}');"
+            " return [s.cell, [...s.off], [...s.hide], toHash(s), toHash(parseHash(toHash(s))) === toHash(s)]; })()",
+            "closed": f"toHash(parseHash('#a=ts-a&b=ts-b&off=used_memory&{hide}'))",
+        },
+        *files,
+    )
+    c = got["cell"]
+    # the compared runs' two cells, A then B, each keyed as Cells over time keys it
+    assert c["keys"] == [["A", f"ts-a/{ca}"], ["B", f"ts-b/{ca}"]]
+    assert c["labels"][0].startswith(f"A · {ca} · ") and c["labels"][1].endswith(
+        "9.2.0 eeeeeee"
+    )
+    assert c["colours"] == 2 and c["ids"] == ["ops"] and c["series"] == [True, True]
+    assert c["plain"] == [False, False]  # no line to draw: the cell keeps its reps
+    assert f"cell={c['cellHash']}" in c["hash"]  # the open cell stays in the URL
+    assert (
+        c["href"]
+        == f"cells.html#c=ts-a%2F{ca.replace('/', '%2F')}&c=ts-b%2F{ca.replace('/', '%2F')}"
+    )
+    cell, off, hidden, hsh, stable = got["state"]
+    assert (cell, off, hidden) == ("abcdef12", ["used_memory"], [f"ts-b/{ca}"])
+    assert "&off=used_memory" in hsh and hide in hsh and stable
+    assert "off=" not in got["closed"] and "hide=" not in got["closed"]

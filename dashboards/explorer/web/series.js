@@ -133,6 +133,47 @@ function cellCharts(cell) {
     return timeChart(def, lines, l ? l.phases.map(([name, x]) => ({ name, x })) : []);
   }));
 }
-// the link to a set of cells over time: each named by its run and cell id
-const cellsHref = (keys) => `cells.html#${new URLSearchParams(keys.map((k) => ["c", k]))}`;
+// the link to a set of cells over time: each named by its run and cell id, plus any more of that page's state
+const cellsHref = (keys, more) => `cells.html#${new URLSearchParams([...keys.map((k) => ["c", k]), ...(more || [])])}`;
 const cellKey = (runId, cellId) => `${runId}/${cellId}`;
+
+// ---------- the cells over time view ----------
+// Cells over time and Compare's cell view show the same thing for a set of cells: a chip per cell, the series as
+// checkboxes, a card per cell and a chart per series. A cell is { key: cellKey(run, cell), label, color, cell },
+// or { missing } for one with no line; off holds the series ids not shown and setOff(next) takes the new set.
+const LINES_NOTE = `Each line is a cell's median over its reps per second. ${SERIES_NOTE}`;
+
+// a chip: a checkbox that shows or hides the cell's line, the name the page gives it, and what it has no line for
+function cellChip(c, on, toggle, body, ...kids) {
+  return h("span", { class: "chip", style: `border-left-color: ${c.color}` },
+    h("label", {}, h("input", { type: "checkbox", checked: on && !c.missing, disabled: !!c.missing, onchange: toggle }), body,
+      c.missing ? h("span", { class: "sub" }, ` (${c.missing})`) : c.cell && !hasSeries(c.cell) ? h("span", { class: "sub" }, " (no per-second series)") : null),
+    ...kids);
+}
+// a checkbox per series the cells have, by group, with All and None
+function seriesPicks(ids, off, setOff) {
+  const groups = [...new Set(SERIES_DEFS.filter((d) => ids.includes(d.id)).map((d) => d.group))];
+  return [h("div", { class: "allnone" }, h("button", { type: "button", class: "copy", onclick: () => setOff(new Set()) }, "All"),
+    h("button", { type: "button", class: "copy", onclick: () => setOff(new Set(ids)) }, "None")),
+  ...groups.map((g) => h("fieldset", {}, h("legend", {}, g), SERIES_DEFS.filter((d) => d.group === g && ids.includes(d.id)).map((d) =>
+    h("label", {}, h("input", { type: "checkbox", checked: !off.has(d.id),
+      onchange: (e) => { const n = new Set(off); e.target.checked ? n.delete(d.id) : n.add(d.id); setOff(n); } }), d.name))))];
+}
+// a card per cell: its throughput over its measured part
+function cellCards(cs) {
+  const xs = cs.map((c) => [c, cellLine(c.cell, "ops")]).filter(([, l]) => l);
+  if (!xs.length) return null;
+  return h("div", { class: "cards" }, xs.map(([c, l]) => h("div", { class: "card", style: `border-top-color: ${c.color}` },
+    h("div", { class: "big" }, seriesFmt(runMedian(l.med), "ops/s")), h("div", { class: "sub" }, `median ops/s over the run · ${c.label}`))));
+}
+// one chart per series shown, a line per cell with its phase marks in the cell's colour
+function cellTimeCharts(cs, ids, off) {
+  const shown = ids.filter((id) => !off.has(id));
+  if (!cs.length || !shown.length) return h("p", { class: "note" }, "None of the cells shown has per-second series.");
+  return h("div", { class: "panels" }, shown.map((id) => {
+    const def = SERIES_DEFS.find((d) => d.id === id);
+    const ls = cs.map((c) => [c, cellLine(c.cell, id)]).filter(([, l]) => l);
+    return timeChart(def, ls.map(([c, l]) => ({ label: c.label, color: c.color, pts: l.med })),
+      ls.flatMap(([c, l]) => l.phases.map(([name, x]) => ({ name, x, color: c.color }))));
+  }));
+}

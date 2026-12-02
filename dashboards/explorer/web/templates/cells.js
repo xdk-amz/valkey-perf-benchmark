@@ -105,45 +105,16 @@ async function cellsOf(keys) {
   }));
 }
 
+// a chip per cell (cellChip): its cell id links to the run in Single run, and a button removes it from the page
 function chips(cs) {
   return cs.map((c) => {
     const on = !S.hide.has(c.key);
-    const box = h("input", { type: "checkbox", checked: on && !c.missing, disabled: !!c.missing,
-      onchange: () => { on ? S.hide.add(c.key) : S.hide.delete(c.key); commit(); } });
-    return h("span", { class: "chip", style: `border-left-color: ${c.color}` },
-      h("label", {}, box, c.cell ? h("a", { href: `index.html#${new URLSearchParams({ s: c.cell.family, run: c.e.id })}`, target: "_self", class: "mono" }, c.cell.id) : h("span", { class: "mono" }, splitKey(c.key)[1]),
-        h("span", { class: "sub" }, c.e ? ` ${c.cell ? c.cell.family + " · " : ""}${runLabel(c.e)}` : ` ${splitKey(c.key)[0]}`),
-        c.missing ? h("span", { class: "sub" }, ` (${c.missing})`) : c.cell && !hasSeries(c.cell) ? h("span", { class: "sub" }, " (no per-second series)") : null),
+    const body = [c.cell ? h("a", { href: `index.html#${new URLSearchParams({ s: c.cell.family, run: c.e.id })}`, target: "_self", class: "mono" }, c.cell.id) : h("span", { class: "mono" }, splitKey(c.key)[1]),
+      h("span", { class: "sub" }, c.e ? ` ${c.cell ? c.cell.family + " · " : ""}${runLabel(c.e)}` : ` ${splitKey(c.key)[0]}`)];
+    return cellChip(c, on, () => { on ? S.hide.add(c.key) : S.hide.delete(c.key); commit(); }, body,
       h("button", { type: "button", class: "remove", "aria-label": `Remove ${c.label}`,
         onclick: () => { S.cells = S.cells.filter((k) => k !== c.key); S.hide.delete(c.key); commit(); } }, "\u00d7"));
   });
-}
-
-// the sidebar: a checkbox per series the cells have, by group
-function sidebar(ids) {
-  const set = (on) => { S.off = new Set(on ? [] : ids); commit(); };
-  const groups = [...new Set(SERIES_DEFS.filter((d) => ids.includes(d.id)).map((d) => d.group))];
-  return [h("div", { class: "allnone" }, h("button", { type: "button", class: "copy", onclick: () => set(true) }, "All"),
-    h("button", { type: "button", class: "copy", onclick: () => set(false) }, "None")),
-  ...groups.map((g) => h("fieldset", {}, h("legend", {}, g), SERIES_DEFS.filter((d) => d.group === g && ids.includes(d.id)).map((d) =>
-    h("label", {}, h("input", { type: "checkbox", checked: !S.off.has(d.id), onchange: (e) => { e.target.checked ? S.off.delete(d.id) : S.off.add(d.id); commit(); } }), d.name))))];
-}
-
-// the run's throughput over its measured part, per cell
-function cards(cs) {
-  const xs = cs.map((c) => [c, cellLine(c.cell, "ops")]).filter(([, l]) => l);
-  if (!xs.length) return null;
-  return h("div", { class: "cards" }, xs.map(([c, l]) => h("div", { class: "card", style: `border-top-color: ${c.color}` },
-    h("div", { class: "big" }, seriesFmt(runMedian(l.med), "ops/s")), h("div", { class: "sub" }, `median ops/s over the run · ${c.label}`))));
-}
-
-function charts(cs, ids) {
-  return h("div", { class: "panels" }, ids.filter((id) => !S.off.has(id)).map((id) => {
-    const def = SERIES_DEFS.find((d) => d.id === id);
-    const ls = cs.map((c) => [c, cellLine(c.cell, id)]).filter(([, l]) => l);
-    return timeChart(def, ls.map(([c, l]) => ({ label: c.label, color: c.color, pts: l.med })),
-      ls.flatMap(([c, l]) => l.phases.map(([name, x]) => ({ name, x, color: c.color }))));
-  }));
 }
 
 async function render() {
@@ -162,11 +133,10 @@ async function render() {
   document.getElementById("chips").replaceChildren(...chips(cs));
   const shown = cs.filter((c) => c.cell && !S.hide.has(c.key));
   const ids = seriesIds(cs.filter((c) => c.cell).map((c) => c.cell));
-  document.getElementById("metrics").replaceChildren(...sidebar(ids));
+  document.getElementById("metrics").replaceChildren(...seriesPicks(ids, S.off, (off) => { S.off = off; commit(); }));
   renderPicker();
   if (!cs.length) return out.replaceChildren(h("p", {}, "No cells yet. Pick a cell above and check its runs, or open one from a cell in Single run or Compare."));
-  out.replaceChildren(...[h("p", { class: "note" }, `Each line is a cell's median over its reps per second. ${SERIES_NOTE}`),
-    cards(shown), ids.length && shown.length ? charts(shown, ids) : h("p", { class: "note" }, "None of the cells shown has per-second series.")].filter(Boolean));
+  out.replaceChildren(...[h("p", { class: "note" }, LINES_NOTE), cellCards(shown), cellTimeCharts(shown, ids, S.off)].filter(Boolean));
 }
 
 function wire() {

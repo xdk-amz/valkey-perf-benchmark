@@ -83,7 +83,11 @@ function parseHash(hash) {
   const b = q.has("b") || q.has("bb") ? side("b", d.b, a.sl) : repick(a, side("b", d.b, a.sl));
   const cell = /^[0-9a-f]{8}$/.test(q.get("cell") || "") ? q.get("cell") : "";
   const num = (k) => { const v = Number(q.get(k)); return q.has(k) && Number.isFinite(v) && v >= 0 ? v : null; };
-  return { a, b, m: parseTab(q), bar: [num("rel"), num("abs")], cell };
+  // the open cell's over-time state, in the keys Cells over time uses: the series not shown (off) and the sides
+  // whose line is off (hide, each <run id>/<cell id>)
+  const off = new Set((q.get("off") || "").split(",").filter(Boolean));
+  const hide = new Set(q.getAll("hide").filter((k) => k.includes("/")));
+  return { a, b, m: parseTab(q), bar: [num("rel"), num("abs")], cell, off, hide };
 }
 function toHash(st) {
   const q = new URLSearchParams();
@@ -95,6 +99,9 @@ function toHash(st) {
   q.set("m", st.m || "tps");
   if (st.bar && st.bar[0] != null) { q.set("rel", st.bar[0]); q.set("abs", st.bar[1]); }
   if (st.cell) q.set("cell", st.cell);
+  // the open cell's over-time state only: with no cell open there is no view to carry
+  if (st.cell && st.off.size) q.set("off", [...st.off].join(","));
+  if (st.cell) for (const k of st.hide) q.append("hide", k);
   return "#" + q.toString();
 }
 // replace: change the URL without a new history entry (the bar, typed a digit at a time)
@@ -606,9 +613,43 @@ function header(setups) {
 }
 
 // ---------- cell detail ----------
+// A cell opens as the Cells over time view of the two cells the comparison matched, A and B both checked: the same
+// charts and the same off= and hide= state that page has. A cell whose runs carry no per-second series has no line
+// to draw, so it keeps the reps and verdict tables below.
 function renderCell(m, cell) {
   const back = h("button", { type: "button", class: "back", onclick: () => { S.cell = ""; commit(); } }, "\u2190 Back to the comparison");
   if (!cell) return [back, h("p", {}, "This cell is not in the selected series.")];
+  const cs = overTimeCells(cell);
+  return cs.some((c) => hasSeries(c.cell)) ? renderCellSeries(cell, cs, back) : renderCellReps(m, cell, back);
+}
+const cellTitle = (cell) => [panelName(cell.row), shapeLabel(cell.shape)].join(" · ");
+// The cell on each side as a Cells over time cell, keyed as that page keys them (<run id>/<cell id>), so the chips
+// and the link carry the same keys. A side the cell is not on is left out.
+function overTimeCells(cell) {
+  return [["a", cell.da, cell.ca], ["b", cell.db, cell.cb]]
+    .map(([side, doc, c], i) => ({ side, name: side.toUpperCase(), doc, cell: c, color: LINE_COLORS[i],
+      key: doc && c ? cellKey(doc.run.id, c.id) : null,
+      label: doc && c ? `${side.toUpperCase()} · ${c.id} · ${doc.run.build.ref} ${doc.run.build.sha.slice(0, 7)}` : side.toUpperCase() }))
+    .filter((c) => c.doc && c.cell);
+}
+// the two cells over time: a chip a side, the series to show, a card a side and a chart per series
+function renderCellSeries(cell, cs, back) {
+  const ids = seriesIds(cs.map((c) => c.cell));
+  const shown = cs.filter((c) => !S.hide.has(c.key));
+  const chip = (c) => cellChip(c, !S.hide.has(c.key), () => { S.hide.has(c.key) ? S.hide.delete(c.key) : S.hide.add(c.key); commit(true); },
+    [c.name, " ", h("a", { href: runHref(S[c.side].f, c.doc.run.id), target: "_self", class: "mono" }, c.cell.id),
+      h("span", { class: "sub" }, ` ${runLabel(entry(c.doc.run.id))}`)]);
+  return [h("section", { class: "block", id: "cell" }, back,
+    h("h2", { style: "margin-top: 12px", tabindex: "-1", class: "cell-title" }, cellTitle(cell)),
+    h("div", { class: "chips", role: "group", "aria-label": "Cells" }, cs.map(chip)),
+    h("p", { class: "note" }, LINES_NOTE),
+    h("div", { class: "cells-layout" },
+      h("aside", { class: "metrics", "aria-label": "Series" }, seriesPicks(ids, S.off, (off) => { S.off = off; commit(true); })),
+      h("div", {}, ...[cellCards(shown), cellTimeCharts(shown, ids, S.off)].filter(Boolean))),
+    overTimeLink(cell))];
+}
+
+function renderCellReps(m, cell, back) {
   const mm = cell.a && cell.b ? cellMetric(cell, m) : m;
   const j = judge(cell.a && cell.a[mm], cell.b && cell.b[mm], mm, certified(cell));
   const unit = DATA.metrics[m].unit;
@@ -627,7 +668,7 @@ function renderCell(m, cell) {
   };
   return [h("section", { class: "block", id: "cell" },
     back,
-    h("h2", { style: "margin-top: 12px", tabindex: "-1", class: "cell-title" }, [panelName(cell.row), shapeLabel(cell.shape)].join(" · ")),
+    h("h2", { style: "margin-top: 12px", tabindex: "-1", class: "cell-title" }, cellTitle(cell)),
     h("dl", { class: "kv" }, [
       ["Scenario", any.family], ["A", seriesLabel(S.a)], ["B", seriesLabel(S.b)], ["Command sent", any.command_line || "not recorded"],
       ...((names) => [cell.da && ["A server", keySettings(cell.da.run, names)], cell.db && ["B server", keySettings(cell.db.run, names)]].filter(Boolean))(
@@ -648,11 +689,12 @@ function renderCell(m, cell) {
     overTimeLink(cell),
     h("div", { class: "sides" }, side("A", S.a, cell.a, cell.ca, cell.da), side("B", S.b, cell.b, cell.cb, cell.db)))];
 }
-// both sides' cells in Cells over time, when either has per-second series
+// the same cells on the Cells over time page, which adds more runs of them; it takes the view's own state too
 function overTimeLink(cell) {
-  const sides = [[cell.da, cell.ca], [cell.db, cell.cb]].filter(([d, c]) => d && c);
-  if (!sides.some(([, c]) => hasSeries(c))) return null;
-  return h("p", {}, h("a", { href: cellsHref(sides.map(([d, c]) => cellKey(d.run.id, c.id))), target: "_self" }, "A and B over time, per second"));
+  const cs = overTimeCells(cell);
+  if (!cs.some((c) => hasSeries(c.cell))) return null;
+  const more = [...(S.off.size ? [["off", [...S.off].join(",")]] : []), ...[...S.hide].map((k) => ["hide", k])];
+  return h("p", {}, h("a", { href: cellsHref(cs.map((c) => c.key), more), target: "_self" }, "These cells in Cells over time, with other runs of them"));
 }
 
 // ---------- render ----------
@@ -728,6 +770,7 @@ async function compareState() {
 }
 
 let renders = 0;
+let shownCell = null; // the cell the view is already on, so only a new one takes the focus
 async function render() {
   const my = ++renders;
   renderPickers();
@@ -754,11 +797,15 @@ async function render() {
   renderBar(m);
   closeDrawer();
   if (S.cell) {
+    const fresh = shownCell !== S.cell;
+    shownCell = S.cell;
     out.replaceChildren(...renderCell(m, [...cells.values()].find((c) => c.hash === S.cell)).filter(Boolean));
-    const t = out.querySelector(".cell-title");
+    // the title takes the focus when the cell opens, not on the renders the view's own checkboxes make
+    const t = fresh && out.querySelector(".cell-title");
     if (t) t.focus({ preventScroll: true });
     return;
   }
+  shownCell = null;
   // the top: the comparison's title, what the link named that is gone, and the metric tabs; both runs' identity
   // and fingerprints close the page
   out.replaceChildren(...[h("section", { class: "block", id: "summary" },
