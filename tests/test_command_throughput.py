@@ -521,12 +521,12 @@ def test_remote_server_needs_a_password(monkeypatch, tmp_path, compile_with):
         matrix_runner.Runner(cfg, args)
 
 
-def test_server_args_reach_the_server_command(monkeypatch, tmp_path, compile_with):
+def _started_server(monkeypatch, tmp_path, compile_with, version_line):
+    """A runner whose server host answers --version with version_line, and the commands it ran."""
     import argparse
 
     monkeypatch.setenv(matrix_runner.PASSWORD_ENV, "pw")
     _, cfg = compile_with(tiny_profile())
-    assert cfg["server_args"] == ["--tcp-backlog", "65535", "--maxclients", "60000"]
     p = argparse.ArgumentParser()
     matrix_runner.add_arguments(p)
     args = p.parse_args(["--build", "a=1:/x"])
@@ -539,7 +539,10 @@ def test_server_args_reach_the_server_command(monkeypatch, tmp_path, compile_wit
 
         def check(self, cmd, timeout=120, stdin=None):
             seen.append(cmd)
-            return ""
+            return version_line if cmd.endswith(" --version") else ""
+
+        def run(self, cmd, timeout=120):
+            return 0, "", ""
 
     class FakeConn:
         def call(self, *a):
@@ -551,9 +554,108 @@ def test_server_args_reach_the_server_command(monkeypatch, tmp_path, compile_wit
     r.server = FakeHost()
     monkeypatch.setattr(r, "conn", lambda: FakeConn())
     monkeypatch.setattr(r, "pin_server", lambda cell: {})
-    cell = {"io_threads": 2, "cluster_mode": False}
-    r.start_server("/x/valkey-server", cell)
-    assert "--tcp-backlog 65535 --maxclients 60000" in seen[0]
+    return r, cfg, seen
+
+
+def test_server_args_reach_the_server_command(monkeypatch, tmp_path, compile_with):
+    r, cfg, seen = _started_server(
+        monkeypatch, tmp_path, compile_with, "Valkey server v=8.0.1 sha=00000000:0"
+    )
+    assert cfg["server_args"] == ["--tcp-backlog", "65535", "--maxclients", "60000"]
+    r.start_server("/x/valkey-server", {"io_threads": 2, "cluster_mode": False})
+    start = [c for c in seen if "--port" in c]
+    assert "--tcp-backlog 65535 --maxclients 60000" in start[0]
+
+
+@pytest.mark.parametrize(
+    "version_line, passed",
+    [
+        ("Valkey server v=7.2.8 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64", False),
+        ("Redis server v=7.2.4 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64", False),
+        ("Valkey server v=8.0.0 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64", True),
+        ("Valkey server v=8.1.3 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64", True),
+        ("Valkey server v=255.255.255 sha=1234abcd:1 malloc=libc bits=64", True),
+    ],
+)
+def test_max_new_connections_per_cycle_only_reaches_builds_that_know_it(
+    monkeypatch, tmp_path, compile_with, version_line, passed
+):
+    r, cfg, seen = _started_server(monkeypatch, tmp_path, compile_with, version_line)
+    assert cfg["server_args_since"] == {
+        "8.0": ["--max-new-connections-per-cycle", "1000"]
+    }
+    for _ in range(2):
+        r.start_server("/x/valkey-server", {"io_threads": 1, "cluster_mode": False})
+    start = [c for c in seen if "--port" in c]
+    assert len(start) == 2
+    assert all(("--max-new-connections-per-cycle 1000" in c) == passed for c in start)
+    # the version is read from the build, once per binary
+    assert seen.count("/x/valkey-server --version") == 1
+
+
+def test_a_build_whose_version_cannot_be_read_does_not_start(
+    monkeypatch, tmp_path, compile_with
+):
+    r, _, seen = _started_server(
+        monkeypatch, tmp_path, compile_with, "bash: no such file"
+    )
+    with pytest.raises(SystemExit, match="cannot read a server version"):
+        r.start_server("/x/valkey-server", {"io_threads": 1, "cluster_mode": False})
+    assert not [c for c in seen if "--port" in c]
+
+
+def test_versioned_args_apply_at_or_past_their_version():
+    since = {"8.0": ["--a", 1], "8.1": ["--b", "2"], "10.0": ["--c", "3"]}
+    assert matrix_runner.versioned_args(since, (7, 2)) == []
+    assert matrix_runner.versioned_args(since, (8, 0)) == ["--a", "1"]
+    assert matrix_runner.versioned_args(since, (9, 0)) == ["--a", "1", "--b", "2"]
+    assert matrix_runner.versioned_args(since, (10, 0))[-2:] == ["--c", "3"]
+
+
+@pytest.mark.parametrize(
+    "version_line, recorded",
+    [
+        (
+            "Valkey server v=8.0.1 sha=00000000:0",
+            {"max-new-connections-per-cycle": "1000"},
+        ),
+        ("Valkey server v=7.2.8 sha=00000000:0", {}),
+    ],
+)
+def test_max_new_connections_per_cycle_is_in_the_fingerprint_of_builds_given_it(
+    monkeypatch, tmp_path, compile_with, version_line, recorded
+):
+    """An 8.0 build's run records the setting in fingerprint.server_config, so its runs do not pair as
+    same-config with runs that started without it; a 7.2 build's runs are unchanged."""
+    r, _, _ = _started_server(monkeypatch, tmp_path, compile_with, version_line)
+    got = {}
+
+    class InfoConn:
+        def call(self, *a):
+            if a[0] == "INFO":
+                return "# Server\r\nvalkey_version:8.0.1\r\n"
+            keys = [
+                k for k in a[2:] if k in ("maxclients", "max-new-connections-per-cycle")
+            ]
+            got.setdefault("asked", set()).update(keys)
+            values = {"maxclients": "60000", "max-new-connections-per-cycle": "1000"}
+            if not recorded:
+                values.pop("max-new-connections-per-cycle")
+            return [x for k in keys if k in values for x in (k, values[k])]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(r, "conn", lambda: InfoConn())
+    monkeypatch.setattr(
+        matrix_runner.vpb_result, "server_build", lambda *a, **k: {"version": "x"}
+    )
+    _, conf = r.server_facts({"server_config": {}}, "a", "1", "/x/valkey-server")
+    assert conf["maxclients"] == "60000"
+    assert {
+        k: v for k, v in conf.items() if k == "max-new-connections-per-cycle"
+    } == recorded
+    assert ("max-new-connections-per-cycle" in got["asked"]) == bool(recorded)
 
 
 def _runner_with_plan(compile_with, monkeypatch, tmp_path, plan=None, recorded=None):

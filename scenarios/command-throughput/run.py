@@ -9,8 +9,9 @@ calls over the change in server_time_usec.
 A config is one cell, named by its id. ``template`` picks the command shape from shapes.json (``templates``), and
 the other fields are the parameters of shapes.json (``parameters``: meaning, type, unit and domain of each); the
 abstract ``base`` configs hold the values every cell starts from. ``test_name``, ``port``, ``server_args``,
-``gates`` and ``verdict`` are run-level: every config of one run has the same. A set (sets/<name>.json) lists
-cells in run order with the run's ``reps`` and the ``instance_shapes`` the runner checks the hosts against.
+``server_args_since``, ``gates`` and ``verdict`` are run-level: every config of one run has the same.
+``server_args_since`` maps a "major.minor" server version to start args only builds at or past it get, read from
+each build's ``--version``. A set (sets/<name>.json) lists cells in run order with the run's ``reps`` and the ``instance_shapes`` the runner checks the hosts against.
 
 Placeholders in a template's command: ``{key}``, ``{value}`` and the element named by the template (``{field}``
 or ``{member}``) are filled per cell and per generator; ``{name}`` for any parameter the template uses, plus the
@@ -39,7 +40,14 @@ PARAMETERS: Dict[str, Any] = _SHAPES["parameters"]
 TEMPLATES: Dict[str, Any] = _SHAPES["templates"]
 
 # Run-level fields: one value for every cell of a run.
-RUN_FIELDS = ("test_name", "port", "server_args", "gates", "verdict")
+RUN_FIELDS = (
+    "test_name",
+    "port",
+    "server_args",
+    "server_args_since",
+    "gates",
+    "verdict",
+)
 DEFAULTS: Dict[str, Any] = {}
 FIELDS = set(PARAMETERS) | {"template"} | set(RUN_FIELDS)
 
