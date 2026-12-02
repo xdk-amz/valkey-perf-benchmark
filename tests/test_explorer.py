@@ -1703,3 +1703,71 @@ def test_exact_values_keep_3_digits_for_units_that_are_not_counts():
         "bytes": "3,733,711 B",
         "ms": "0.159 ms",
     }
+
+
+@node
+def test_the_cell_view_lists_every_metric_in_groups(tmp_path):
+    d = copy.deepcopy(load(CI1))
+    extra = {
+        "phase_run_s": 61.234,
+        "phase_populate_s": 41.5,
+        "mem_values_pct_lo": 17.31,
+        "mem_load_mem_fragmentation_ratio": 1.0347,
+        "mem_run_used_memory": 1073741824.4,
+    }
+    for c in d["cells"]:
+        for r in c["runs"]:
+            r.update(extra)
+    # the definitions as the results repo's metrics.json gives them (this repo's copy may not have them yet)
+    p = tmp_path / "run.json"
+    p.write_text(json.dumps(schema.finish(d)))
+    unit = {
+        "phase_": "s",
+        "mem_values_pct": "%",
+        "mem_load_mem_fragmentation_ratio": "ratio",
+        "mem_run_": "B",
+    }
+    defs = {
+        k: {
+            "name": "Fragmentation ratio, after the load" if "ratio" in k else k,
+            "unit": next(u for pre, u in unit.items() if k.startswith(pre)),
+            "better": "lower",
+            "bar": [1, 1, "x"],
+        }
+        # defined in another order than the reps hold them: the view follows the definitions
+        for k in ["phase_populate_s", *[x for x in extra if x != "phase_populate_s"]]
+    }
+    define = f"Object.assign(DATA.metrics, {json.dumps(defs)}), "
+    q = {
+        "groups": f"({define}getRun('{CI1_ID}')).then((d) => {{ S = {{ s: 'continuous', r: '{CI1_ID}', m: 'tps', cell: '' }};"
+        " const run = runOf(d); const c = [...run.cells.values()][0];"
+        " return cellMetricGroups(run, c).map(([n, ms]) => [n, ms]); })",
+        "ratio": f"({define}getRun('{CI1_ID}')).then((d) => {{ S = {{ s: 'continuous', r: '{CI1_ID}', m: 'tps', cell: '' }};"
+        " const c = [...runOf(d).cells.values()][0];"
+        " return [exact(c.by.mem_load_mem_fragmentation_ratio.value, 'ratio'), mlabel('mem_load_mem_fragmentation_ratio')]; })",
+    }
+    got = harness("eval:single-run", q, p)
+    groups = dict((n, ms) for n, ms in got["groups"])
+    assert groups[None] == [
+        "ops",
+        "p50_ms",
+        "p99_ms",
+    ]  # the page's own metrics first, in their fixed order
+    assert groups["Phase times"] == [
+        "phase_populate_s",
+        "phase_run_s",
+    ]  # in metrics.json order
+    assert groups["Values in memory"] == ["mem_values_pct_lo"]
+    assert groups["INFO memory"] == [
+        "mem_load_mem_fragmentation_ratio",
+        "mem_run_used_memory",
+    ]
+    assert groups["Other"] == ["avg_ms", "p95_ms"]
+    assert list(groups) == [
+        None,
+        "Phase times",
+        "Values in memory",
+        "INFO memory",
+        "Other",
+    ]
+    assert got["ratio"] == ["1.03 ratio", "Fragmentation ratio, after the load (ratio)"]

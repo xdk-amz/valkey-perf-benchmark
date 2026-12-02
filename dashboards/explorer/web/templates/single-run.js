@@ -295,6 +295,17 @@ function renderRun(run) {
 }
 
 // ---------- cell detail ----------
+// Every metric a cell measured, as rows of the cell view: the page's metrics first, then the rest in groups by name,
+// each in the order metrics.json defines them, and what no group takes last.
+const METRIC_GROUPS = [["Phase times", /^phase_/], ["Values in memory", /^mem_values_pct/], ["INFO memory", /^mem_(load|run)_/]];
+function cellMetricGroups(run, cell) {
+  const fixed = run.metrics.filter((m) => cell.by[m]);
+  const rest = Object.keys(DATA.metrics).filter((m) => cell.by[m] && !fixed.includes(m));
+  const groups = METRIC_GROUPS.map(([name, re]) => [name, rest.filter((m) => re.test(m))]);
+  const grouped = new Set(groups.flatMap(([, ms]) => ms));
+  return [[null, fixed], ...groups, ["Other", rest.filter((m) => !grouped.has(m))]].filter(([, ms]) => ms.length);
+}
+
 function renderCell(run, cell) {
   const back = h("button", { type: "button", class: "back", onclick: () => { S.cell = ""; commit(); } }, "\u2190 Back to the run");
   if (!cell) return [back, h("p", {}, "This cell is not in the selected run.")];
@@ -316,13 +327,15 @@ function renderCell(run, cell) {
     h("div", { class: "scroll" }, h("table", {},
       h("thead", {}, h("tr", {}, ["Metric", "Median", "Valid reps", "Min", "Max", "CV"].map((x, i) => h("th", { scope: "col", class: i ? "num" : "",
         title: x === "CV" ? CV_TEXT : null }, x)))),
-      h("tbody", {}, ms.map((m) => {
-        const v = cell.by[m], u = DATA.metrics[m].unit, sp = v.spread;
-        return h("tr", {}, h("th", { scope: "row" }, mlabel(m)),
-          h("td", { class: "num" }, v.value == null ? `missing: ${v.missing}` : exact(v.value, u)), h("td", { class: "num" }, v.n),
-          h("td", { class: "num" }, sp ? exact(sp.min, u) : ""), h("td", { class: "num" }, sp ? exact(sp.max, u) : ""),
-          h("td", { class: "num" }, sp && sp.cv != null ? `${(sp.cv * 100).toFixed(1)}%` : ""));
-      })))),
+      cellMetricGroups(run, cell).map(([name, gms]) => h("tbody", {},
+        name ? h("tr", { class: "group" }, h("th", { scope: "colgroup", colspan: 6 }, name)) : null,
+        gms.map((m) => {
+          const v = cell.by[m], u = DATA.metrics[m].unit, sp = v.spread;
+          return h("tr", {}, h("th", { scope: "row" }, mlabel(m)),
+            h("td", { class: "num" }, v.value == null ? `missing: ${v.missing}` : exact(v.value, u)), h("td", { class: "num" }, v.n),
+            h("td", { class: "num" }, sp ? exact(sp.min, u) : ""), h("td", { class: "num" }, sp ? exact(sp.max, u) : ""),
+            h("td", { class: "num" }, sp && sp.cv != null ? `${(sp.cv * 100).toFixed(1)}%` : ""));
+        }))))),
     h("p", { class: "note" }, CV_TEXT),
     sessionsTable(cell.by[run.m] || cell.by[ms[0]]),
     c.missing ? h("p", { class: "note" }, `Missing: ${c.missing}`) : null,
