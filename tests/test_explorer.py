@@ -654,6 +654,7 @@ def test_a_metric_missing_on_either_side_is_no_data(tmp_path):
         "pass": 0,
         "exceed": 0,
         "few": 0,
+        "noisy": 0,
         "nodata": 72,
         "notOnBoth": 43,
     }
@@ -1771,3 +1772,107 @@ def test_the_cell_view_lists_every_metric_in_groups(tmp_path):
         "Other",
     ]
     assert got["ratio"] == ["1.03 ratio", "Fragmentation ratio, after the load (ratio)"]
+
+
+# ---------- ABA sessions ----------
+@node
+def test_aba_cell_matches_the_lineage_rule_on_its_own_cases():
+    cases = json.loads((FIX / "aba-cell-cases.json").read_text())["cases"]
+    q = {
+        str(
+            i
+        ): f"abaCell({json.dumps(c['runs'])}, {{ bothA: {json.dumps(c['both_a'])} }})"
+        for i, c in enumerate(cases)
+    }
+    got = harness("eval:compare", q, CI1)
+    for i, c in enumerate(cases):
+        g, want = got[str(i)], c["want"]
+        assert g["class"] == want["class"] and g["pairs"] == want["pairs"], c["name"]
+        assert g.get("note") == want.get("note"), c["name"]
+        for k in ("change_pct", "bar_pct", "gap", "spread_pct", "b_spread_pct"):
+            if k in want:
+                assert abs(g[k] - want[k]) < 1e-4, (c["name"], k, g[k], want[k])
+
+
+def aba_pair(doc, run_id, role, sessions, sha=None, data_set=None):
+    """A copy of a CI run as one side of ABA sessions: sessions is [(attempt suffix, [ops/s per run], start
+    minute)], A's runs at even slots and B's at odd ones, ids <group>.<k><suffix> as benchmark.py order_pairs.
+    """
+    d = copy.deepcopy(doc) if sha is None else as_build(doc, run_id, sha, 1.0)
+    d["run"]["id"] = run_id
+    if data_set:
+        d["run"]["data_set"] = data_set
+    for c in d["cells"]:
+        runs = []
+        for suffix, vals, minute in sessions:
+            for k, v in enumerate(vals):
+                slot = 2 * k + (0 if role == "A" else 1)
+                runs.append(
+                    cells.rep(
+                        len(runs) + 1,
+                        {"ops": v},
+                        pair=f"g1.{k + 1}{suffix}",
+                        t=f"2026-12-02T10:{minute + slot:02d}:00+00:00",
+                    )
+                )
+        c["runs"] = runs
+    return schema.finish(d)
+
+
+@node
+def test_aba_runs_are_judged_by_the_lineage_rule(tmp_path):
+    ci = load(CI1)
+    # A B A B A B A: A 500k, B 350k, about -30%, three B runs between A runs
+    a = aba_pair(ci, "aba-a", "A", [("", [5e5, 5.05e5, 5.02e5, 5.01e5], 0)])
+    b = aba_pair(ci, "aba-b", "B", [("", [3.5e5, 3.52e5, 3.49e5], 0)], sha="e" * 40)
+    # a first pass of 1 round and a rerun of 3: the rerun has the most pairs and decides
+    a2 = aba_pair(
+        ci,
+        "aba2-a",
+        "A",
+        [("", [5e5, 5e5], 0), (".a2", [5e5, 5.01e5, 5e5, 5.02e5], 20)],
+    )
+    b2 = aba_pair(
+        ci,
+        "aba2-b",
+        "B",
+        [("", [5.2e5], 0), (".a2", [4e5, 4.01e5, 4.02e5], 20)],
+        sha="e" * 40,
+    )
+    # an A-to-A spread past 5%: noisy
+    an = aba_pair(ci, "abn-a", "A", [("", [5e5, 5.4e5, 5e5], 0)])
+    bn = aba_pair(ci, "abn-b", "B", [("", [4e5, 4e5], 0)], sha="e" * 40)
+    # B A B A: in a certification a B run without an A run on both sides does not count
+    cert = "lineage-x-n1-certify-2026-12-02"
+    ac = aba_pair(ci, "abc-a", "B", [("", [5e5, 5e5], 0)], data_set=cert)
+    bc = aba_pair(ci, "abc-b", "A", [("", [4e5, 4e5], 0)], sha="e" * 40, data_set=cert)
+    files = write(tmp_path, a, b, a2, b2, an, bn, ac, bc)
+    got = harness(
+        "compare",
+        {
+            "aba": "#a=aba-a&b=aba-b",
+            "rerun": "#a=aba2-a&b=aba2-b",
+            "noisy": "#a=abn-a&b=abn-b",
+            "cert": "#a=abc-b&b=abc-a",
+        },
+        *files,
+    )
+    assert got["aba"]["m"] == "ops" and got["aba"]["counts"]["fail"] == 12
+    assert (
+        got["rerun"]["counts"]["fail"] == 12
+    )  # the rerun's -20%, not the first pass's +4%
+    assert got["noisy"]["counts"]["noisy"] == 12
+    # A runs at the odd slots here: B at 0 and 2 has an A after it only, so in a certification only the second counts
+    one = harness(
+        "eval:compare",
+        {
+            "j": "(async () => { S = parseHash('#a=abc-b&b=abc-a'); const st = await compareState();"
+            " const j = verdict([...st.cells.values()][0], st.m); return [j.status, j.aba.pairs, j.how]; })()",
+            "k": "(async () => { S = parseHash('#a=aba2-a&b=aba2-b'); const st = await compareState();"
+            " const c = [...st.cells.values()][0]; const j = verdict(c, st.m);"
+            " return [c.a.ops.session, j.aba.pairs, Math.round(j.pct)]; })()",
+        },
+        *files,
+    )
+    assert one["j"][:2] == ["exceed", 1] and one["j"][2].startswith("ABA, 1 B run")
+    assert one["k"] == ["g1.a2", 3, -20]

@@ -1,0 +1,1171 @@
+{
+ "note": "lineage_manager.verdict.aba_cell (lineage manager 2a54e4f) with pct 2, gap 5000, gap_kind ops, on each case's runs [role, ops/s] in run order; written by make_cases.py",
+ "cases": [
+  {
+   "name": "b-to-b noisy",
+   "both_a": false,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1100000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     990000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1100000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ]
+   ],
+   "want": {
+    "class": "noisy",
+    "change_pct": 10.0,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 11.1111,
+    "pairs": 3
+   }
+  },
+  {
+   "name": "b-to-b noisy",
+   "both_a": true,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1100000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     990000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1100000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ]
+   ],
+   "want": {
+    "class": "noisy",
+    "change_pct": 10.0,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 11.1111,
+    "pairs": 3
+   }
+  },
+  {
+   "name": "faster 10%",
+   "both_a": false,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1100000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1050000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1100000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ]
+   ],
+   "want": {
+    "class": "faster",
+    "change_pct": 10.0,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 4.7619,
+    "pairs": 3
+   }
+  },
+  {
+   "name": "faster 10%",
+   "both_a": true,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1100000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1050000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1100000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ]
+   ],
+   "want": {
+    "class": "faster",
+    "change_pct": 10.0,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 4.7619,
+    "pairs": 3
+   }
+  },
+  {
+   "name": "a-to-a 3% widens the b limit",
+   "both_a": false,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1100000.0
+    ],
+    [
+     "A",
+     1030000.0
+    ],
+    [
+     "B",
+     1040000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1100000.0
+    ],
+    [
+     "A",
+     1030000.0
+    ]
+   ],
+   "want": {
+    "class": "faster",
+    "change_pct": 8.3744,
+    "bar_pct": 3.0,
+    "gap": 5000.0,
+    "spread_pct": 3.0,
+    "b_spread_pct": 5.7692,
+    "pairs": 3
+   }
+  },
+  {
+   "name": "a-to-a 3% widens the b limit",
+   "both_a": true,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1100000.0
+    ],
+    [
+     "A",
+     1030000.0
+    ],
+    [
+     "B",
+     1040000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1100000.0
+    ],
+    [
+     "A",
+     1030000.0
+    ]
+   ],
+   "want": {
+    "class": "faster",
+    "change_pct": 8.3744,
+    "bar_pct": 3.0,
+    "gap": 5000.0,
+    "spread_pct": 3.0,
+    "b_spread_pct": 5.7692,
+    "pairs": 3
+   }
+  },
+  {
+   "name": "a-to-a 6% noisy",
+   "both_a": false,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     900000.0
+    ],
+    [
+     "A",
+     1060000.0
+    ]
+   ],
+   "want": {
+    "class": "noisy",
+    "change_pct": -12.6214,
+    "bar_pct": 6.0,
+    "gap": 5000.0,
+    "spread_pct": 6.0,
+    "b_spread_pct": 0.0,
+    "pairs": 1
+   }
+  },
+  {
+   "name": "a-to-a 6% noisy",
+   "both_a": true,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     900000.0
+    ],
+    [
+     "A",
+     1060000.0
+    ]
+   ],
+   "want": {
+    "class": "noisy",
+    "change_pct": -12.6214,
+    "bar_pct": 6.0,
+    "gap": 5000.0,
+    "spread_pct": 6.0,
+    "b_spread_pct": 0.0,
+    "pairs": 1
+   }
+  },
+  {
+   "name": "b unstable slower",
+   "both_a": false,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     800000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     750000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     800000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ]
+   ],
+   "want": {
+    "class": "slower",
+    "change_pct": -20.0,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 6.6667,
+    "pairs": 3,
+    "note": "B unstable"
+   }
+  },
+  {
+   "name": "b unstable slower",
+   "both_a": true,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     800000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     750000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     800000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ]
+   ],
+   "want": {
+    "class": "slower",
+    "change_pct": -20.0,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 6.6667,
+    "pairs": 3,
+    "note": "B unstable"
+   }
+  },
+  {
+   "name": "b unstable stall",
+   "both_a": false,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     920000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     700000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     920000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ]
+   ],
+   "want": {
+    "class": "slower",
+    "change_pct": -8.0,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 31.4286,
+    "pairs": 3,
+    "note": "B unstable"
+   }
+  },
+  {
+   "name": "b unstable stall",
+   "both_a": true,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     920000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     700000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     920000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ]
+   ],
+   "want": {
+    "class": "slower",
+    "change_pct": -8.0,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 31.4286,
+    "pairs": 3,
+    "note": "B unstable"
+   }
+  },
+  {
+   "name": "a-to-a 6% noisy whatever b does",
+   "both_a": false,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     800000.0
+    ],
+    [
+     "A",
+     1060000.0
+    ],
+    [
+     "B",
+     750000.0
+    ],
+    [
+     "A",
+     1060000.0
+    ]
+   ],
+   "want": {
+    "class": "noisy",
+    "change_pct": -25.7877,
+    "bar_pct": 6.0,
+    "gap": 5000.0,
+    "spread_pct": 6.0,
+    "b_spread_pct": 6.25,
+    "pairs": 2
+   }
+  },
+  {
+   "name": "a-to-a 6% noisy whatever b does",
+   "both_a": true,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     800000.0
+    ],
+    [
+     "A",
+     1060000.0
+    ],
+    [
+     "B",
+     750000.0
+    ],
+    [
+     "A",
+     1060000.0
+    ]
+   ],
+   "want": {
+    "class": "noisy",
+    "change_pct": -25.7877,
+    "bar_pct": 6.0,
+    "gap": 5000.0,
+    "spread_pct": 6.0,
+    "b_spread_pct": 6.25,
+    "pairs": 2
+   }
+  },
+  {
+   "name": "closing a lost",
+   "both_a": false,
+   "runs": [
+    [
+     "A",
+     100000.0
+    ],
+    [
+     "B",
+     94000.0
+    ]
+   ],
+   "want": {
+    "class": "slower",
+    "change_pct": -6.0,
+    "bar_pct": 2.0,
+    "gap": 1000.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 0.0,
+    "pairs": 1
+   }
+  },
+  {
+   "name": "closing a lost",
+   "both_a": true,
+   "runs": [
+    [
+     "A",
+     100000.0
+    ],
+    [
+     "B",
+     94000.0
+    ]
+   ],
+   "want": {
+    "class": "missing",
+    "pairs": 0
+   }
+  },
+  {
+   "name": "opening a lost",
+   "both_a": false,
+   "runs": [
+    [
+     "B",
+     94000.0
+    ],
+    [
+     "A",
+     100000.0
+    ]
+   ],
+   "want": {
+    "class": "slower",
+    "change_pct": -6.0,
+    "bar_pct": 2.0,
+    "gap": 1000.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 0.0,
+    "pairs": 1
+   }
+  },
+  {
+   "name": "opening a lost",
+   "both_a": true,
+   "runs": [
+    [
+     "B",
+     94000.0
+    ],
+    [
+     "A",
+     100000.0
+    ]
+   ],
+   "want": {
+    "class": "missing",
+    "pairs": 0
+   }
+  },
+  {
+   "name": "both a",
+   "both_a": false,
+   "runs": [
+    [
+     "A",
+     100000.0
+    ],
+    [
+     "B",
+     94000.0
+    ],
+    [
+     "A",
+     100000.0
+    ]
+   ],
+   "want": {
+    "class": "slower",
+    "change_pct": -6.0,
+    "bar_pct": 2.0,
+    "gap": 1000.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 0.0,
+    "pairs": 1
+   }
+  },
+  {
+   "name": "both a",
+   "both_a": true,
+   "runs": [
+    [
+     "A",
+     100000.0
+    ],
+    [
+     "B",
+     94000.0
+    ],
+    [
+     "A",
+     100000.0
+    ]
+   ],
+   "want": {
+    "class": "slower",
+    "change_pct": -6.0,
+    "bar_pct": 2.0,
+    "gap": 1000.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 0.0,
+    "pairs": 1
+   }
+  },
+  {
+   "name": "exactly on the spread bar",
+   "both_a": false,
+   "runs": [
+    [
+     "A",
+     40000.0
+    ],
+    [
+     "B",
+     41512.5
+    ],
+    [
+     "A",
+     41000.0
+    ]
+   ],
+   "want": {
+    "class": "tie",
+    "change_pct": 2.5,
+    "bar_pct": 2.5,
+    "gap": 405.0,
+    "spread_pct": 2.5,
+    "b_spread_pct": 0.0,
+    "pairs": 1
+   }
+  },
+  {
+   "name": "exactly on the spread bar",
+   "both_a": true,
+   "runs": [
+    [
+     "A",
+     40000.0
+    ],
+    [
+     "B",
+     41512.5
+    ],
+    [
+     "A",
+     41000.0
+    ]
+   ],
+   "want": {
+    "class": "tie",
+    "change_pct": 2.5,
+    "bar_pct": 2.5,
+    "gap": 405.0,
+    "spread_pct": 2.5,
+    "b_spread_pct": 0.0,
+    "pairs": 1
+   }
+  },
+  {
+   "name": "absolute part: 1% of a small rate",
+   "both_a": false,
+   "runs": [
+    [
+     "A",
+     37700.0
+    ],
+    [
+     "B",
+     38600.0
+    ],
+    [
+     "A",
+     37700.0
+    ],
+    [
+     "B",
+     38600.0
+    ],
+    [
+     "A",
+     37700.0
+    ]
+   ],
+   "want": {
+    "class": "faster",
+    "change_pct": 2.3873,
+    "bar_pct": 2.0,
+    "gap": 377.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 0.0,
+    "pairs": 2
+   }
+  },
+  {
+   "name": "absolute part: 1% of a small rate",
+   "both_a": true,
+   "runs": [
+    [
+     "A",
+     37700.0
+    ],
+    [
+     "B",
+     38600.0
+    ],
+    [
+     "A",
+     37700.0
+    ],
+    [
+     "B",
+     38600.0
+    ],
+    [
+     "A",
+     37700.0
+    ]
+   ],
+   "want": {
+    "class": "faster",
+    "change_pct": 2.3873,
+    "bar_pct": 2.0,
+    "gap": 377.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 0.0,
+    "pairs": 2
+   }
+  },
+  {
+   "name": "absolute part: under 5k on a big rate",
+   "both_a": false,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1004500.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1004500.0
+    ],
+    [
+     "A",
+     1000000.0
+    ]
+   ],
+   "want": {
+    "class": "tie",
+    "change_pct": 0.45,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 0.0,
+    "pairs": 2
+   }
+  },
+  {
+   "name": "absolute part: under 5k on a big rate",
+   "both_a": true,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1004500.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1004500.0
+    ],
+    [
+     "A",
+     1000000.0
+    ]
+   ],
+   "want": {
+    "class": "tie",
+    "change_pct": 0.45,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 0.0,
+    "pairs": 2
+   }
+  },
+  {
+   "name": "slower 3 rounds",
+   "both_a": false,
+   "runs": [
+    [
+     "A",
+     500000.0
+    ],
+    [
+     "B",
+     350000.0
+    ],
+    [
+     "A",
+     505000.0
+    ],
+    [
+     "B",
+     352000.0
+    ],
+    [
+     "A",
+     502000.0
+    ],
+    [
+     "B",
+     349000.0
+    ],
+    [
+     "A",
+     501000.0
+    ]
+   ],
+   "want": {
+    "class": "slower",
+    "change_pct": -30.3483,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 1.0,
+    "b_spread_pct": 0.8523,
+    "pairs": 3
+   }
+  },
+  {
+   "name": "slower 3 rounds",
+   "both_a": true,
+   "runs": [
+    [
+     "A",
+     500000.0
+    ],
+    [
+     "B",
+     350000.0
+    ],
+    [
+     "A",
+     505000.0
+    ],
+    [
+     "B",
+     352000.0
+    ],
+    [
+     "A",
+     502000.0
+    ],
+    [
+     "B",
+     349000.0
+    ],
+    [
+     "A",
+     501000.0
+    ]
+   ],
+   "want": {
+    "class": "slower",
+    "change_pct": -30.3483,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 1.0,
+    "b_spread_pct": 0.8523,
+    "pairs": 3
+   }
+  },
+  {
+   "name": "tie",
+   "both_a": false,
+   "runs": [
+    [
+     "A",
+     500000.0
+    ],
+    [
+     "B",
+     502000.0
+    ],
+    [
+     "A",
+     501000.0
+    ],
+    [
+     "B",
+     499000.0
+    ],
+    [
+     "A",
+     500000.0
+    ],
+    [
+     "B",
+     501000.0
+    ],
+    [
+     "A",
+     502000.0
+    ]
+   ],
+   "want": {
+    "class": "tie",
+    "change_pct": 0.0,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 0.4,
+    "b_spread_pct": 0.5976,
+    "pairs": 3
+   }
+  },
+  {
+   "name": "tie",
+   "both_a": true,
+   "runs": [
+    [
+     "A",
+     500000.0
+    ],
+    [
+     "B",
+     502000.0
+    ],
+    [
+     "A",
+     501000.0
+    ],
+    [
+     "B",
+     499000.0
+    ],
+    [
+     "A",
+     500000.0
+    ],
+    [
+     "B",
+     501000.0
+    ],
+    [
+     "A",
+     502000.0
+    ]
+   ],
+   "want": {
+    "class": "tie",
+    "change_pct": 0.0,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 0.4,
+    "b_spread_pct": 0.5976,
+    "pairs": 3
+   }
+  },
+  {
+   "name": "invalid rep skipped",
+   "both_a": false,
+   "runs": [
+    [
+     "A",
+     500000.0
+    ],
+    [
+     "B",
+     null
+    ],
+    [
+     "A",
+     501000.0
+    ],
+    [
+     "B",
+     400000.0
+    ],
+    [
+     "A",
+     500000.0
+    ]
+   ],
+   "want": {
+    "class": "slower",
+    "change_pct": -20.0799,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 0.2,
+    "b_spread_pct": 0.0,
+    "pairs": 1
+   }
+  },
+  {
+   "name": "invalid rep skipped",
+   "both_a": true,
+   "runs": [
+    [
+     "A",
+     500000.0
+    ],
+    [
+     "B",
+     null
+    ],
+    [
+     "A",
+     501000.0
+    ],
+    [
+     "B",
+     400000.0
+    ],
+    [
+     "A",
+     500000.0
+    ]
+   ],
+   "want": {
+    "class": "slower",
+    "change_pct": -20.0799,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 0.2,
+    "b_spread_pct": 0.0,
+    "pairs": 1
+   }
+  },
+  {
+   "name": "no b",
+   "both_a": false,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ]
+   ],
+   "want": {
+    "class": "missing",
+    "pairs": 0
+   }
+  },
+  {
+   "name": "no b",
+   "both_a": true,
+   "runs": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ]
+   ],
+   "want": {
+    "class": "missing",
+    "pairs": 0
+   }
+  }
+ ]
+}

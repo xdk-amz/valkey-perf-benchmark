@@ -12,7 +12,9 @@ svg.dots .cband { fill: var(--cband); stroke: var(--cband-edge); stroke-width: 0
 svg.dots .pair { fill: var(--pairdot); fill-opacity: 0.65; }
 svg.dots .med { stroke: var(--paper); stroke-width: 1; }
 svg.dots .med.fail { fill: var(--worse); } svg.dots .med.exceed { fill: var(--better); } svg.dots .med.pass { fill: var(--inside); }
-svg.dots .med.few { fill: var(--paper); stroke: var(--ink-2); stroke-width: 1.2; }
+svg.dots .med.few, svg.dots .med.noisy { fill: var(--paper); stroke: var(--ink-2); stroke-width: 1.2; }
+svg.dots .val.noisy { fill: var(--ink-2); font-style: italic; }
+td.v-noisy { color: var(--ink-2); font-style: italic; }
 svg.dots .val.few { fill: var(--ink-2); font-style: italic; }
 td.v-few { color: var(--ink-2); font-style: italic; }
 .legend .sw.few { width: 9px; height: 9px; transform: rotate(45deg); border: 1.2px solid var(--ink-2); background: var(--paper); }

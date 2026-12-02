@@ -179,6 +179,17 @@ function setupsOf(docs) {
     ...docs.b.filter((_, j) => !usedB.has(j)).map((d) => ({ a: null, b: d }))];
 }
 
+// how many pairs two cells' reps make in one session: B reps with an A rep in the session (ABA ids), else reps of
+// B whose pair id A also has
+function sessionPairs(ca, cb, s) {
+  const of = (c) => c.runs.filter((r) => r.ok && sessionOf(r.pair) === s);
+  const a = of(ca), b = of(cb);
+  if (!a.length) return 0;
+  if ([...a, ...b].every((r) => r.pair && ABA_PAIR.test(r.pair))) return b.length;
+  const ids = new Set(a.map((r) => r.pair));
+  return b.filter((r) => ids.has(r.pair)).length;
+}
+
 function cellsOf(docs, setups = setupsOf(docs)) {
   // runs of one build that hold the same cell on two setups (CI at io-threads 1 and 9) keep their rows apart
   const split = [...new Set([...splitFields(docs.a, S.a.f), ...splitFields(docs.b, S.b.f)])];
@@ -208,7 +219,9 @@ function cellsOf(docs, setups = setupsOf(docs)) {
   for (const y of cells.values()) {
     if (!y.ca || !y.cb) continue;
     const sb = cellSessions(y.cb), shared = cellSessions(y.ca).filter((s) => sb.includes(s));
-    if (shared.length) { y.a = cellView(y.ca, shared[0]); y.b = cellView(y.cb, shared[0]); }
+    const pairsIn = (s) => sessionPairs(y.ca, y.cb, s);
+    const best = shared.reduce((x, s) => (x === null || pairsIn(s) >= pairsIn(x) ? s : x), null);
+    if (best !== null) { y.a = cellView(y.ca, best); y.b = cellView(y.cb, best); }
   }
   // The row a page shows is the command and what varies; only cells that would share a row and shape add what
   // tells them apart: the short setup label among those cells' setups, then the data set, then the run, then the
@@ -231,7 +244,85 @@ function cellsOf(docs, setups = setupsOf(docs)) {
 // per call for throughput, else in the metric's own unit) and in its direction (better: higher or lower): paired
 // reps when they share pair ids, else the medians with non-overlapping ranges. A side without the metric is
 // "no data".
-function judge(ra, rb, m) {
+// ---------- ABA ----------
+// A session of two builds run interleaved on one host, one cell at a time (VPB's --order aba): each B run between
+// A runs, its reps' pair ids <group>.<k> with an attempt suffix .a<n> on a rerun (benchmark.py order_pairs). Such a
+// cell is judged by the lineage manager's ABA rule, lineage_manager.verdict.aba_cell, ported here as abaCell and
+// tested against that function's own results (tests/fixtures/explorer/aba-cell-cases.json).
+const ABA_PAIR = /\.\d+(?:\.a\d+)?$/;
+const ABA_NOISY_PCT = 5, ABA_ABS_REL = 0.01;
+const round = (x, d) => Math.round(x * 10 ** d) / 10 ** d;
+// the A-to-A spread: the largest |A(i+1) / A(i) - 1| between consecutive A runs in run order (0 with fewer than 2)
+const abaSpread = (vs) => vs.slice(1).reduce((mx, b, i) => (vs[i] ? Math.max(mx, Math.abs(b / vs[i] - 1)) : mx), 0);
+// runs: [[role "A" or "B", value or null], ...] in run order. Each B run against the mean of its nearest A run on
+// each side (one at the ends); change = median of those deltas, diff = median of the differences. Bar = max(pct,
+// the A-to-A spread); the change must also pass the absolute part: gapKind "ops", min(gap, 1% of the median A
+// run); else gap as given. Noisy: A-to-A spread above 5%, or B-to-B spread above max(5%, 2 x A-to-A) unless every
+// delta is past the bar one way (then note "B unstable"). bothA: a B run counts only between two A runs.
+function abaCell(runs, { pct = 2, gap = 5000, gapKind = "ops", bothA = false } = {}) {
+  const ai = runs.map(([r, v], i) => (r === "A" && v ? i : -1)).filter((i) => i >= 0);
+  let bi = runs.map(([r, v], i) => (r !== "A" && v ? i : -1)).filter((i) => i >= 0);
+  if (bothA) bi = bi.filter((i) => ai.some((j) => j < i) && ai.some((j) => j > i));
+  if (!ai.length || !bi.length) return { class: "missing", pairs: ai.length ? bi.length : 0 };
+  const av = ai.map((i) => runs[i][1]);
+  const sp = abaSpread(av), bsp = abaSpread(bi.map((i) => runs[i][1]));
+  const deltas = [], diffs = [], refs = [];
+  for (const i of bi) {
+    const before = ai.filter((j) => j < i).pop(), after = ai.find((j) => j > i);
+    const nb = [before, after].filter((j) => j !== undefined).map((j) => runs[j][1]);
+    const ref = nb.reduce((a, b) => a + b, 0) / nb.length, v = runs[i][1];
+    deltas.push(v / ref - 1); diffs.push(v - ref); refs.push(ref);
+  }
+  const ch = median(deltas), diff = median(diffs);
+  const bar = round(Math.max(pct / 100, sp), 12);
+  const g = gapKind === "ops" ? Math.min(gap, ABA_ABS_REL * median(av)) : gap;
+  const out = { change_pct: round(ch * 100, 4), change: ch, diff, bar_pct: round(bar * 100, 4), bar, gap: g,
+    spread_pct: round(sp * 100, 4), b_spread_pct: round(bsp * 100, 4), pairs: deltas.length, deltas, refs,
+    values: bi.map((i) => runs[i][1]) };
+  if (round(sp * 100, 9) > ABA_NOISY_PCT) return { ...out, class: "noisy" };
+  if (round(bsp, 12) > Math.max(ABA_NOISY_PCT / 100, 2 * sp)) {
+    const rd = deltas.map((d) => round(d, 12));
+    if (!(rd.every((d) => d < -bar) || rd.every((d) => d > bar))) return { ...out, class: "noisy" };
+    out.note = "B unstable";
+  }
+  const over = Math.abs(diff) > g, c = round(ch, 12); // exactly on the bar is inside it
+  return { ...out, class: over && c > bar ? "faster" : over && c < -bar ? "slower" : "tie" };
+}
+// A and B of one cell are an ABA session: every rep of both in one session, with ABA pair ids and its start time,
+// and no A rep starting when a B rep does (one build at a time)
+function abaSession(ra, rb) {
+  const xs = [...ra.runs, ...rb.runs];
+  if (!ra.runs.length || !rb.runs.length || ra.session == null || ra.session !== rb.session) return false;
+  if (!xs.every((x) => x.p && ABA_PAIR.test(x.p) && when(x.t))) return false;
+  const ta = new Set(ra.runs.map((x) => when(x.t)));
+  return !rb.runs.some((x) => ta.has(when(x.t)));
+}
+// B against A on an ABA session by abaCell, in the metric's direction: throughput with the lineage bar (the bar's
+// % and min(5,000 ops/s, 1% of A)), any other metric with the bar's % and its absolute part in the metric's unit.
+// In a certification (a lineage-<lineage>-<node>-certify-<date> data set) a B run counts only between two A runs.
+const CERTIFY = /^lineage-.+-certify-\d{4}-\d\d-\d\d$/;
+function judgeAba(ra, rb, m, bothA) {
+  const md = DATA.metrics[m], [relBar, absBar] = S.bar, perCall = md.unit === "ops/s";
+  const runs = [...ra.runs.map((x) => ["A", x, x.t]), ...rb.runs.map((x) => ["B", x, x.t])].sort((p, q) => when(p[2]) - when(q[2]))
+    .map(([r, x]) => [r, ok(x) && x.v ? x.v : null]);
+  const c = abaCell(runs, perCall ? { pct: relBar, bothA } : { pct: relBar, gap: absBar, gapKind: "unit", bothA });
+  const how = `ABA, ${c.pairs || 0} B ${c.pairs === 1 ? "run" : "runs"} against their neighbouring A runs` +
+    (c.spread_pct != null ? `, A-to-A spread ${c.spread_pct.toFixed(1)}%` : "");
+  if (c.class === "missing") return { status: "few", pairs: [], ratios: [], how, why: "ABA: no B run with an A run beside it", aba: c };
+  const up = c.class === "faster", down = c.class === "slower";
+  const worse = md.better === "higher" ? down : up;
+  const ref = median(c.refs), b = c.values;
+  const bandRel = Math.max(c.bar, c.gap / ref);
+  return { status: c.class === "noisy" ? "noisy" : up || down ? (worse ? "fail" : "exceed") : "pass",
+    pct: c.change * 100, dabs: perCall ? median(b.map((v, i) => 1e9 / v - 1e9 / c.refs[i])) : c.diff,
+    pairs: b.map((v, i) => ({ p: `B ${i + 1}`, a: c.refs[i], b: v })), ratios: c.deltas.map((d) => 1 + d),
+    band: [Math.max(0.01, 1 - bandRel), 1 + bandRel], how, a: ra.value, b: rb.value, na: ra.n, nb: rb.n, aba: c,
+    why: c.class === "noisy" ? `noisy: A-to-A spread ${c.spread_pct}%, B-to-B ${c.b_spread_pct}% (above 5%, or B above max(5%, 2 x A-to-A))`
+      : c.note ? `${STATUS_TEXT[up || down ? (worse ? "fail" : "exceed") : "pass"]}, B unstable` : null };
+}
+
+function judge(ra, rb, m, bothA = false) {
+  if (ra && rb && ra.value != null && rb.value != null && abaSession(ra, rb)) return judgeAba(ra, rb, m, bothA);
   if (!ra || !rb || ra.value == null || rb.value == null) {
     const side = !ra || ra.value == null ? "A" : "B";
     const r = side === "A" ? ra : rb;
@@ -279,11 +370,12 @@ function judge(ra, rb, m) {
 }
 const MIN_REPS = 5;
 // a judged cell, or one with a change but too few reps to judge: both have a change to draw
-const compared = (j) => ["pass", "fail", "exceed", "few"].includes(j.status);
+const compared = (j) => ["pass", "fail", "exceed", "few", "noisy"].includes(j.status) && j.pct != null;
 // The metric a cell is judged on: the tab's, except that TPS takes both sides' client rate where the two do not
 // both have the server-side one (a cell the server rate was not sampled for), so such a cell is still judged.
 const cellMetric = (c, m) => (m === "server_ops" && !(c.a.server_ops && c.b.server_ops) && c.a.ops && c.b.ops ? "ops" : m);
-const verdict = (c, m) => { const mm = cellMetric(c, m); return { ...judge(c.a[mm], c.b[mm], mm), metric: mm }; };
+const certified = (c) => !!(c.da && c.db && CERTIFY.test(c.da.run.data_set) && CERTIFY.test(c.db.run.data_set));
+const verdict = (c, m) => { const mm = cellMetric(c, m); return { ...judge(c.a[mm], c.b[mm], mm, certified(c)), metric: mm }; };
 
 // ---------- formatting ----------
 const pctText = (v) => `${v >= 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(1)}%`;
@@ -300,7 +392,7 @@ function absText(m, v) {
   if (u === "ms") return `${sign(v)}${a < 1 ? `${+(a * 1000).toPrecision(3)} µs` : `${+a.toPrecision(3)} ms`}`;
   return `${sign(v)}${+a.toPrecision(3)} ${u}`;
 }
-const STATUS_TEXT = { fail: "Fail", exceed: "Exceed", pass: "Pass", few: "Too few reps", nodata: "no data" };
+const STATUS_TEXT = { fail: "Fail", exceed: "Exceed", pass: "Pass", few: "Too few reps", noisy: "Noisy", nodata: "no data" };
 
 // ---------- panels (the #4959 report's per-command panels) ----------
 const TICKS = [-75, -50, -25, -10, -5, -2, 0, 2, 5, 10, 25, 50, 100, 200, 300];
@@ -424,7 +516,7 @@ function tally(cells, m) {
     h("p", { class: "empty" }, "A and B have no cell in common, so there is nothing to judge. The cells each one has are listed below."));
   const js = both.map((c) => verdict(c, m));
   const t = Object.fromEntries(Object.keys(STATUS_TEXT).map((s) => [s, js.filter((j) => j.status === s).length]));
-  const cols = [["fail", "Fail"], ["pass", "Pass"], ["exceed", "Exceed"], ...(t.few ? [["few", "Too few reps"]] : []), ...(t.nodata ? [["nodata", "No data"]] : [])];
+  const cols = [["fail", "Fail"], ["pass", "Pass"], ["exceed", "Exceed"], ...(t.few ? [["few", "Too few reps"]] : []), ...(t.noisy ? [["noisy", "Noisy"]] : []), ...(t.nodata ? [["nodata", "No data"]] : [])];
   return h("section", { class: "block", id: "tally" },
     h("table", { class: "coverage tally" },
       h("thead", {}, h("tr", {}, h("td", {}), cols.map(([, x]) => h("th", { scope: "col", class: "num" }, x)))),
@@ -490,7 +582,7 @@ function renderCell(m, cell) {
   const back = h("button", { type: "button", class: "back", onclick: () => { S.cell = ""; commit(); } }, "\u2190 Back to the comparison");
   if (!cell) return [back, h("p", {}, "This cell is not in the selected series.")];
   const mm = cell.a && cell.b ? cellMetric(cell, m) : m;
-  const j = judge(cell.a && cell.a[mm], cell.b && cell.b[mm], mm);
+  const j = judge(cell.a && cell.a[mm], cell.b && cell.b[mm], mm, certified(cell));
   const unit = DATA.metrics[m].unit;
   const any = cell.cb || cell.ca;
   const side = (name, st, by, c, doc) => {
