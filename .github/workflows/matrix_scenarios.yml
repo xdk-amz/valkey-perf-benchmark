@@ -104,7 +104,7 @@ jobs:
       - name: Build
         run: |
           for b in baseline candidate; do
-            make -C "valkey-$b" -j"$(nproc)" valkey-server valkey-cli valkey-benchmark
+            make -C "valkey-$b" -j"$(nproc)"
             echo "SHA_${b^^}=$(git -C "valkey-$b" rev-parse HEAD)" >> "$GITHUB_ENV"
           done
           (cd memtier && autoreconf -ivf && ./configure && make -j"$(nproc)")
