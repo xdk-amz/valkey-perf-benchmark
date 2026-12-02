@@ -47,6 +47,7 @@ DEFAULTS: Dict[str, Any] = {
 
 FIELDS = set(DEFAULTS) | {
     "extends",
+    "abstract",
     "description",
     "ops",
     "duration",
@@ -73,6 +74,9 @@ FIELDS = set(DEFAULTS) | {
     "spill_command",
 }
 
+# Fields every scenario takes, whatever its own defaults.
+COMMON_FIELDS = {"extends", "abstract", "description", "sweep"}
+
 DATATYPES = ("string", "hash", "list", "set", "zset", "stream")
 TIERING_PREFIX = "ext-storage-"
 # The probe's answer: a build that has these settings can tier.
@@ -88,8 +92,13 @@ def scenario_names() -> List[str]:
     return sorted(p.parent.name for p in ROOT.glob("*/run.py"))
 
 
+_RUNNERS: Dict[str, Any] = {}
+
+
 def runner(scenario: str):
-    """The scenario's run.py as a module."""
+    """The scenario's run.py as a module (loaded once)."""
+    if scenario in _RUNNERS:
+        return _RUNNERS[scenario]
     path = ROOT / scenario / "run.py"
     if not NAME.match(scenario) or not path.is_file():
         raise SystemExit(
@@ -100,7 +109,26 @@ def runner(scenario: str):
     )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    _RUNNERS[scenario] = mod
     return mod
+
+
+def defaults(scenario: str) -> Dict[str, Any]:
+    """The values every config of the scenario starts from: its run.py's DEFAULTS, else this module's."""
+    return getattr(runner(scenario), "DEFAULTS", DEFAULTS)
+
+
+def fields(scenario: str) -> set:
+    """The config fields a scenario takes: its defaults, the common fields, and its run.py's FIELDS."""
+    extra = set(getattr(runner(scenario), "FIELDS", ()))
+    if hasattr(runner(scenario), "DEFAULTS"):
+        return set(defaults(scenario)) | extra | COMMON_FIELDS
+    return FIELDS | extra
+
+
+def engine(scenario: str) -> str:
+    """What runs the scenario: "benchmark" (benchmark.py's runner, one host) or "window" (matrix_runner.py)."""
+    return getattr(runner(scenario), "ENGINE", "benchmark")
 
 
 def config_names(scenario: str) -> List[str]:
@@ -114,15 +142,16 @@ def _read(scenario: str, name: str) -> Dict[str, Any]:
             f"{scenario} has no config {name!r}; configs: {', '.join(config_names(scenario))}"
         )
     doc = json.loads(path.read_text())
-    unknown = set(doc) - FIELDS
+    unknown = set(doc) - fields(scenario)
     if unknown:
         raise ValueError(f"{path.name}: unknown fields {', '.join(sorted(unknown))}")
     return doc
 
 
 def load(scenario: str, name: str) -> Dict[str, Any]:
-    """A config with its extends chain applied over DEFAULTS. Adds ``name`` and ``root``, the config at the
-    top of its chain: configs with one root share a data set and are legs of one cell.
+    """A config with its extends chain applied over the scenario's defaults. Adds ``name`` and ``root``, the
+    top of its chain that is not ``abstract``: configs with one root share a data set and are legs of one cell.
+    An abstract config is a base other configs extend; it does not run and is no cell's root.
     """
     chain, names = [], []
     cur: Optional[str] = name
@@ -133,25 +162,70 @@ def load(scenario: str, name: str) -> Dict[str, Any]:
         doc = _read(scenario, cur)
         chain.append(doc)
         cur = doc.get("extends")
-    cfg = copy.deepcopy(DEFAULTS)
+    if chain[0].get("abstract"):
+        raise ValueError(
+            f"{scenario}/{name} is a base for other configs and does not run"
+        )
+    cfg = copy.deepcopy(defaults(scenario))
     for doc in reversed(chain):
         for k, v in doc.items():
             if k == "server" and v is not None:
-                cfg["server"] = {**cfg["server"], **v}
+                cfg["server"] = {**cfg.get("server", {}), **v}
             else:
                 cfg[k] = copy.deepcopy(v)
     cfg.pop("extends", None)
+    cfg.pop("abstract", None)
     cfg["name"] = name
-    cfg["root"] = names[-1]
-    if cfg["datatype"] not in DATATYPES:
-        raise ValueError(f"{scenario}/{name}: datatype must be one of {DATATYPES}")
-    if cfg["access_pattern"] not in ("uniform", "zipfian"):
-        raise ValueError(
-            f"{scenario}/{name}: access_pattern must be uniform or zipfian"
-        )
-    if cfg.get("ops") and cfg.get("duration"):
-        raise ValueError(f"{scenario}/{name}: set ops or duration, not both")
+    cfg["root"] = [n for n, d in zip(names, chain) if not d.get("abstract")][-1]
+    check = getattr(runner(scenario), "check", _check)
+    check(cfg, f"{scenario}/{name}")
     return cfg
+
+
+def _check(cfg: Dict[str, Any], where: str) -> None:
+    if cfg["datatype"] not in DATATYPES:
+        raise ValueError(f"{where}: datatype must be one of {DATATYPES}")
+    if cfg["access_pattern"] not in ("uniform", "zipfian"):
+        raise ValueError(f"{where}: access_pattern must be uniform or zipfian")
+    if cfg.get("ops") and cfg.get("duration"):
+        raise ValueError(f"{where}: set ops or duration, not both")
+
+
+def set_names(scenario: str) -> List[str]:
+    return sorted(p.stem for p in (ROOT / scenario / "sets").glob("*.json"))
+
+
+def load_set(scenario: str, name: str) -> Dict[str, Any]:
+    """A named list of the scenario's configs, scenarios/<scenario>/sets/<name>.json: ``configs`` in run
+    order, and the run settings the set is meant for (such as ``reps`` and ``instance_shapes``).
+    """
+    path = ROOT / scenario / "sets" / f"{name}.json"
+    if not NAME.match(name) or not path.is_file():
+        raise SystemExit(
+            f"{scenario} has no set {name!r}; sets: {', '.join(set_names(scenario)) or 'none'}"
+        )
+    doc = json.loads(path.read_text())
+    if not isinstance(doc.get("configs"), list) or not doc["configs"]:
+        raise ValueError(f"{path.name}: 'configs' must be a non-empty list")
+    return dict(doc, name=name)
+
+
+def config_list(scenario: str, spec: str) -> Tuple[List[str], Optional[Dict[str, Any]]]:
+    """The config names of a --config value (comma-separated names, and @<set> for a set's configs in its
+    order), and the set when the value is one set alone."""
+    names: List[str] = []
+    one_set = None
+    parts = [p.strip() for p in spec.split(",") if p.strip()]
+    for part in parts:
+        if part.startswith("@"):
+            s = load_set(scenario, part[1:])
+            names += s["configs"]
+            one_set = s if len(parts) == 1 else None
+        else:
+            names.append(part)
+    if len(set(names)) != len(names):
+        raise ValueError(f"--config {spec!r} names a config twice")
+    return names, one_set
 
 
 def expand(cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -170,6 +244,19 @@ def expand(cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
             f"{n.replace('_', '-')}-{v}" for n, v in zip(names, values)
         )
         out.append(sized(c))
+    return out
+
+
+def deep_merge(base: Any, override: Any) -> Any:
+    """Merge ``override`` into ``base``: objects key by key, null deletes."""
+    if not isinstance(base, dict) or not isinstance(override, dict):
+        return copy.deepcopy(override)
+    out = copy.deepcopy(base)
+    for key, value in override.items():
+        if value is None:
+            out.pop(key, None)
+        else:
+            out[key] = deep_merge(out.get(key), value)
     return out
 
 
@@ -207,8 +294,8 @@ def sized(cfg: Dict[str, Any]) -> Dict[str, Any]:
     overhead = int(c.get("overhead_mb", 20)) << 20
     if c.get("dataset_bytes"):
         c["keyspace"] = max(1, int(c["dataset_bytes"]) // value_bytes(c))
-    value_mem = int(c.get("value_mem_bytes") or value_bytes(c))
     if c.get("maxmemory_mb"):
+        value_mem = int(c.get("value_mem_bytes") or value_bytes(c))
         mm = int(c["maxmemory_mb"]) << 20
         hot = int(c.get("hot_pct") or 0)
         c["keyspace"] = max(
@@ -278,7 +365,8 @@ def server_settings(
     mm = cfg.get("maxmemory")
     if mm not in (None, 0, "0"):
         out["maxmemory"] = mm if isinstance(mm, str) else str(int(mm))
-    out["maxmemory-policy"] = cfg["maxmemory_policy"]
+    if cfg.get("maxmemory_policy"):
+        out["maxmemory-policy"] = cfg["maxmemory_policy"]
     out.update(tiering_settings(cfg, tiering_path))
     return out
 
@@ -456,29 +544,50 @@ def vpb_config(
     client_cpus: Optional[str] = None,
     tiering_path: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """The test_groups config benchmark.py's runner runs for one config point of a scenario."""
+    """The test_groups config benchmark.py's runner runs for one config point of a scenario.
+
+    A run.py with ``vpb_scenarios(cfg)`` gives one group, the config's cell. One with ``vpb_groups(cfg)`` gives
+    every group itself, each its own cell, and ``vpb_settings(cfg)`` gives run-level fields (cluster and TLS
+    mode, io-threads, modules, profiling sets): they replace the ones below, and None removes one.
+    """
+    mod = runner(scenario)
+    if engine(scenario) != "benchmark":
+        raise ValueError(f"{scenario} runs with matrix_runner.py, not benchmark.py")
+    groups = getattr(mod, "vpb_groups", None)
     out: Dict[str, Any] = {
         "test_name": scenario,
         "scenario_model": {
             "scenario": scenario,
             "config": cfg["name"],
-            "cell": cell_id(cfg),
+            # None: every group is its own cell (vpb_groups)
+            "cell": None if groups else cell_id(cfg),
         },
         "port": port,
         "cluster_mode": False,
         "tls_mode": False,
         "custom-server-configs": server_settings(cfg, tiering_path),
         "per_second_sampling": True,
-        "test_groups": [
+    }
+    if groups:
+        out["test_groups"] = [
+            dict(g, scenarios=with_steps(cfg, g["scenarios"])) for g in groups(cfg)
+        ]
+    else:
+        out["test_groups"] = [
             {
                 "group": 1,
                 "description": cfg.get("description") or cell_id(cfg),
-                "scenarios": with_steps(cfg, runner(scenario).vpb_scenarios(cfg)),
+                "scenarios": with_steps(cfg, mod.vpb_scenarios(cfg)),
             }
-        ],
-    }
+        ]
     if cfg.get("io_threads"):
-        out["io-threads"] = int(cfg["io_threads"])
+        t = cfg["io_threads"]
+        out["io-threads"] = [int(x) for x in t] if isinstance(t, list) else int(t)
+    for k, v in (getattr(mod, "vpb_settings", lambda c: {})(cfg) or {}).items():
+        if v is None:
+            out.pop(k, None)
+        else:
+            out[k] = v
     if server_cpus:
         out["server_cpu_range"] = server_cpus
     if client_cpus:
@@ -486,9 +595,20 @@ def vpb_config(
     return out
 
 
+def compile_configs(scenario: str, spec: str, **kw: Any) -> List[Dict[str, Any]]:
+    """Every config point of a --config value as a benchmark.py config, in order."""
+    names, _ = config_list(scenario, spec)
+    return [
+        vpb_config(scenario, point, **kw)
+        for name in names
+        for point in expand(load(scenario, name))
+    ]
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """python -m scenarios.lib tiering-needs --scenario S --config A,B [--tiering-path P]: prints
     '<mount> <bytes>', or nothing when no config tiers (scripts/host_setup_tiering.sh reads it).
+    python -m scenarios.lib cells --scenario S --config @SET: prints the cells as JSON.
     """
     import argparse
 
@@ -498,12 +618,51 @@ def main(argv: Optional[List[str]] = None) -> int:
     n.add_argument("--scenario", required=True)
     n.add_argument("--config", required=True)
     n.add_argument("--tiering-path")
+    c = sub.add_parser("cells", help="print a --config value's cells as JSON")
+    c.add_argument("--scenario", required=True)
+    c.add_argument("--config", required=True)
     args = p.parse_args(argv)
-    names = [c.strip() for c in args.config.split(",") if c.strip()]
+    if args.cmd == "cells":
+        print(json.dumps(cells(args.scenario, args.config)))
+        return 0
+    names = config_list(args.scenario, args.config)[0]
     got = tiering_needs(args.scenario, names, args.tiering_path)
     if got:
         print(f"{got[0]} {got[1]}")
     return 0
+
+
+def cells(scenario: str, spec: str) -> List[Dict[str, Any]]:
+    """The cells of a --config value in run order: for a window scenario every compiled cell's id, template,
+    group, io-threads, pipeline depth, generator and parameter values; for the others every compiled scenario's
+    id, group and config."""
+    if engine(scenario) == "window":
+        import matrix_runner
+
+        cfg = matrix_runner.load(scenario, spec)
+        return [
+            {
+                "id": s["id"],
+                "template": s["template"],
+                "group": s["group"],
+                "io_threads": s["io_threads"],
+                "pipeline": s["point"].get("pipeline_depth"),
+                "generator": s["generator"],
+                "point": s["point"],
+            }
+            for g in cfg["test_groups"]
+            for s in g["scenarios"]
+        ]
+    return [
+        {
+            "id": s["id"],
+            "group": g.get("group"),
+            "config": c["scenario_model"]["config"],
+        }
+        for c in compile_configs(scenario, spec)
+        for g in c["test_groups"]
+        for s in g["scenarios"]
+    ]
 
 
 if __name__ == "__main__":

@@ -1,0 +1,6 @@
+{
+ "extends": "base-iot4-p1",
+ "set_size": 10,
+ "member_selector": "new",
+ "template": "sadd"
+}

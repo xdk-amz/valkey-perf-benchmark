@@ -31,7 +31,7 @@ function svg(tag, attrs, ...kids) {
 const MIX_ORDER = ["none", "one", "10pct", "half", "all", "exp_one", "exp_10pct", "exp_half", "exp_all_but_1"];
 const MIX_LABEL = { one: "1 member", "10pct": "10%", half: "50%", all: "100%",
   exp_one: "1 member", exp_10pct: "10%", exp_half: "50%", exp_all_but_1: "all but 1" };
-// Sections come only from a scenario's own definition: the set scenario's set_matrix ttl_mixes split into no
+// Sections come only from a scenario's own definition: the set-commands scenario's ttl_mixes split into no
 // TTLs, TTL mixes and expired mixes ("expired": true). A scenario that defines none has one untitled section.
 const SCENARIO_SECTIONS = {
   "set commands": [
@@ -42,7 +42,7 @@ const SCENARIO_SECTIONS = {
 };
 const sectionsOf = (s) => SCENARIO_SECTIONS[s] || [{ id: "all", title: null, head: null, test: () => true }];
 // The dimension a scenario's own definition declares as variable: a series takes one value of it (a slice).
-// The set scenario varies the TTL mix (set_matrix ttl_mixes); a scenario that declares none has no slices.
+// The set-commands scenario varies the TTL mix (its ttl_mixes); a scenario that declares none has no slices.
 const SCENARIO_SLICE = {
   "set commands": { dim: "mix", name: "TTL mix", order: MIX_ORDER,
     label: (m) => (m === "none" ? "none" : m.startsWith("exp_") ? `expired ${MIX_LABEL[m]}` : `TTL ${MIX_LABEL[m]}`) },

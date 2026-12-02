@@ -1,6 +1,6 @@
 name: Set Command Scenarios
 
-# Runs the set command matrix (configs/set-commands.json) against one Valkey
+# Runs the set-commands scenario's full config against one Valkey
 # build: any repository and ref, including a pull request head such as
 # refs/pull/4959/head or a branch in a fork.
 on:
@@ -17,7 +17,7 @@ on:
         default: "unstable"
         type: string
       scenario:
-        description: "Comma-separated set_matrix command ids (e.g. sismember,srem_sadd), or all"
+        description: "Comma-separated set-commands command ids (e.g. sismember,srem_sadd), or all"
         required: false
         default: "all"
         type: string
@@ -32,7 +32,7 @@ on:
         default: "ec2-al-2023-benchmarking-arm64"
         type: string
       overrides:
-        description: 'JSON merged into the config, e.g. {"set_matrix": {"shapes": {"listpack16": {"members": 32}}, "run_ttl_mixes": ["none"]}}'
+        description: 'JSON merged into the config, e.g. {"shapes": {"listpack16": {"members": 32}}, "run_ttl_mixes": ["none"]}'
         required: false
         default: "{}"
         type: string
@@ -106,16 +106,17 @@ jobs:
           # benchmark.py checks out and builds this commit in ../valkey.
           echo "VALKEY_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
-      - name: Resolve config
-        working-directory: valkey-perf-benchmark
+      - name: Resolve overrides
         run: |
-          mkdir -p "results/$VALKEY_SHA"
-          python scripts/resolve_set_matrix.py \
-            --config configs/set-commands.json \
-            --commands "$SCENARIO" \
-            --overrides "$OVERRIDES" \
-            --out "results/$VALKEY_SHA/resolved-config.json"
-          cat "results/$VALKEY_SHA/resolved-config.json"
+          # the command selection is the config's run_commands
+          python - >> "$GITHUB_ENV" <<'EOF'
+          import json, os
+          o = json.loads(os.environ["OVERRIDES"] or "{}")
+          sel = os.environ["SCENARIO"].strip()
+          if sel and sel != "all":
+              o["run_commands"] = [c.strip() for c in sel.split(",") if c.strip()]
+          print("RUN_OVERRIDES=" + json.dumps(o))
+          EOF
 
       - name: Run set scenarios (GitHub-hosted)
         if: env.HOSTED == 'true'
@@ -124,7 +125,7 @@ jobs:
           python ./benchmark.py \
             --commits "$VALKEY_SHA" \
             --valkey-path ../valkey \
-            --config "results/$VALKEY_SHA/resolved-config.json" \
+            --scenario set-commands --config full --overrides "$RUN_OVERRIDES" \
             --repository "$VALKEY_REPO" \
             --results-dir results \
             --runs "$NUM_RUN"
@@ -136,7 +137,7 @@ jobs:
           python ./benchmark.py \
             --commits "$VALKEY_SHA" \
             --valkey-path ../valkey \
-            --config "results/$VALKEY_SHA/resolved-config.json" \
+            --scenario set-commands --config full --overrides "$RUN_OVERRIDES" \
             --repository "$VALKEY_REPO" \
             --target-ip ${{ secrets.EC2_ARM64_IP }} \
             --results-dir results \

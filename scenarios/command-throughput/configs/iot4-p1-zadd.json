@@ -1,0 +1,7 @@
+{
+ "extends": "base-iot4-p1",
+ "zset_size": 10,
+ "member_selector": "new",
+ "score": 5,
+ "template": "zadd"
+}

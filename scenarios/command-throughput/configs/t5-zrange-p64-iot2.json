@@ -1,0 +1,14 @@
+{
+ "extends": "base",
+ "pipeline_depth": 64,
+ "connections": 960,
+ "client_threads": 60,
+ "io_threads": 2,
+ "template": "zrange",
+ "zset_size": 10,
+ "range_start": 0,
+ "range_count": 5,
+ "withscores": true,
+ "keys": 100000,
+ "preload_keys": 100000
+}

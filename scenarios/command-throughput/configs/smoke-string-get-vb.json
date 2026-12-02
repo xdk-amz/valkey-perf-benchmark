@@ -1,0 +1,7 @@
+{
+ "extends": "base-smoke",
+ "template": "string",
+ "generator": "valkey-benchmark",
+ "read_fraction": 1,
+ "ttl_range": null
+}

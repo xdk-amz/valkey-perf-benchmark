@@ -1,0 +1,7 @@
+{
+ "extends": "base-smoke",
+ "fields_per_hash": 10,
+ "field_selector": "index",
+ "field_index": 3,
+ "template": "hget"
+}

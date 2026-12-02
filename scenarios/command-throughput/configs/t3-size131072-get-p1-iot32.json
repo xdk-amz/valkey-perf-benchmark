@@ -1,0 +1,13 @@
+{
+ "extends": "base",
+ "pipeline_depth": 1,
+ "connections": 9600,
+ "client_threads": 64,
+ "io_threads": 32,
+ "template": "string",
+ "read_fraction": 1.0,
+ "ttl_range": null,
+ "value_size": 131072,
+ "keys": 20000,
+ "preload_keys": 20000
+}

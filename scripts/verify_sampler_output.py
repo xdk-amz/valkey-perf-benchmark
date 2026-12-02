@@ -24,14 +24,16 @@ def fail(message: str) -> None:
     sys.exit(1)
 
 
-def expected_scenario_ids(config_path: Path) -> Set[str]:
-    """Return the scenario ids declared by the benchmark config."""
-    config = json.loads(Path(config_path).read_text())
+def expected_scenario_ids(scenario: str, config: str) -> Set[str]:
+    """Return the scenario ids the scenario's config compiles to."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from benchmark import load_configs
+
     return {
-        scenario["id"]
-        for entry in config
-        for group in entry.get("test_groups", [])
-        for scenario in group.get("scenarios", [])
+        s["id"]
+        for cfg in load_configs(scenario, config)
+        for group in cfg["test_groups"]
+        for s in group.get("scenarios", [])
     }
 
 
@@ -71,10 +73,11 @@ def main() -> None:
     """Parse arguments and verify every sampled time series."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("results_dir", type=Path)
-    parser.add_argument("config", type=Path, help="Benchmark config of the run")
+    parser.add_argument("scenario", help="the run's scenario")
+    parser.add_argument("config", help="the scenario's config the run ran")
     args = parser.parse_args()
 
-    expected = expected_scenario_ids(args.config)
+    expected = expected_scenario_ids(args.scenario, args.config)
     if not expected:
         fail(f"{args.config} declares no scenarios")
     paths = sorted(args.results_dir.glob("*/timeseries.jsonl"))

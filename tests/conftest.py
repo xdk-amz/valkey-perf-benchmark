@@ -13,9 +13,20 @@ import pytest
 from valkey_benchmark import ClientRunner
 
 
+def compile_simple_config(cfg):
+    """Compile a commands-scenario config in place, as benchmark.load_configs does: its run-level fields and
+    one group per combination of its lists."""
+    from scenarios import lib
+
+    run = lib.runner("commands")
+    run.check(cfg, "test")
+    cfg["test_groups"] = run.vpb_groups(cfg)
+    return cfg
+
+
 @pytest.fixture
-def minimal_valid_config():
-    """Minimal valid config in commands format."""
+def minimal_commands_config():
+    """Minimal commands-scenario config."""
     return {
         "keyspacelen": [1000],
         "data_sizes": [64],
@@ -27,6 +38,12 @@ def minimal_valid_config():
         "warmup": 0,
         "requests": [1000],
     }
+
+
+@pytest.fixture
+def minimal_valid_config(minimal_commands_config):
+    """Minimal valid run config: the minimal commands config, compiled."""
+    return compile_simple_config(minimal_commands_config)
 
 
 @pytest.fixture

@@ -1,0 +1,5 @@
+{
+ "extends": "base-smoke",
+ "list_length": 10,
+ "template": "lpush"
+}

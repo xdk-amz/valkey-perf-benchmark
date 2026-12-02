@@ -1,0 +1,6 @@
+{
+ "extends": "base-smoke",
+ "template": "mget",
+ "generator": "valkey-benchmark",
+ "keys_per_call": 10
+}

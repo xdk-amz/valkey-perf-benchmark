@@ -123,10 +123,10 @@ def test_scenario_config_runs_each_group_in_aba_order(tmp_path, monkeypatch):
         kind="certify",
         pair_id=None,
         results_dir=tmp_path / "out",
-        config="configs/x.json",
     )
     a.results_dir.mkdir()
     cfg = {
+        "scenario_model": {"path": "scenarios/x/configs/y.json"},
         "test_groups": [
             {"group": 1, "scenarios": [{"id": "s1"}]},
             {"group": 2, "scenarios": [{"id": "s2"}]},
@@ -192,14 +192,14 @@ def test_order_json_keeps_the_first_scheme_and_lists_every_invocation(
         kind="certify",
         pair_id=None,
         results_dir=tmp_path / "out",
-        config="configs/x.json",
     )
     a.results_dir.mkdir()
     cfg = {
+        "scenario_model": {"path": "scenarios/x/configs/y.json"},
         "test_groups": [
             {"group": 1, "scenarios": [{"id": "s1"}]},
             {"group": 3, "scenarios": [{"id": "s3"}, {"id": "s4"}]},
-        ]
+        ],
     }
     benchmark.run_build_order(cfg, a)  # certification: A B A
     a.aba_rounds = 3  # a rerun of one cell in the screen scheme

@@ -1,0 +1,7 @@
+{
+ "extends": "base-smoke",
+ "zset_size": 10,
+ "member_selector": "new",
+ "score": 5,
+ "template": "zadd"
+}

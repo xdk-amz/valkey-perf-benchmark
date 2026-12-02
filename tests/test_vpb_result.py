@@ -1,4 +1,4 @@
-"""vpb_result.py: every scenario config in configs/ writes vpb-result run files that pass the explorer's check
+"""vpb_result.py: every benchmark.py scenario config writes vpb-result run files that pass the explorer's check
 with every fingerprint fact filled, one file per build and fingerprint; the host facts are parsed from what the
 hosts print, and nothing identifies a host.
 
@@ -13,15 +13,32 @@ from pathlib import Path
 import pytest
 
 import benchmark
-import config_loader
+import matrix_runner
 import vpb_result
 from dashboards.explorer import fingerprint, idscan, schema
 from process_metrics import MetricsProcessor
+from scenarios import lib
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA = "c" * 40
 HARNESS = {"repo": "o/vpb", "sha": "d" * 40}
-CONFIGS = sorted(p.name for p in (ROOT / "configs").glob("*.json"))
+CONFIGS = [
+    f"{s}/{c}"
+    for s in lib.scenario_names()
+    if lib.engine(s) == "benchmark"
+    for c in lib.config_names(s)
+    if not json.loads((lib.ROOT / s / "configs" / f"{c}.json").read_text()).get(
+        "abstract"
+    )
+]
+
+
+def load(name):
+    """The compiled configs of '<scenario>/<config>'."""
+    scenario, _, config = name.partition("/")
+    return benchmark.load_configs(scenario, config)
+
+
 BENCH = {
     "rps": 1000.0,
     "avg_latency_ms": 0.5,
@@ -120,7 +137,7 @@ def emit(path, cfg, facts=None, invs=None):
         invs,
         data_set="official-ci",
         build=BUILD,
-        config=vpb_result.harness_config(cfg, str(ROOT / "configs" / path)),
+        config=vpb_result.harness_config(cfg, cfg["scenario_model"]["path"]),
         facts=copy.deepcopy(facts or FACTS),
     )
     return doc, invs
@@ -132,12 +149,13 @@ def nulls(run):
 
 @pytest.mark.parametrize("name", CONFIGS)
 def test_every_scenario_config_writes_one_run_with_every_fact(name, tmp_path):
-    for cfg in benchmark.load_configs(str(ROOT / "configs" / name)):
+    for cfg in load(name):
         doc, invs = emit(name, cfg)
         assert doc["schema"] == "vpb-result" and schema.check_doc(doc, name) == []
         # the config is named by its path in the harness, so the inline copy is the only null
         assert nulls(doc["run"]) == ["config_inline"]
-        assert doc["run"]["harness"]["config"] == f"configs/{name}"
+        s, _, c = name.partition("/")
+        assert doc["run"]["harness"]["config"] == f"scenarios/{s}/configs/{c}.json"
         f = vpb_result.write_run(tmp_path / name, doc, merge=False)
         assert f.parent.name == "vpb-runs" and f.name == doc["run"]["id"] + ".json"
         assert list(idscan.scan(f)) == []
@@ -156,7 +174,7 @@ def test_every_scenario_config_writes_one_run_with_every_fact(name, tmp_path):
 
 
 def test_a_fact_the_host_cannot_report_is_null():
-    cfg = benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0]
+    cfg = load("write-read/sampler-smoke")[0]
     facts = copy.deepcopy(FACTS)
     facts["server_host"]["cpu_microcode"] = None
     facts["build_info"]["args"] = None
@@ -166,7 +184,7 @@ def test_a_fact_the_host_cannot_report_is_null():
 
 
 def test_set_scenarios_keep_shape_mix_and_server_throughput():
-    cfg = benchmark.load_configs(str(ROOT / "configs" / "set-commands-smoke.json"))[0]
+    cfg = load("set-commands/smoke")[0]
     doc, _ = emit("set-commands-smoke.json", cfg)
     c = next(x for x in doc["cells"] if x["id"] == "intset512.exp_half.sismember.P1")
     assert (c["family"], c["command"], c["mix"], c["pipeline"]) == (
@@ -188,9 +206,9 @@ def test_set_scenarios_keep_shape_mix_and_server_throughput():
 
 
 def test_mixed_scenario_sums_clients_and_keeps_both_commands():
-    cfg = benchmark.load_configs(str(ROOT / "configs" / "tiering.json"))[0]
+    cfg = benchmark.load_configs("mixed-rw", "@nightly")[0]
     doc, _ = emit("tiering.json", cfg)
-    c = next(x for x in doc["cells"] if x["id"] == "1.zipf80")
+    c = next(x for x in doc["cells"] if x["id"] == "zipf80")
     assert (c["clients"], c["command_line"], c["metrics"]["ops"]["median"]) == (
         200,
         "SET | GET",
@@ -199,7 +217,7 @@ def test_mixed_scenario_sums_clients_and_keeps_both_commands():
 
 
 def test_failed_invocation_is_a_missing_cell_and_a_later_one_fills_it():
-    cfg = benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0]
+    cfg = load("write-read/sampler-smoke")[0]
     proc = MetricsProcessor(SHA, False, False, "t", None, None, None, None)
     s = cfg["test_groups"][0]["scenarios"][0]
     bad = proc.build_base_metadata(s["test"], 64, 1, 4, duration=15)
@@ -231,7 +249,7 @@ def test_failed_invocation_is_a_missing_cell_and_a_later_one_fills_it():
 
 
 def test_write_joins_a_later_invocation_of_the_same_run(tmp_path):
-    cfg = benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0]
+    cfg = load("write-read/sampler-smoke")[0]
     doc, _ = emit("sampler-smoke.json", cfg)
     p1 = vpb_result.write_run(tmp_path, doc)
     p2 = vpb_result.write_run(tmp_path, copy.deepcopy(doc))
@@ -246,9 +264,7 @@ def test_write_joins_a_later_invocation_of_the_same_run(tmp_path):
 
 
 def matrix_docs(io_threads=None, rows_extra=None):
-    cfg = config_loader.load(
-        str(ROOT / "configs" / "matrix" / "perf-matrix.json"), profile="slice-iot4-p1"
-    )[0]
+    cfg = matrix_runner.load("command-throughput", "@iot4-p1")
     cells_ = [c for g in cfg["test_groups"] for c in g["scenarios"]]
     for c, n in zip(cells_, io_threads or []):
         c["io_threads"] = n
@@ -265,7 +281,6 @@ def matrix_docs(io_threads=None, rows_extra=None):
         "memtier": "memtier_benchmark 2.5.2", "valkey_benchmark": "valkey-benchmark 9.0.0", "reps": 3,
     }  # fmt: skip
     docs = vpb_result.matrix_runs(cfg, cells_, rows, manifest, data_set="community", repository=None,
-                                  config_path=str(ROOT / "configs" / "matrix" / "perf-matrix.json"),
                                   server_cpus={c["id"]: "1-6" for c in cells_}, client_cpus="16-31",
                                   network="network, separate hosts")  # fmt: skip
     return docs, cells_
@@ -279,7 +294,7 @@ def test_matrix_run_writes_one_file_per_build_and_fingerprint():
         assert nulls(d["run"]) == ["config_inline"]
         assert len(d["cells"]) == len(cells_)
     d = next(x for x in docs if x["run"]["build"]["ref"] == "candidate")
-    c = next(x for x in d["cells"] if x["id"] == "hget")
+    c = next(x for x in d["cells"] if x["id"] == "iot4-p1-hget")
     assert (
         c["family"],
         c["command"],
@@ -589,7 +604,7 @@ def test_boot_options_drop_devices_paths_and_addresses():
 def test_check_rejects_host_identifier_keys():
     doc, _ = emit(
         "sampler-smoke.json",
-        benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0],
+        load("write-read/sampler-smoke")[0],
     )
     for bad in (
         "hostname",
@@ -721,7 +736,7 @@ def client_runner(tmp_path, monkeypatch, runs=1, **info):
         vpb_result, "collect_host", lambda *a, **k: (FACTS["client_host"], None)
     )
     monkeypatch.setattr(vpb_result, "local_run", lambda *a, **k: (0, "valkey-benchmark 9.0.0\n", ""))  # fmt: skip
-    cfg = benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0]
+    cfg = load("write-read/sampler-smoke")[0]
     r = valkey_benchmark.ClientRunner(
         commit_id=SHA, config=cfg, cluster_mode=False, tls_mode=False, target_ip="10.0.0.5",
         results_dir=tmp_path, valkey_path=str(tmp_path), cores="4-7", runs=runs, repository="valkey-io/valkey",
@@ -798,7 +813,7 @@ def test_pair_id_names_the_reps_of_each_invocation(tmp_path, monkeypatch, runs, 
 
 
 def test_rewrite_adds_server_facts_and_pairs_and_joins_one_build(tmp_path):
-    cfg = benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0]
+    cfg = load("write-read/sampler-smoke")[0]
     seen = vpb_result.server_side(
         INFO, {"io-threads": "4"}, run=None, sha=SHA, instance_type="r7g.16xlarge"
     )
@@ -878,7 +893,7 @@ def test_rewrite_adds_server_facts_and_pairs_and_joins_one_build(tmp_path):
 def test_facts_of_reads_back_the_facts_a_run_was_written_from():
     doc, _ = emit(
         "sampler-smoke.json",
-        benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0],
+        load("write-read/sampler-smoke")[0],
     )
     assert vpb_result.facts_of(doc["run"]) == FACTS
 
@@ -915,7 +930,7 @@ def test_server_facts_command_adds_one_build_to_the_file(tmp_path, monkeypatch):
 
 
 def test_source_date_epoch_is_an_integer_or_null():
-    cfg = benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0]
+    cfg = load("write-read/sampler-smoke")[0]
     doc, _ = emit("sampler-smoke.json", cfg)
     for ok in (1795031192, None):
         doc["run"]["build"]["source_date_epoch"] = ok
@@ -927,7 +942,7 @@ def test_source_date_epoch_is_an_integer_or_null():
 
 
 def test_a_config_declares_its_key_names_and_the_run_file_records_them(tmp_path):
-    cfg = benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0]
+    cfg = load("write-read/sampler-smoke")[0]
     cfg["key_names"] = {"prefixes": ["t:"], "index_digits": 12}
     benchmark.validate_config(cfg)
     doc, _ = emit("sampler-smoke.json", cfg)
@@ -935,7 +950,7 @@ def test_a_config_declares_its_key_names_and_the_run_file_records_them(tmp_path)
     assert schema.check_doc(doc, "x") == []
     plain, _ = emit(
         "sampler-smoke.json",
-        benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0],
+        load("write-read/sampler-smoke")[0],
     )
     assert plain["run"]["key_names"] is None
     # not a fingerprint field: the same run either way
@@ -946,7 +961,7 @@ def test_a_config_declares_its_key_names_and_the_run_file_records_them(tmp_path)
 
 
 def test_rewrite_adds_a_configs_key_names_and_keeps_the_run_id(tmp_path):
-    cfg = benchmark.load_configs(str(ROOT / "configs" / "sampler-smoke.json"))[0]
+    cfg = load("write-read/sampler-smoke")[0]
     doc, _ = emit("sampler-smoke.json", cfg)
     del doc["run"]["key_names"]  # a file written before run files carried it
     assert schema.check_doc(doc, "x") == []

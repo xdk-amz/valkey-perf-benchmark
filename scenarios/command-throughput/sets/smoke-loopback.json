@@ -1,0 +1,28 @@
+{
+ "description": "Loopback smoke run on one host: every template on memtier, a few on valkey-benchmark, and Zipf, hot key, TTL, eviction and CME once each; small keyspace, short reps",
+ "reps": 2,
+ "configs": [
+  "smoke-string",
+  "smoke-hset",
+  "smoke-hget",
+  "smoke-lpush",
+  "smoke-lrange",
+  "smoke-sadd",
+  "smoke-sismember",
+  "smoke-zadd",
+  "smoke-zrange",
+  "smoke-xadd",
+  "smoke-xrange",
+  "smoke-mset",
+  "smoke-mget",
+  "smoke-string-get-vb",
+  "smoke-hget-vb",
+  "smoke-mget-vb",
+  "smoke-string-zipf",
+  "smoke-string-hotkey",
+  "smoke-string-ttl",
+  "smoke-mset-cme-vb",
+  "smoke-string-cme",
+  "smoke-string-evict"
+ ]
+}
