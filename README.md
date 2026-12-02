@@ -1445,19 +1445,20 @@ after `COMMAND INFO` shows the command is missing.
 ## String interning scenarios
 
 Run the same datasets and `valkey-benchmark` binary against unstable and the
-candidate. The generator writes the TSVs, their `potential.json`, and copies of both
-VPB configs with matching file paths, key ranges, encoding probes and convergence
-deadlines. `--full-scale` uses the key counts in the requirements. Omit it for a
-smaller run with the same shapes. Use a fresh output directory in a worktree with
-shared dataset symlinks.
+candidate. The generator writes the TSVs, their `potential.json`, and the
+`overrides.json` that binds the `string-interning` scenario to those files, key
+counts, encoding probes and convergence deadlines. `--full-scale` uses the key counts
+in the requirements. Omit it for a smaller run with the same shapes. Use a fresh
+output directory in a worktree with shared dataset symlinks.
 
 ```bash
 data=.astra/interning-data
 python scripts/string_interning_datasets.py --full-scale --output-dir "$data"
 
 # Run from the VPB root. Set BUILD_TREE, BUILD_NAME and BENCHMARK for each build.
-for config in string-interning string-interning-step; do
-  python benchmark.py --config "$data/$config.json" \
+for config in requirements step; do
+  python benchmark.py --scenario string-interning --config "@$config" \
+    --overrides "$(cat "$data/overrides.json")" \
     --valkey-path "$BUILD_TREE" --valkey-benchmark-path "$BENCHMARK" \
     --commits HEAD --results-dir "results/si/$BUILD_NAME"
 done
@@ -1468,8 +1469,8 @@ python scripts/string_interning_report.py results/si/unstable/HEAD \
 Both configs run `io-threads` 1 and 4 with default hash and set encoding thresholds.
 Adjust port 47970 and CPU ranges 48–51 (server), 52–55 (client) and 62 (sampler) to
 suit the host. Use `--groups` for a subset with its setup and state transitions. The
-smaller main config has 35 minutes of timed scenarios per I/O mode, plus population
-and client startup. Each benchmark invocation appends results. Use a fresh directory
+smaller `requirements` config has 35 minutes of timed scenarios per I/O mode, plus
+population and client startup. Each benchmark invocation appends results. Use a fresh directory
 for each build comparison. The report pairs the same I/O mode, repetition and cell
 on both builds.
 
@@ -1526,8 +1527,8 @@ samples through the observed crossing or deadline. The ON limit is 5%. The OFF
 allowance is 0.5% or 5 ns per command, using the difference of reciprocal rates. The
 unstable ON/OFF pairs provide an A/A reference.
 
-**Runtime settings and stalls.** The main config flips the switch on loaded data and
-changes ramp speed from 10 to 50 in `tag-ramp`. The step config also exercises hash
+**Runtime settings and stalls.** The `requirements` config flips the switch on loaded
+data and changes ramp speed from 10 to 50 in `tag-ramp`. The `step` config also exercises hash
 and set creation, deletion and flushing. Its last group loads tag and follower sets
 OFF, enables at speed 1, changes to 50 under reads, and disables. `CONFIG GET`
 records settings, `INFO` identifies the server and dataset, and `CONFIG RESETSTAT`

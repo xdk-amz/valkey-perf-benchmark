@@ -121,8 +121,8 @@ class TestPotential:
                  "cache0": lambda: datasets.cache("t", 0.0, keys=20),
                  "cache10": lambda: datasets.cache("t", 0.1, keys=20)}  # fmt: skip
         assert set(small) == set(datasets.DATASETS)
-        for name in ("string-interning.json", "string-interning-step.json"):
-            (cfg,) = benchmark.load_configs(str(REPO_ROOT / "configs" / name))
+        for name in ("requirements", "step"):
+            (cfg,) = benchmark.load_configs("string-interning", name)
             declared = [cfg["key_names"]]
             loads = {
                 Path(s["populate_dataset"]).stem
@@ -498,14 +498,11 @@ class TestVerdicts:
 
 
 def test_step_config_is_valid_and_reads_latency_after_each_group():
-    import json
-
     import benchmark
 
-    path = "configs/string-interning-step.json"
-    for cfg in benchmark.load_configs(path):
-        benchmark.validate_config(cfg)
-    groups = json.load(open(path))[0]["test_groups"]
+    (cfg,) = benchmark.load_configs("string-interning", "@step")
+    benchmark.validate_config(cfg)
+    groups = cfg["test_groups"]
     assert [g["group"] for g in groups] == [1, 2, 3]
     for g in groups:
         assert g["scenarios"][0]["configs"]["latency-monitor-threshold"] == "1"
@@ -522,9 +519,10 @@ def test_configs_cover_both_io_modes_and_bind_to_dataset_scale(tmp_path):
         name: {"keys": 1000, "units": 1_001_000, "sample_keys": {"listpack": "k0"}}
         for name in datasets.DATASETS
     }
-    datasets._write_configs(tmp_path, meta)
-    for filename in ("string-interning.json", "string-interning-step.json"):
-        (cfg,) = benchmark.load_configs(str(tmp_path / filename))
+    datasets._write_overrides(tmp_path, meta)
+    overrides = json.loads((tmp_path / "overrides.json").read_text())
+    for name in ("requirements", "step"):
+        (cfg,) = benchmark.load_configs("string-interning", name, overrides)
         benchmark.validate_config(cfg)
         assert cfg["io-threads"] == [1, 4]
         cells = {s["id"]: s for g in cfg["test_groups"] for s in g["scenarios"]}
@@ -537,7 +535,7 @@ def test_configs_cover_both_io_modes_and_bind_to_dataset_scale(tmp_path):
             if cell["id"].endswith("-converge"):
                 assert cell["duration"] >= 1_001_000 * 3600 / 10_000_000 + 1
                 assert "used_memory_dataset" in cell["info_before_configs"]
-        if filename == "string-interning.json":
+        if name == "requirements":
             for ds in meta:
                 assert all(
                     ds + suffix in cells

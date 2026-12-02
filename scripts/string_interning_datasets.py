@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write the datasets of configs/string-interning.json and their full potential.
+"""Write the datasets of the string-interning scenario and their full potential.
 
 One dataset per benchmark shape of the string-interning requirements, with
 fewer keys for the default run. Element sizes and sharing
@@ -373,31 +373,24 @@ def _params_digest() -> str:
     return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
 
 
-def _write_configs(out, datasets):
-    """Bind both VPB configs to these files, key ranges, probes and deadlines."""
-    templates = Path(__file__).resolve().parents[1] / "configs"
-    for filename in ("string-interning.json", "string-interning-step.json"):
-        (cfg,) = json.loads((templates / filename).read_text())
-        for group in cfg["test_groups"]:
-            for cell in group["scenarios"]:
-                for field in ("populate_dataset", "dataset"):
-                    if field in cell:
-                        path = Path(cell[field])
-                        meta = datasets[path.stem]
-                        cell[field] = str(out / path.name)
-                # Reads without a dataset address the preceding load in this group.
-                if "keyspacelen" in cell:
-                    cell["keyspacelen"] = meta["keys"]
-                if cell["id"].endswith("-converge"):
-                    cell["duration"] = math.ceil(meta["units"] * 3600 / 10_000_000) + 2
-                probes = cell.get("post_commands", [])
-                if any(cmd.startswith("OBJECT ENCODING ") for cmd in probes):
-                    cell["post_commands"] = [
-                        cmd for cmd in probes if not cmd.startswith("OBJECT ENCODING ")
-                    ] + [
-                        f"OBJECT ENCODING {key}" for key in meta["sample_keys"].values()
-                    ]
-        (out / filename).write_text(json.dumps([cfg], indent=2) + "\n")
+def _write_overrides(out, datasets):
+    """Bind the string-interning scenario to these files, key counts, probes and deadlines.
+
+    ``overrides.json`` is what ``benchmark.py --overrides`` merges into every config of the scenario, so the
+    requirements and step configs both run the datasets this directory holds.
+    """
+    doc = {
+        "dataset_dir": str(out),
+        "datasets": {
+            name: {
+                "keys": meta["keys"],
+                "encodings": list(meta["sample_keys"].values()),
+                "converge_duration": math.ceil(meta["units"] * 3600 / 10_000_000) + 2,
+            }
+            for name, meta in datasets.items()
+        },
+    }
+    (out / "overrides.json").write_text(json.dumps(doc, indent=2) + "\n")
 
 
 def main() -> None:
@@ -420,7 +413,7 @@ def main() -> None:
             and current.get("full_scale") == args.full_scale
             and all((out / f"{n}.tsv").exists() for n in DATASETS)
         ):
-            _write_configs(out, current["datasets"])
+            _write_overrides(out, current["datasets"])
             print(f"datasets up to date in {out}")
             return
 
@@ -455,7 +448,7 @@ def main() -> None:
         )
         del rows
     potential_path.write_text(json.dumps(potential, indent=1) + "\n")
-    _write_configs(out, potential["datasets"])
+    _write_overrides(out, potential["datasets"])
 
 
 if __name__ == "__main__":

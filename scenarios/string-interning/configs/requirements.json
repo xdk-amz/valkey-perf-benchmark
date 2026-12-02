@@ -1,0 +1,50 @@
+{
+  "extends": "base",
+  "description": "Every string-interning requirement in one pass over the eight shapes",
+  "test_name": "String interning requirements",
+  "shapes": [
+    {
+      "group": 1,
+      "description": "Fixed-schema objects: eight field names shared by every hash, unique 1-64 B values",
+      "datasets": [{"dataset": "obj", "cells": "full"}]
+    },
+    {
+      "group": 2,
+      "description": "Wide settings hashes: 100 field sets of 20-50 fields, up to 25% shared values, one value over 64 B on every fifth key",
+      "datasets": [{"dataset": "wide", "cells": "full"}]
+    },
+    {
+      "group": 3,
+      "description": "Hashed-name feature store: 100 field sets of 20-50 fields, 4 B names and 1-16 B values",
+      "datasets": [{"dataset": "feat", "cells": "full"}]
+    },
+    {
+      "group": 4,
+      "description": "Tag index: 100-10k members per set, 20-40 B IDs in two or more sets",
+      "datasets": [{"dataset": "tag", "cells": "full", "ramp": true}]
+    },
+    {
+      "group": 5,
+      "description": "Follower graph: skewed sets averaging about 100 members, 8-19 digit IDs with Zipf popularity",
+      "datasets": [{"dataset": "fol", "cells": "full"}]
+    },
+    {
+      "group": 6,
+      "description": "Per-user permissions: 5-50 members per set from a shared vocabulary plus 2% custom names",
+      "datasets": [{"dataset": "perm", "cells": "full"}]
+    },
+    {
+      "group": 7,
+      "description": "Dedup or seen sets, the 0% control: 2 sets of 1M unique 40 B hex digests or 24 B IDs",
+      "datasets": [{"dataset": "dedup", "cells": "control"}]
+    },
+    {
+      "group": 8,
+      "description": "Cache strings: 32 B-4 KB values around a 230 B median, 0% and 10% repeated",
+      "datasets": [
+        {"dataset": "cache0", "cells": "control"},
+        {"dataset": "cache10", "cells": "full"}
+      ]
+    }
+  ]
+}
