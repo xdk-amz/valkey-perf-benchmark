@@ -23,11 +23,22 @@ CELL_KEYS = (
     "pipeline",
     "clients",
     "metrics",
-    "runs",
+    "reps",
     "missing",
 )
 # a cell may also name its base: the cell of another config it is a variant of (a config that extends it)
 CELL_OPTIONAL = ("base",)
+
+
+def with_reps(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """A run file with its cells' reps under "reps": a file written before the rename names them "runs"."""
+    for c in doc.get("cells") or []:
+        if isinstance(c, dict) and "runs" in c and "reps" not in c:
+            # keep the key order, so the file reads as one written with the new name
+            items = [("reps" if k == "runs" else k, v) for k, v in c.items()]
+            c.clear()
+            c.update(items)
+    return doc
 
 
 def load_metrics(path: Path = METRICS_PATH) -> Dict[str, Dict[str, Any]]:
@@ -68,7 +79,7 @@ def rep_metrics(rep: Dict[str, Any]) -> Dict[str, Any]:
 def summarize(cell: Dict[str, Any]) -> Dict[str, Any]:
     """Fill a cell's metrics and missing from its reps: every metric a valid rep measured; missing names why
     no rep is valid."""
-    valid = [r for r in cell["runs"] if r.get("ok")]
+    valid = [r for r in cell["reps"] if r.get("ok")]
     names = []
     for r in valid:
         for k, v in rep_metrics(r).items():
@@ -80,7 +91,7 @@ def summarize(cell: Dict[str, Any]) -> Dict[str, Any]:
     if cell["metrics"]:
         cell["missing"] = None
     else:
-        why = next((r.get("why") for r in cell["runs"] if r.get("why")), None)
+        why = next((r.get("why") for r in cell["reps"] if r.get("why")), None)
         cell["missing"] = why or "no valid rep"
     return cell
 
@@ -113,7 +124,7 @@ def merge_cells(
             out[c["id"]] = copy.deepcopy(c)
             continue
         m = out[c["id"]]
-        top = max((r["rep"] for r in m["runs"]), default=0)
-        m["runs"] += [dict(r, rep=top + r["rep"]) for r in copy.deepcopy(c["runs"])]
+        top = max((r["rep"] for r in m["reps"]), default=0)
+        m["reps"] += [dict(r, rep=top + r["rep"]) for r in copy.deepcopy(c["reps"])]
         summarize(m)
     return list(out.values())

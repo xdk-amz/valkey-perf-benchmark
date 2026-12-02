@@ -20,9 +20,10 @@ from . import cells, idscan, publish, schema, site
 
 def _read(f: Path) -> Any:
     try:
-        return json.loads(f.read_text(encoding="utf-8"))
+        doc = json.loads(f.read_text(encoding="utf-8"))
     except (ValueError, UnicodeDecodeError):
         return None
+    return cells.with_reps(doc) if isinstance(doc, dict) else doc
 
 
 def collect(inputs: List[Path]) -> List[Tuple[str, Dict[str, Any]]]:

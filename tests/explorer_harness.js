@@ -26,7 +26,7 @@ ctx.__query = JSON.parse(queryJson);
 run(`
   FP.fields = __spec.fields;
   DATA.metrics = __metrics.metrics;
-  for (const d of __docs) { DATA.files.set(d.run.id, Promise.resolve(d)); DATA.runs.push(manifestEntry(d)); }
+  for (const d of __docs.map(withReps)) { DATA.files.set(d.run.id, Promise.resolve(d)); DATA.runs.push(manifestEntry(d)); }
 `, "load");
 
 const COMPARE = `(async () => {

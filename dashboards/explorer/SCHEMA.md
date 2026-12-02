@@ -1,10 +1,17 @@
 # Run file (`vpb-result`)
 
-One file per run. A run is every scenario VPB measured with one fingerprint:
-one build on one host setup with one config. In a same-host A/B the two
-builds are two runs, two files, whose reps share pair ids. `vpb_result.py`
-writes them, `<results>/<commit or run name>/vpb-runs/<run id>.json`; a later
-invocation with the same fingerprint adds its reps to the same file.
+| Term | Meaning |
+|---|---|
+| rep | One measurement of a cell. |
+| cell | One config of a scenario (`mixed-rw` `zipf80-v5120-hot20`) on given hardware, branch and commit, with its reps. |
+| run | The cells run for a scenario on the same hardware, branch, commit and session. |
+| run file | The runs of one fingerprint: one build on one host setup with one config. |
+
+A run file usually holds one run. A file whose config runs several scenarios
+holds one run per scenario, and a later session with the same fingerprint adds
+its reps to the file, its pair ids telling the sessions apart. In a same-host
+A/B the two builds are two runs, two files, whose reps share pair ids.
+`vpb_result.py` writes them, `<results>/<commit or run name>/vpb-runs/<run id>.json`.
 
 ```json
 {
@@ -23,7 +30,7 @@ invocation with the same fingerprint adds its reps to the same file.
      "shape": {"type": "...", "encoding": null, "size": 16, "size_unit": "B"}, "mix": "none",
      "pipeline": 1, "clients": 50,
      "metrics": {"server_ops": {"median": 0, "min": 0, "max": 0, "cv": 0}},
-     "runs": [{"rep": 1, "pair": "u3r1", "t": "...", "ok": true, "server_ops": 0, "p50_ms": 0}],
+     "reps": [{"rep": 1, "pair": "u3r1", "t": "...", "ok": true, "server_ops": 0, "p50_ms": 0}],
      "missing": null}
   ]
 }
@@ -85,8 +92,11 @@ hardware, io-threads) are only in `run`, never in a cell.
 | `mix` | TTL or expiry mix: `none`, or the scenario's mix id (`10pct`, `exp_half`). |
 | `pipeline`, `clients` | Pipeline depth per connection and total client connections. |
 | `metrics` | Every metric a valid rep measured: `median`, `min`, `max` and `cv` of its valid reps. |
-| `runs` | Every rep: `rep` (1, 2, ...), `pair` (shared by the reps of builds made back to back on one host pair, else null: `matrix_runner.py` sets it per rotation, `benchmark.py` from `--pair-id`, `scenario.py` per ABA group as `<base>.<group>`), `t` (start time), `ok`, `why` when `ok` is false, and each metric's value. |
+| `reps` | Every rep: `rep` (1, 2, ...), `pair` (shared by the reps of builds made back to back on one host pair, else null: `matrix_runner.py` sets it per rotation, `benchmark.py` from `--pair-id`, `scenario.py` per ABA group as `<base>.<group>`), `t` (start time), `ok`, `why` when `ok` is false, and each metric's value. |
 | `missing` | Why no rep is valid; null when `metrics` has any. |
+
+A file written before December 2026 names `reps` `runs`. `check`, `build`,
+`publish`, `vpb_result.py` and the pages read both and write `reps`.
 
 ## Benchmark Fingerprint
 

@@ -52,6 +52,7 @@ def prepare(
         if not schema.is_run_doc(doc):
             errors.append(f"{f}: not a {schema.SCHEMA} run file")
             continue
+        cells.with_reps(doc)
         doc["run"]["data_set"] = data_set  # not a fingerprint field: the hash stands
         rid = doc["run"]["id"]
         if rid in ids:

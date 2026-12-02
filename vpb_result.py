@@ -1,7 +1,7 @@
 """Write a run's results as vpb-result run files (dashboards/explorer/SCHEMA.md), beside its metrics.json.
 
 Every runner calls this module: benchmark.py and scenario.py, through ClientRunner, for the scenarios it runs,
-and matrix_runner.py for command-throughput cells. A run is one build on one setup with one config: one
+and matrix_runner.py for command-throughput cells. A run file holds one build on one setup with one config: one
 fingerprint. Its file is ``<results>/<commit or run name>/vpb-runs/<run id>.json``; a later invocation with the
 same fingerprint adds its reps to the same file. metrics.json is unchanged.
 
@@ -974,9 +974,9 @@ def rewrite(
         facts = with_server_facts(facts, entry)
     cells_ = copy.deepcopy(doc["cells"])
     for c in cells_:
-        for x in c["runs"]:
+        for x in c["reps"]:
             if pair:
-                x["pair"] = pair if len(c["runs"]) == 1 else f"{pair}.{x['rep']}"
+                x["pair"] = pair if len(c["reps"]) == 1 else f"{pair}.{x['rep']}"
             if x.get("why"):
                 x["why"] = cells.IPV4.sub("<server-ip>", x["why"])
     build = dict(r["build"])
@@ -1161,7 +1161,7 @@ def benchmark_cells(
         if not inv["rows"]:
             continue
         cell = _cell(cfg, inv)
-        # a scenario with a window measures server-side throughput, so a failed run of it still counts there
+        # a scenario with a window measures server-side throughput, so a failed rep of it still counts there
         windowed = inv["scenario"].get("window", cfg.get("window")) is not None
         vals, ok, why = measure(inv["rows"], windowed)
         # the parallel clients of a mixed scenario add up; other rows of one invocation share theirs
@@ -1169,9 +1169,9 @@ def benchmark_cells(
             inv["rows"] if inv["scenario"].get("type") == "mixed" else inv["rows"][:1]
         )
         cell["clients"] = sum(int(r.get("clients") or 0) for r in rows)
-        c = out.setdefault(cell["id"], dict(cell, metrics={}, runs=[], missing=None))
-        n = inv.get("rep") or len(c["runs"]) + 1
-        c["runs"].append(
+        c = out.setdefault(cell["id"], dict(cell, metrics={}, reps=[], missing=None))
+        n = inv.get("rep") or len(c["reps"]) + 1
+        c["reps"].append(
             cells.rep(n, vals, pair=inv.get("pair"), t=inv.get("time"), ok=ok, why=why)
         )
     return list(out.values())
@@ -1325,7 +1325,7 @@ def matrix_runs(
             "io_threads": int(spec["io_threads"]),
         }
         cell = dict(_matrix_cell(spec, fam), metrics={}, missing=None)
-        cell["runs"] = [
+        cell["reps"] = [
             cells.rep(
                 r["run"],
                 {
@@ -1438,6 +1438,7 @@ def write_run(results_dir: Path, doc: Dict[str, Any], merge: bool = True) -> Pat
                 continue
             if not schema.is_run_doc(old):
                 continue
+            cells.with_reps(old)
             if old["run"]["fingerprint"]["hash"] != doc["run"]["fingerprint"]["hash"]:
                 continue
             run = dict(doc["run"], id=old["run"]["id"])
@@ -1542,6 +1543,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         doc = json.loads(path.read_text(encoding="utf-8"))
         if not schema.is_run_doc(doc):
             p.error(f"{path}: not a {schema.SCHEMA} file")
+        cells.with_reps(doc)
         entry = None
         if facts is not None:
             entry = facts.get(doc["run"]["build"]["sha"])

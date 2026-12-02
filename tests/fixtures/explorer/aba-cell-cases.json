@@ -1,10 +1,10 @@
 {
- "note": "lineage_manager.verdict.aba_cell (lineage manager 2a54e4f) with pct 2, gap 5000, gap_kind ops, on each case's runs [role, ops/s] in run order; written by make_cases.py",
+ "note": "lineage_manager.verdict.aba_cell (lineage manager 2a54e4f) with pct 2, gap 5000, gap_kind ops, on each case's reps [role, ops/s] in rep order; written by make_cases.py",
  "cases": [
   {
    "name": "b-to-b noisy",
    "both_a": false,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0
@@ -47,7 +47,7 @@
   {
    "name": "b-to-b noisy",
    "both_a": true,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0
@@ -90,7 +90,7 @@
   {
    "name": "faster 10%",
    "both_a": false,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0
@@ -133,7 +133,7 @@
   {
    "name": "faster 10%",
    "both_a": true,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0
@@ -176,7 +176,7 @@
   {
    "name": "a-to-a 3% widens the b limit",
    "both_a": false,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0
@@ -219,7 +219,7 @@
   {
    "name": "a-to-a 3% widens the b limit",
    "both_a": true,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0
@@ -262,7 +262,7 @@
   {
    "name": "a-to-a 6% noisy",
    "both_a": false,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0
@@ -289,7 +289,7 @@
   {
    "name": "a-to-a 6% noisy",
    "both_a": true,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0
@@ -316,7 +316,7 @@
   {
    "name": "b unstable slower",
    "both_a": false,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0
@@ -360,7 +360,7 @@
   {
    "name": "b unstable slower",
    "both_a": true,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0
@@ -404,7 +404,7 @@
   {
    "name": "b unstable stall",
    "both_a": false,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0
@@ -448,7 +448,7 @@
   {
    "name": "b unstable stall",
    "both_a": true,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0
@@ -492,7 +492,7 @@
   {
    "name": "a-to-a 6% noisy whatever b does",
    "both_a": false,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0
@@ -527,7 +527,7 @@
   {
    "name": "a-to-a 6% noisy whatever b does",
    "both_a": true,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0
@@ -562,7 +562,7 @@
   {
    "name": "closing a lost",
    "both_a": false,
-   "runs": [
+   "reps": [
     [
      "A",
      100000.0
@@ -585,7 +585,7 @@
   {
    "name": "closing a lost",
    "both_a": true,
-   "runs": [
+   "reps": [
     [
      "A",
      100000.0
@@ -603,7 +603,7 @@
   {
    "name": "opening a lost",
    "both_a": false,
-   "runs": [
+   "reps": [
     [
      "B",
      94000.0
@@ -626,7 +626,7 @@
   {
    "name": "opening a lost",
    "both_a": true,
-   "runs": [
+   "reps": [
     [
      "B",
      94000.0
@@ -644,7 +644,7 @@
   {
    "name": "both a",
    "both_a": false,
-   "runs": [
+   "reps": [
     [
      "A",
      100000.0
@@ -671,7 +671,7 @@
   {
    "name": "both a",
    "both_a": true,
-   "runs": [
+   "reps": [
     [
      "A",
      100000.0
@@ -698,7 +698,7 @@
   {
    "name": "exactly on the spread bar",
    "both_a": false,
-   "runs": [
+   "reps": [
     [
      "A",
      40000.0
@@ -725,7 +725,7 @@
   {
    "name": "exactly on the spread bar",
    "both_a": true,
-   "runs": [
+   "reps": [
     [
      "A",
      40000.0
@@ -752,7 +752,7 @@
   {
    "name": "absolute part: 1% of a small rate",
    "both_a": false,
-   "runs": [
+   "reps": [
     [
      "A",
      37700.0
@@ -787,7 +787,7 @@
   {
    "name": "absolute part: 1% of a small rate",
    "both_a": true,
-   "runs": [
+   "reps": [
     [
      "A",
      37700.0
@@ -822,7 +822,7 @@
   {
    "name": "absolute part: under 5k on a big rate",
    "both_a": false,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0
@@ -857,7 +857,7 @@
   {
    "name": "absolute part: under 5k on a big rate",
    "both_a": true,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0
@@ -892,7 +892,7 @@
   {
    "name": "slower 3 rounds",
    "both_a": false,
-   "runs": [
+   "reps": [
     [
      "A",
      500000.0
@@ -935,7 +935,7 @@
   {
    "name": "slower 3 rounds",
    "both_a": true,
-   "runs": [
+   "reps": [
     [
      "A",
      500000.0
@@ -978,7 +978,7 @@
   {
    "name": "tie",
    "both_a": false,
-   "runs": [
+   "reps": [
     [
      "A",
      500000.0
@@ -1021,7 +1021,7 @@
   {
    "name": "tie",
    "both_a": true,
-   "runs": [
+   "reps": [
     [
      "A",
      500000.0
@@ -1064,7 +1064,7 @@
   {
    "name": "invalid rep skipped",
    "both_a": false,
-   "runs": [
+   "reps": [
     [
      "A",
      500000.0
@@ -1099,7 +1099,7 @@
   {
    "name": "invalid rep skipped",
    "both_a": true,
-   "runs": [
+   "reps": [
     [
      "A",
      500000.0
@@ -1134,7 +1134,7 @@
   {
    "name": "no b",
    "both_a": false,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0
@@ -1152,7 +1152,7 @@
   {
    "name": "no b",
    "both_a": true,
-   "runs": [
+   "reps": [
     [
      "A",
      1000000.0

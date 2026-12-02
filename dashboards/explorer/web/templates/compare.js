@@ -203,7 +203,7 @@ const matchable = (da, db) => {
 // how many pairs two cells' reps make in one session: B reps with an A rep in the session (ABA ids), else reps of
 // B whose pair id A also has
 function sessionPairs(ca, cb, s) {
-  const of = (c) => c.runs.filter((r) => r.ok && sessionOf(r.pair) === s);
+  const of = (c) => c.reps.filter((r) => r.ok && sessionOf(r.pair) === s);
   const a = of(ca), b = of(cb);
   if (!a.length) return 0;
   if ([...a, ...b].every((r) => r.pair && ABA_PAIR.test(r.pair))) return b.length;
@@ -234,7 +234,7 @@ function cellsOf(docs, setups = setupsOf(docs)) {
     let y = cells.get(k);
     if (!y) { y = { key, hash: fnv(key), row: base(x), own: x.own, shape: shapeKey(x.c), a: null, b: null, ca: null, cb: null, da: null, db: null }; cells.set(k, y); }
     // shortcut: two runs of one side on one setup holding the same cell keep the first; merge their reps if
-    // such runs are ever published apart
+    // such runs are ever published apart (a run is every cell of a scenario one build ran in one session)
     if (y[x.side]) continue;
     y[x.side] = cellView(x.c);
     y[`c${x.side}`] = x.c;
@@ -271,32 +271,32 @@ function cellsOf(docs, setups = setupsOf(docs)) {
 // reps when they share pair ids, else the medians with non-overlapping ranges. A side without the metric is
 // "no data".
 // ---------- ABA ----------
-// A session of two builds run interleaved on one host, one cell at a time (VPB's --order aba): each B run between
-// A runs, its reps' pair ids <group>.<k> with an attempt suffix .a<n> on a rerun (benchmark.py order_pairs). Such a
+// A session of two builds run interleaved on one host, one cell at a time (VPB's --order aba): each B rep between
+// A reps, its reps' pair ids <group>.<k> with an attempt suffix .a<n> on a rerun (benchmark.py order_pairs). Such a
 // cell is judged by the lineage manager's ABA rule, lineage_manager.verdict.aba_cell, ported here as abaCell and
 // tested against that function's own results (tests/fixtures/explorer/aba-cell-cases.json).
 const ABA_PAIR = /\.\d+(?:\.a\d+)?$/;
 const ABA_NOISY_PCT = 5, ABA_ABS_REL = 0.01;
 const round = (x, d) => Math.round(x * 10 ** d) / 10 ** d;
-// the A-to-A spread: the largest |A(i+1) / A(i) - 1| between consecutive A runs in run order (0 with fewer than 2)
+// the A-to-A spread: the largest |A(i+1) / A(i) - 1| between consecutive A reps in time order (0 with fewer than 2)
 const abaSpread = (vs) => vs.slice(1).reduce((mx, b, i) => (vs[i] ? Math.max(mx, Math.abs(b / vs[i] - 1)) : mx), 0);
-// runs: [[role "A" or "B", value or null], ...] in run order. Each B run against the mean of its nearest A run on
+// reps: [[role "A" or "B", value or null], ...] in time order. Each B rep against the mean of its nearest A rep on
 // each side (one at the ends); change = median of those deltas, diff = median of the differences. Bar = max(pct,
 // the A-to-A spread); the change must also pass the absolute part: gapKind "ops", min(gap, 1% of the median A
 // run); else gap as given. Noisy: A-to-A spread above 5%, or B-to-B spread above max(5%, 2 x A-to-A) unless every
-// delta is past the bar one way (then note "B unstable"). bothA: a B run counts only between two A runs.
-function abaCell(runs, { pct = 2, gap = 5000, gapKind = "ops", bothA = false } = {}) {
-  const ai = runs.map(([r, v], i) => (r === "A" && v ? i : -1)).filter((i) => i >= 0);
-  let bi = runs.map(([r, v], i) => (r !== "A" && v ? i : -1)).filter((i) => i >= 0);
+// delta is past the bar one way (then note "B unstable"). bothA: a B rep counts only between two A reps.
+function abaCell(reps, { pct = 2, gap = 5000, gapKind = "ops", bothA = false } = {}) {
+  const ai = reps.map(([r, v], i) => (r === "A" && v ? i : -1)).filter((i) => i >= 0);
+  let bi = reps.map(([r, v], i) => (r !== "A" && v ? i : -1)).filter((i) => i >= 0);
   if (bothA) bi = bi.filter((i) => ai.some((j) => j < i) && ai.some((j) => j > i));
   if (!ai.length || !bi.length) return { class: "missing", pairs: ai.length ? bi.length : 0 };
-  const av = ai.map((i) => runs[i][1]);
-  const sp = abaSpread(av), bsp = abaSpread(bi.map((i) => runs[i][1]));
+  const av = ai.map((i) => reps[i][1]);
+  const sp = abaSpread(av), bsp = abaSpread(bi.map((i) => reps[i][1]));
   const deltas = [], diffs = [], refs = [];
   for (const i of bi) {
     const before = ai.filter((j) => j < i).pop(), after = ai.find((j) => j > i);
-    const nb = [before, after].filter((j) => j !== undefined).map((j) => runs[j][1]);
-    const ref = nb.reduce((a, b) => a + b, 0) / nb.length, v = runs[i][1];
+    const nb = [before, after].filter((j) => j !== undefined).map((j) => reps[j][1]);
+    const ref = nb.reduce((a, b) => a + b, 0) / nb.length, v = reps[i][1];
     deltas.push(v / ref - 1); diffs.push(v - ref); refs.push(ref);
   }
   const ch = median(deltas), diff = median(diffs);
@@ -304,7 +304,7 @@ function abaCell(runs, { pct = 2, gap = 5000, gapKind = "ops", bothA = false } =
   const g = gapKind === "ops" ? Math.min(gap, ABA_ABS_REL * median(av)) : gap;
   const out = { change_pct: round(ch * 100, 4), change: ch, diff, bar_pct: round(bar * 100, 4), bar, gap: g,
     spread_pct: round(sp * 100, 4), b_spread_pct: round(bsp * 100, 4), pairs: deltas.length, deltas, refs,
-    values: bi.map((i) => runs[i][1]) };
+    values: bi.map((i) => reps[i][1]) };
   if (round(sp * 100, 9) > ABA_NOISY_PCT) return { ...out, class: "noisy" };
   if (round(bsp, 12) > Math.max(ABA_NOISY_PCT / 100, 2 * sp)) {
     const rd = deltas.map((d) => round(d, 12));
@@ -317,24 +317,24 @@ function abaCell(runs, { pct = 2, gap = 5000, gapKind = "ops", bothA = false } =
 // A and B of one cell are an ABA session: every rep of both in one session, with ABA pair ids and its start time,
 // and no A rep starting when a B rep does (one build at a time)
 function abaSession(ra, rb) {
-  const xs = [...ra.runs, ...rb.runs];
-  if (!ra.runs.length || !rb.runs.length || ra.session == null || ra.session !== rb.session) return false;
+  const xs = [...ra.reps, ...rb.reps];
+  if (!ra.reps.length || !rb.reps.length || ra.session == null || ra.session !== rb.session) return false;
   if (!xs.every((x) => x.p && ABA_PAIR.test(x.p) && when(x.t))) return false;
-  const ta = new Set(ra.runs.map((x) => when(x.t)));
-  return !rb.runs.some((x) => ta.has(when(x.t)));
+  const ta = new Set(ra.reps.map((x) => when(x.t)));
+  return !rb.reps.some((x) => ta.has(when(x.t)));
 }
 // B against A on an ABA session by abaCell, in the metric's direction: throughput with the lineage bar (the bar's
 // % and min(5,000 ops/s, 1% of A)), any other metric with the bar's % and its absolute part in the metric's unit.
-// In a certification (a lineage-<lineage>-<node>-certify-<date> data set) a B run counts only between two A runs.
+// In a certification (a lineage-<lineage>-<node>-certify-<date> data set) a B rep counts only between two A reps.
 const CERTIFY = /^lineage-.+-certify-\d{4}-\d\d-\d\d$/;
 function judgeAba(ra, rb, m, bothA) {
   const md = DATA.metrics[m], [relBar, absBar] = S.bar, perCall = md.unit === "ops/s";
-  const runs = [...ra.runs.map((x) => ["A", x, x.t]), ...rb.runs.map((x) => ["B", x, x.t])].sort((p, q) => when(p[2]) - when(q[2]))
+  const reps = [...ra.reps.map((x) => ["A", x, x.t]), ...rb.reps.map((x) => ["B", x, x.t])].sort((p, q) => when(p[2]) - when(q[2]))
     .map(([r, x]) => [r, ok(x) && x.v ? x.v : null]);
-  const c = abaCell(runs, perCall ? { pct: relBar, bothA } : { pct: relBar, gap: absBar, gapKind: "unit", bothA });
-  const how = `ABA, ${c.pairs || 0} B ${c.pairs === 1 ? "run" : "runs"} against their neighbouring A runs` +
+  const c = abaCell(reps, perCall ? { pct: relBar, bothA } : { pct: relBar, gap: absBar, gapKind: "unit", bothA });
+  const how = `ABA, ${c.pairs || 0} B ${c.pairs === 1 ? "rep" : "reps"} against their neighbouring A reps` +
     (c.spread_pct != null ? `, A-to-A spread ${c.spread_pct.toFixed(1)}%` : "");
-  if (c.class === "missing") return { status: "few", pairs: [], ratios: [], how, why: "ABA: no B run with an A run beside it", aba: c };
+  if (c.class === "missing") return { status: "few", pairs: [], ratios: [], how, why: "ABA: no B rep with an A rep beside it", aba: c };
   const up = c.class === "faster", down = c.class === "slower";
   const worse = md.better === "higher" ? down : up;
   const ref = median(c.refs), b = c.values;
@@ -358,8 +358,8 @@ function judge(ra, rb, m, bothA = false) {
   const [relBar, absBar] = S.bar;
   const perCall = md.unit === "ops/s";
   const delta = perCall ? (a, b) => 1e9 / b - 1e9 / a : (a, b) => b - a;
-  const am = new Map(ra.runs.filter(ok).filter((x) => x.p).map((x) => [x.p, x.v]));
-  const pairs = rb.runs.filter(ok).filter((x) => x.p && am.has(x.p)).map((x) => ({ p: x.p, a: am.get(x.p), b: x.v }));
+  const am = new Map(ra.reps.filter(ok).filter((x) => x.p).map((x) => [x.p, x.v]));
+  const pairs = rb.reps.filter(ok).filter((x) => x.p && am.has(x.p)).map((x) => ({ p: x.p, a: am.get(x.p), b: x.v }));
   // a verdict needs MIN_REPS pairs, or without pairs MIN_REPS valid reps a side; with fewer the change is shown but
   // judged "too few reps", never Pass
   let pct, dabs, ref, agree, how, ratios, enough;
@@ -373,7 +373,7 @@ function judge(ra, rb, m, bothA = false) {
     agree = enough && (ps.every((x) => x > 0) || ps.every((x) => x < 0));
     how = `${pairs.length} pairs`;
   } else {
-    const va = ra.runs.filter(ok).map((x) => x.v), vb = rb.runs.filter(ok).map((x) => x.v);
+    const va = ra.reps.filter(ok).map((x) => x.v), vb = rb.reps.filter(ok).map((x) => x.v);
     ratios = vb.map((v) => v / ra.value);
     pct = 100 * (rb.value / ra.value - 1);
     dabs = delta(ra.value, rb.value);

@@ -72,12 +72,12 @@ def test_one_file_is_one_run():
         set(c) == set(cells.CELL_KEYS) and "io_threads" not in c and "hardware" not in c
     )
     assert set(c["metrics"]["server_ops"]) == {"median", "min", "max", "cv"}
-    assert {"rep", "pair", "t", "ok", "server_ops"} <= set(c["runs"][0])
+    assert {"rep", "pair", "t", "ok", "server_ops"} <= set(c["reps"][0])
 
 
 def broken():
     def bump(d):
-        d["cells"][0]["runs"][0]["server_ops"] += 1
+        d["cells"][0]["reps"][0]["server_ops"] += 1
 
     return [
         ("missing run field", lambda d: d["run"].pop("reproduce")),
@@ -89,11 +89,11 @@ def broken():
             lambda d: d["run"]["fingerprint"]["server"].update(kernel="7.0"),
         ),
         ("summary stale", bump),
-        ("unknown metric", lambda d: d["cells"][0]["runs"][0].update(qps=1.0)),
-        ("why on a valid rep", lambda d: d["cells"][0]["runs"][0].update(why="x")),
+        ("unknown metric", lambda d: d["cells"][0]["reps"][0].update(qps=1.0)),
+        ("why on a valid rep", lambda d: d["cells"][0]["reps"][0].update(why="x")),
         (
             "rep repeated",
-            lambda d: d["cells"][0]["runs"].append(dict(d["cells"][0]["runs"][0])),
+            lambda d: d["cells"][0]["reps"].append(dict(d["cells"][0]["reps"][0])),
         ),
         ("cell id repeated", lambda d: d["cells"].append(copy.deepcopy(d["cells"][0]))),
         ("per-cell io-threads", lambda d: d["cells"][0].update(io_threads=4)),
@@ -151,7 +151,7 @@ def test_runs_of_one_commit_differ_in_their_fingerprint():
 
 # ---------- cells ----------
 def test_summary_and_missing_come_from_the_reps():
-    c = {"runs": [cells.rep(1, {"ops": 100.0}), cells.rep(2, {"ops": 300.0}), cells.rep(3, {}, ok=False, why="failed")],
+    c = {"reps": [cells.rep(1, {"ops": 100.0}), cells.rep(2, {"ops": 300.0}), cells.rep(3, {}, ok=False, why="failed")],
          "metrics": None, "missing": None}  # fmt: skip
     cells.summarize(c)
     assert (
@@ -161,7 +161,7 @@ def test_summary_and_missing_come_from_the_reps():
     )
     bad = cells.summarize(
         {
-            "runs": [cells.rep(1, {}, ok=False, why="No results")],
+            "reps": [cells.rep(1, {}, ok=False, why="No results")],
             "metrics": None,
             "missing": None,
         }
@@ -169,13 +169,33 @@ def test_summary_and_missing_come_from_the_reps():
     assert bad["metrics"] == {} and bad["missing"] == "No results"
 
 
+def old_format(doc):
+    """A run file as written before its cells named their reps "reps": they were "runs"."""
+    d = copy.deepcopy(doc)
+    d["cells"] = [
+        {("runs" if k == "reps" else k): v for k, v in c.items()} for c in d["cells"]
+    ]
+    return d
+
+
+def test_files_naming_reps_runs_still_check_and_build(tmp_path):
+    old = tmp_path / "data" / f"{CI1_ID}.json"
+    old.parent.mkdir()
+    old.write_text(json.dumps(old_format(load(CI1))))
+    assert '"runs":' in old.read_text() and '"reps":' not in old.read_text()
+    assert cli.main(["check", str(old)]) == 0
+    assert cli.main(["build", str(old.parent), "--out", str(tmp_path / "site")]) == 0
+    built = json.loads((tmp_path / "site" / "data" / f"{CI1_ID}.json").read_text())
+    assert built["cells"] == load(CI1)["cells"]
+
+
 def test_merge_numbers_new_reps_after_the_old():
     doc = load(CI1)
     c = doc["cells"][0]
     merged = cells.merge_cells(doc["cells"], [c])
     m = next(x for x in merged if x["id"] == c["id"])
-    n = len(c["runs"])
-    assert [r["rep"] for r in m["runs"]] == list(range(1, 2 * n + 1))
+    n = len(c["reps"])
+    assert [r["rep"] for r in m["reps"]] == list(range(1, 2 * n + 1))
     assert len(merged) == len(doc["cells"])
 
 
@@ -414,6 +434,14 @@ EXPIRED = ["exp_one", "exp_10pct", "exp_half", "exp_all_but_1"]
 
 
 @node
+def test_pages_read_files_naming_reps_runs(tmp_path):
+    old = tmp_path / f"{CI1_ID}.json"
+    old.write_text(json.dumps(old_format(load(CI1))))
+    q = {"x": f"#s=continuous&run={CI1_ID}&m=ops"}
+    assert harness("single-run", q, old) == harness("single-run", q, CI1)
+
+
+@node
 def test_compare_reproduces_the_4959_verdicts():
     q = {"default": "", "plain": series(BASE_ID, "none", PR_ID, "none")}
     for m in TTL + EXPIRED:
@@ -505,7 +533,7 @@ def session_of(pair):
 
 def first_session_median(cell, metric):
     first = {}
-    for r in cell["runs"]:
+    for r in cell["reps"]:
         first.setdefault(session_of(r["pair"]), r["t"])
         first[session_of(r["pair"])] = min(first[session_of(r["pair"])], r["t"])
     if not first:
@@ -513,7 +541,7 @@ def first_session_median(cell, metric):
     s = min(first, key=lambda k: (first[k], str(k)))
     vs = [
         r[metric]
-        for r in cell["runs"]
+        for r in cell["reps"]
         if session_of(r["pair"]) == s and r["ok"] and r.get(metric) is not None
     ]
     return statistics.median(vs) if vs else None
@@ -559,7 +587,7 @@ def scaled(doc, run_id, factors, memory=None):
     d = copy.deepcopy(doc)
     d["run"]["id"] = run_id
     for c in d["cells"]:
-        for r in c["runs"]:
+        for r in c["reps"]:
             for m, f in factors.items():
                 if f is None:
                     r.pop(m, None)
@@ -1487,7 +1515,7 @@ def test_tps_judges_the_client_rate_where_the_server_rate_is_missing(tmp_path):
     b = scaled(load(CI1), "b-run", {"ops": 2})
     for d in (a, b):
         for c in d["cells"][:4]:
-            for r in c["runs"]:
+            for r in c["reps"]:
                 r["server_ops"] = r["ops"]
         schema.finish(d)
     got = harness("compare", {"t": "#a=a-run&b=b-run&m=tps"}, *write(tmp_path, a, b))[
@@ -1610,7 +1638,7 @@ def test_a_cell_shows_one_session_and_labels_the_pooled_view():
         45,
         9,
     )  # 45 reps from 9 sessions, 5 of them shown
-    assert session == session_of(min(c["runs"], key=lambda r: r["t"])["pair"])
+    assert session == session_of(min(c["reps"], key=lambda r: r["t"])["pair"])
     assert value == first_session_median(c, "server_ops")
     assert (
         value != c["metrics"]["server_ops"]["median"]
@@ -1639,8 +1667,8 @@ def reps_of(doc, run_id, n, factor, pairs=True):
     """A copy of a run with each cell cut to its first n reps, ops scaled, the reps paired by id when pairs."""
     d = scaled(doc, run_id, {"ops": factor})
     for c in d["cells"]:
-        c["runs"] = c["runs"][:n]
-        for r in c["runs"]:
+        c["reps"] = c["reps"][:n]
+        for r in c["reps"]:
             r["pair"] = f"p.{r['rep']}" if pairs else None
     return schema.finish(d)
 
@@ -1717,7 +1745,7 @@ def test_the_cell_view_lists_every_metric_in_groups(tmp_path):
         "mem_run_used_memory": 1073741824.4,
     }
     for c in d["cells"]:
-        for r in c["runs"]:
+        for r in c["reps"]:
             r.update(extra)
     # the definitions as the results repo's metrics.json gives them (this repo's copy may not have them yet)
     p = tmp_path / "run.json"
@@ -1781,7 +1809,7 @@ def test_aba_cell_matches_the_lineage_rule_on_its_own_cases():
     q = {
         str(
             i
-        ): f"abaCell({json.dumps(c['runs'])}, {{ bothA: {json.dumps(c['both_a'])} }})"
+        ): f"abaCell({json.dumps(c['reps'])}, {{ bothA: {json.dumps(c['both_a'])} }})"
         for i, c in enumerate(cases)
     }
     got = harness("eval:compare", q, CI1)
@@ -1795,8 +1823,8 @@ def test_aba_cell_matches_the_lineage_rule_on_its_own_cases():
 
 
 def aba_pair(doc, run_id, role, sessions, sha=None, data_set=None):
-    """A copy of a CI run as one side of ABA sessions: sessions is [(attempt suffix, [ops/s per run], start
-    minute)], A's runs at even slots and B's at odd ones, ids <group>.<k><suffix> as benchmark.py order_pairs.
+    """A copy of a CI run as one side of ABA sessions: sessions is [(attempt suffix, [ops/s per rep], start
+    minute)], A's reps at even slots and B's at odd ones, ids <group>.<k><suffix> as benchmark.py order_pairs.
     """
     d = copy.deepcopy(doc) if sha is None else as_build(doc, run_id, sha, 1.0)
     d["run"]["id"] = run_id
@@ -1815,14 +1843,14 @@ def aba_pair(doc, run_id, role, sessions, sha=None, data_set=None):
                         t=f"2026-12-02T10:{minute + slot:02d}:00+00:00",
                     )
                 )
-        c["runs"] = runs
+        c["reps"] = runs
     return schema.finish(d)
 
 
 @node
-def test_aba_runs_are_judged_by_the_lineage_rule(tmp_path):
+def test_aba_reps_are_judged_by_the_lineage_rule(tmp_path):
     ci = load(CI1)
-    # A B A B A B A: A 500k, B 350k, about -30%, three B runs between A runs
+    # A B A B A B A: A 500k, B 350k, about -30%, three B reps between A reps
     a = aba_pair(ci, "aba-a", "A", [("", [5e5, 5.05e5, 5.02e5, 5.01e5], 0)])
     b = aba_pair(ci, "aba-b", "B", [("", [3.5e5, 3.52e5, 3.49e5], 0)], sha="e" * 40)
     # a first pass of 1 round and a rerun of 3: the rerun has the most pairs and decides
@@ -1842,7 +1870,7 @@ def test_aba_runs_are_judged_by_the_lineage_rule(tmp_path):
     # an A-to-A spread past 5%: noisy
     an = aba_pair(ci, "abn-a", "A", [("", [5e5, 5.4e5, 5e5], 0)])
     bn = aba_pair(ci, "abn-b", "B", [("", [4e5, 4e5], 0)], sha="e" * 40)
-    # B A B A: in a certification a B run without an A run on both sides does not count
+    # B A B A: in a certification a B rep without an A rep on both sides does not count
     cert = "lineage-x-n1-certify-2026-12-02"
     ac = aba_pair(ci, "abc-a", "B", [("", [5e5, 5e5], 0)], data_set=cert)
     bc = aba_pair(ci, "abc-b", "A", [("", [4e5, 4e5], 0)], sha="e" * 40, data_set=cert)
@@ -1862,7 +1890,7 @@ def test_aba_runs_are_judged_by_the_lineage_rule(tmp_path):
         got["rerun"]["counts"]["fail"] == 12
     )  # the rerun's -20%, not the first pass's +4%
     assert got["noisy"]["counts"]["noisy"] == 12
-    # A runs at the odd slots here: B at 0 and 2 has an A after it only, so in a certification only the second counts
+    # A reps at the odd slots here: B at 0 and 2 has an A after it only, so in a certification only the second counts
     one = harness(
         "eval:compare",
         {
@@ -1874,7 +1902,7 @@ def test_aba_runs_are_judged_by_the_lineage_rule(tmp_path):
         },
         *files,
     )
-    assert one["j"][:2] == ["exceed", 1] and one["j"][2].startswith("ABA, 1 B run")
+    assert one["j"][:2] == ["exceed", 1] and one["j"][2].startswith("ABA, 1 B rep")
     assert one["k"] == ["g1.a2", 3, -20]
 
 

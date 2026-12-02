@@ -18,7 +18,7 @@ both runners:
 | `--server-instance-type` | the type of a server on another host when it cannot be read there (`benchmark.py`) |
 | `--repository` | the builds' `owner/name` |
 | `--server-facts` | a server-facts file for a server on a host the client cannot ssh to: its entry for the commit gives the server's host facts, CPUs, binary sha256 and make arguments (`benchmark.py`) |
-| `--pair-id` | the pair id of the invocation's reps, the same for every build run back to back on one host pair (`benchmark.py`; with `--runs N` the reps get `<id>.<run>`; `matrix_runner.py` pairs the reps of a rotation itself) |
+| `--pair-id` | the pair id of the invocation's reps, the same for every build run back to back on one host pair (`benchmark.py`; with `--runs N` the reps get `<id>.<rep>`; `matrix_runner.py` pairs the reps of a rotation itself) |
 
 A server-facts file is written on the server's host at setup, once per build
 with that build's server running as it will for the benchmark:

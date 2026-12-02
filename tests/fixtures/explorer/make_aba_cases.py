@@ -95,7 +95,7 @@ for name, runs in CASES.items():
             {
                 "name": name,
                 "both_a": both_a,
-                "runs": [[x[0], x[2]] for x in runs],
+                "reps": [[x[0], x[2]] for x in runs],
                 "want": {k: r[k] for k in KEYS if k in r},
             }
         )
@@ -104,7 +104,7 @@ sha = subprocess.run(
 ).stdout.strip()
 doc = {
     "note": f"lineage_manager.verdict.aba_cell (lineage manager {sha}) with pct 2, gap 5000, gap_kind ops, "
-    "on each case's runs [role, ops/s] in run order; written by make_cases.py",
+    "on each case's reps [role, ops/s] in rep order; written by make_cases.py",
     "cases": out,
 }
 json.dump(doc, open(sys.argv[1], "w"), indent=1)

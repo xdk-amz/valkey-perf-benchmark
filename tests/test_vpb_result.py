@@ -201,7 +201,7 @@ def test_set_scenarios_keep_shape_mix_and_server_throughput():
     }
     assert (
         c["metrics"]["server_ops"]["median"] == 900.0
-        and c["runs"][0]["server_ops"] == 900.0
+        and c["reps"][0]["server_ops"] == 900.0
     )
 
 
@@ -227,7 +227,7 @@ def test_failed_invocation_is_a_missing_cell_and_a_later_one_fills_it():
         "sampler-smoke.json", cfg, invs=[{"scenario": s, "group": 1, "rows": [bad]}]
     )
     c = one["cells"][0]
-    assert (c["metrics"], c["missing"], c["runs"][0]["ok"], c["runs"][0]["why"]) == (
+    assert (c["metrics"], c["missing"], c["reps"][0]["ok"], c["reps"][0]["why"]) == (
         {},
         "No results",
         False,
@@ -245,7 +245,7 @@ def test_failed_invocation_is_a_missing_cell_and_a_later_one_fills_it():
     assert (
         c["missing"],
         c["metrics"]["ops"]["median"],
-        [r["rep"] for r in c["runs"]],
+        [r["rep"] for r in c["reps"]],
     ) == (None, 1000.0, [1, 2])
 
 
@@ -257,7 +257,18 @@ def test_write_joins_a_later_invocation_of_the_same_run(tmp_path):
     assert p1 == p2 and len(list((tmp_path / "vpb-runs").glob("*.json"))) == 1
     merged = json.loads(p1.read_text())
     assert schema.check_doc(merged, "merged") == []
-    assert all([r["rep"] for r in c["runs"]] == [1, 2] for c in merged["cells"])
+    assert all([r["rep"] for r in c["reps"]] == [1, 2] for c in merged["cells"])
+    # a file written before the rename names a cell's reps "runs": the new reps join them under "reps"
+    old = json.loads(p1.read_text())
+    old["cells"] = [
+        {("runs" if k == "reps" else k): v for k, v in c.items()} for c in old["cells"]
+    ]
+    p1.write_text(json.dumps(old))
+    again = json.loads(vpb_result.write_run(tmp_path, copy.deepcopy(doc)).read_text())
+    assert schema.check_doc(again, "again") == [] and '"runs"' not in json.dumps(
+        again["cells"]
+    )
+    assert all([r["rep"] for r in c["reps"]] == [1, 2, 3] for c in again["cells"])
     other = copy.deepcopy(FACTS)
     other["io_threads"] = 8  # another setup: another run, another file
     p3 = vpb_result.write_run(tmp_path, emit("sampler-smoke.json", cfg, other)[0])
@@ -308,7 +319,7 @@ def test_matrix_run_writes_one_file_per_build_and_fingerprint():
         "size": 10,
         "size_unit": "members",
     }
-    assert [r["pair"] for r in c["runs"]] == ["r1", "r2", "r3"] and "p999_ms" not in c[
+    assert [r["pair"] for r in c["reps"]] == ["r1", "r2", "r3"] and "p999_ms" not in c[
         "metrics"
     ]
     fp = d["run"]["fingerprint"]
@@ -620,7 +631,7 @@ def test_check_rejects_host_identifier_keys():
             "names a host identifier" in e for e in schema.check_doc(d, "x")
         ), bad
     d = copy.deepcopy(doc)
-    d["cells"][0]["runs"][0]["hostname"] = "x"
+    d["cells"][0]["reps"][0]["hostname"] = "x"
     assert schema.check_doc(d, "x")
 
 
@@ -775,7 +786,7 @@ def test_client_run_takes_the_remote_servers_facts_from_its_file(tmp_path, monke
     )
     assert (
         run["build"]["time"] == "2026-11-18T10:00:00Z"
-        and doc["cells"][0]["runs"][0]["pair"] == "p1.u.r1"
+        and doc["cells"][0]["reps"][0]["pair"] == "p1.u.r1"
     )
     # no entry for the build: the run file is written with what INFO says
     other = tmp_path / "other"
@@ -810,7 +821,7 @@ def test_pair_id_names_the_reps_of_each_invocation(tmp_path, monkeypatch, runs, 
     r._iterate_test_groups_scenarios = scenarios
     r._run_single_scenario = lambda *a: rows_for(proc, s)
     r.run_benchmark_config()
-    assert [x["pair"] for x in written(tmp_path)["cells"][0]["runs"]] == pairs
+    assert [x["pair"] for x in written(tmp_path)["cells"][0]["reps"]] == pairs
 
 
 def test_rewrite_adds_server_facts_and_pairs_and_joins_one_build(tmp_path):
@@ -833,7 +844,7 @@ def test_rewrite_adds_server_facts_and_pairs_and_joins_one_build(tmp_path):
             facts,
             [{"scenario": s, "group": 1, "rows": rows}],
         )
-        rep = doc["cells"][0]["runs"][0]
+        rep = doc["cells"][0]["reps"][0]
         if "why" in rep:  # as a file written before errors were scrubbed says it
             rep["why"] = "connect to 10.0.0.5 refused"
         assert vpb_result.facts_of(doc["run"])["server_cpus"] is None
@@ -870,7 +881,7 @@ def test_rewrite_adds_server_facts_and_pairs_and_joins_one_build(tmp_path):
         doc["run"]["id"].endswith(fp["hash"][:8])
         and doc["run"]["build"]["time"] == BUILD["time"]
     )
-    reps = doc["cells"][0]["runs"]
+    reps = doc["cells"][0]["reps"]
     assert [(x["rep"], x["pair"], x["ok"]) for x in reps] == [
         (1, "p1.u.r1", True),
         (2, "p1.u.r2", False),
@@ -996,5 +1007,5 @@ def test_matrix_run_file_carries_the_memory_readings():
     for d in docs:
         assert schema.check_doc(d, d["run"]["id"]) == []
         c = d["cells"][0]
-        assert c["runs"][0]["mem_run_used_memory"] == 1000
+        assert c["reps"][0]["mem_run_used_memory"] == 1000
         assert c["metrics"]["mem_run_mem_fragmentation_ratio"]["median"] == 2.73

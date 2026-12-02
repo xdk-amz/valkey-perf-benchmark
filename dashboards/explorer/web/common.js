@@ -153,7 +153,7 @@ async function load() {
   let spec;
   if (inline.length) {
     for (const s of inline) {
-      const d = JSON.parse(s.textContent);
+      const d = withReps(JSON.parse(s.textContent));
       DATA.files.set(d.run.id, Promise.resolve(d));
       DATA.runs.push(manifestEntry(d));
     }
@@ -169,6 +169,11 @@ async function load() {
   FP.fields = spec.fields;
 }
 
+// A run file's cells name their reps "reps"; a file written before the rename names them "runs": read both.
+function withReps(d) {
+  for (const c of d.cells || []) if (!c.reps && c.runs) { c.reps = c.runs; delete c.runs; }
+  return d;
+}
 // one run file, fetched once; a failed fetch is forgotten, so the next render tries again
 function getRun(id) {
   if (!DATA.files.has(id)) {
@@ -179,7 +184,7 @@ function getRun(id) {
       return r.json();
     }).then((d) => {
       if (d.schema !== "vpb-result") throw new Error(`${e.file}: unknown schema ${d.schema}`);
-      return d;
+      return withReps(d);
     });
     p.catch(() => DATA.files.delete(id));
     DATA.files.set(id, p);
@@ -380,7 +385,7 @@ function sessionOf(pair) {
 // a cell's sessions, in the order of each one's first rep
 function cellSessions(cell) {
   const first = new Map();
-  for (const r of cell.runs) {
+  for (const r of cell.reps) {
     const s = sessionOf(r.pair), t = when(r.t);
     if (!first.has(s) || t < first.get(s)) first.set(s, t);
   }
@@ -402,22 +407,22 @@ function cellView(cell, want) {
   const sessions = cellSessions(cell);
   const session = sessions.includes(want) ? want : sessions.length ? sessions[0] : null;
   const by = {};
-  const names = new Set([...Object.keys(cell.metrics), ...cell.runs.flatMap((r) => Object.keys(r).filter((k) => !REP_KEYS.has(k)))]);
+  const names = new Set([...Object.keys(cell.metrics), ...cell.reps.flatMap((r) => Object.keys(r).filter((k) => !REP_KEYS.has(k)))]);
   for (const m of names) {
     const s = cell.metrics[m];
-    const all = cell.runs.filter((r) => m in r).map((r) => ({ v: r[m], p: r.pair, s: sessionOf(r.pair), t: r.t, ok: r.ok, why: r.why, rep: r.rep }));
+    const all = cell.reps.filter((r) => m in r).map((r) => ({ v: r[m], p: r.pair, s: sessionOf(r.pair), t: r.t, ok: r.ok, why: r.why, rep: r.rep }));
     const of = (xs) => stats(xs.filter((x) => ok(x)).map((x) => x.v));
     if (!all.length) {
-      by[m] = { metric: m, value: s ? s.median : null, n: 0, spread: s ? { min: s.min, max: s.max, cv: s.cv } : null, runs: [],
+      by[m] = { metric: m, value: s ? s.median : null, n: 0, spread: s ? { min: s.min, max: s.max, cv: s.cv } : null, reps: [],
         session: null, sessions: [], pooled: null, missing: s ? null : cell.missing || "not measured" };
       continue;
     }
-    const runs = all.filter((x) => x.s === session), st = of(runs);
+    const reps = all.filter((x) => x.s === session), st = of(reps);
     const per = sessions.map((id) => { const xs = all.filter((x) => x.s === id); return { id, n: xs.filter((x) => ok(x)).length, stats: of(xs) }; })
       .filter((x) => x.n);
     const pooled = per.length > 1 ? { n: all.filter((x) => ok(x)).length, sessions: per.length, stats: of(all) } : null;
-    by[m] = { metric: m, value: st ? st.median : null, n: runs.filter((x) => ok(x)).length,
-      spread: st ? { min: st.min, max: st.max, cv: st.cv, mean: st.mean, sd: st.sd } : null, runs, session, sessions: per, pooled,
+    by[m] = { metric: m, value: st ? st.median : null, n: reps.filter((x) => ok(x)).length,
+      spread: st ? { min: st.min, max: st.max, cv: st.cv, mean: st.mean, sd: st.sd } : null, reps, session, sessions: per, pooled,
       missing: st ? null : cell.missing || "no valid rep in this session" };
   }
   return by;
@@ -472,7 +477,7 @@ function words(metric) {
 
 function strip(r) {
   if (!r) return h("p", { class: "note" }, "No measurements to plot.");
-  const vals = r.runs.filter((x) => x.v != null);
+  const vals = r.reps.filter((x) => x.v != null);
   if (!vals.length) return null;
   const md = DATA.metrics[r.metric];
   let lo = Math.min(...vals.map((x) => x.v)), hi = Math.max(...vals.map((x) => x.v));
@@ -494,7 +499,7 @@ function strip(r) {
   }
   kids.push(svg("text", { class: "tick", x: W - R, y: H - 2, "text-anchor": "end" }, mlabel(r.metric)));
   return h("figure", { style: "margin: 16px 0 0" },
-    svg("svg", { class: "strip", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${mlabel(r.metric)} of each run` }, kids),
+    svg("svg", { class: "strip", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${mlabel(r.metric)} of each rep` }, kids),
     h("figcaption", { class: "note" }, `● rep  ○ invalid rep  | median  ▬ \u00b11 std dev${sessionText(r) ? ` · ${sessionText(r)}` : ""}`));
 }
 function niceTicks(lo, hi, n) {
@@ -507,7 +512,7 @@ function niceTicks(lo, hi, n) {
 
 // every rep of a cell with each metric's value
 function runsTable(cell, ms) {
-  const reps = cell.runs;
+  const reps = cell.reps;
   if (!reps.length) return h("p", { class: "note" }, "No reps.");
   const rows = reps.map((r) => h("tr", {}, h("th", { scope: "row" }, r.rep), h("td", {}, r.pair || ""), h("td", {}, sessionOf(r.pair) ?? ""),
     ms.map((m) => h("td", { class: "num" }, r[m] == null ? "" : compact(r[m], DATA.metrics[m].unit))),

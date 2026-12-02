@@ -157,11 +157,11 @@ def _check_cell(c: Dict[str, Any], where: str, metrics: Dict[str, Any]) -> List[
     for k in ("pipeline", "clients"):
         if not isinstance(c[k], int) or isinstance(c[k], bool):
             errors.append(f"{where}: {k} is not an integer")
-    if not isinstance(c["runs"], list) or not c["runs"]:
-        return errors + [f"{where}: no runs"]
+    if not isinstance(c["reps"], list) or not c["reps"]:
+        return errors + [f"{where}: no reps"]
     reps = set()
-    for i, r in enumerate(c["runs"]):
-        rw = f"{where} run {i}"
+    for i, r in enumerate(c["reps"]):
+        rw = f"{where} rep {i}"
         if not isinstance(r, dict) or not {"rep", "pair", "t", "ok"} <= set(r):
             errors.append(f"{rw}: needs rep, pair, t and ok")
             continue
@@ -178,7 +178,7 @@ def _check_cell(c: Dict[str, Any], where: str, metrics: Dict[str, Any]) -> List[
     if errors:
         return errors
     want = cells.summarize(
-        {"runs": c["runs"], "metrics": None, "missing": None}
+        {"reps": c["reps"], "metrics": None, "missing": None}
     )  # recomputed from the reps
     if c["metrics"] != want["metrics"]:
         errors.append(f"{where}: metrics do not summarize the reps")

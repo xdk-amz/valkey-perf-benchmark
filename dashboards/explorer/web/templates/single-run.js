@@ -205,7 +205,7 @@ function panel(rows, metric, title) {
         const y1 = Y(spr.max), y2 = Y(Math.max(bottom, spr.min));
         g.append(svg("path", { class: "whisker", d: `M${x},${y1}V${y2}M${x - c},${y1}H${x + c}M${x - c},${y2}H${x + c}` }));
       }
-      g.append(svg("g", { class: "reps" }, r.rec.runs.filter((p) => ok(p) && p.v > 0).map((p, k) =>
+      g.append(svg("g", { class: "reps" }, r.rec.reps.filter((p) => ok(p) && p.v > 0).map((p, k) =>
         svg("circle", { class: "rep", cx: x + ((k % 5) - 2) * Math.min(3, bw / 10), cy: Y(p.v), r: 2 }))));
     }
     if (v > 0) {
