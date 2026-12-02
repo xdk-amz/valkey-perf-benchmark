@@ -18,8 +18,8 @@ on:
         required: false
         default: "1"
         type: string
-      groups:
-        description: "Test groups to run, e.g. 1,2 (empty = all groups in configs/tiering.json)"
+      tests:
+        description: "Tests to run, e.g. zipf80,unif80 (empty = every test of the nightly set)"
         required: false
         default: ""
         type: string
@@ -32,13 +32,13 @@ on:
           - "flashcache"
           - "mock"
           - "none"
-      custom_config:
-        description: "Config JSON to run instead of configs/tiering.json, exactly as entered. engine is not applied to it"
+      custom_overrides:
+        description: "JSON merged into every config of the run, after the engine's, e.g. {\"duration\": 30}"
         required: false
         default: ""
         type: string
       config_name:
-        description: "Name to save custom_config results under. Required with custom_config"
+        description: "Name to save custom_overrides results under. Required with custom_overrides"
         required: false
         default: ""
         type: string
@@ -78,7 +78,7 @@ jobs:
       MAX_COMMITS: ${{ inputs.max_commits || '1' }}
       NUM_RUNS: ${{ inputs.num_runs || '1' }}
       COMMITS_INPUT: ${{ inputs.commits || '' }}
-      GROUPS_INPUT: ${{ inputs.groups || '' }}
+      TESTS_INPUT: ${{ inputs.tests || '' }}
       AWS_REGION: ${{ secrets.AWS_REGION }}
       PG_HOST: ${{ secrets.POSTGRESQL_ENDPOINT }}
       PG_DATABASE: ${{ secrets.RDS_DATABASE }}
@@ -135,81 +135,61 @@ jobs:
           fi
           echo "VALKEY_BENCHMARK_PATH=$(pwd)/src/valkey-benchmark" >> "$GITHUB_ENV"
 
-      # mock has no storage file, so it drops the path and capacity settings.
-      # none drops the tiering settings, maxmemory and maxmemory-policy.
-      - name: Write engine config
+      # The nightly is the mixed-rw scenario's sets: @nightly (FlashCache) and @nightly-mem (the same tests in
+      # memory, for engine none). mock has no storage file, so it drops the path and capacity settings.
+      - name: Choose the engine's configs
         working-directory: ${{ env.PERF_BENCHMARK_DIR }}
         env:
-          CUSTOM_CONFIG: ${{ inputs.custom_config || '' }}
+          CUSTOM_OVERRIDES: ${{ inputs.custom_overrides || '' }}
           CONFIG_NAME_INPUT: ${{ inputs.config_name || '' }}
         run: |
-          if [[ -n "$GROUPS_INPUT" ]]; then
-            RUN_CONFIG="$RUNNER_TEMP/tiering-groups-${GROUPS_INPUT//[^0-9]/_}.json"
-          else
-            RUN_CONFIG="$RUNNER_TEMP/tiering.json"
-          fi
-          python - configs/tiering.json "$RUN_CONFIG" "$ENGINE" <<'EOF'
-          import copy
+          python - "$ENGINE" >> "$GITHUB_ENV" <<'EOF'
           import json
           import os
           import sys
 
-          from benchmark import validate_config, validate_cpu_allocation
+          from benchmark import load_configs, validate_cpu_allocation
 
-          source, target, engine = sys.argv[1:]
-          custom = os.environ["CUSTOM_CONFIG"].strip()
+          engine = sys.argv[1]
+          custom = os.environ["CUSTOM_OVERRIDES"].strip()
           name = os.environ["CONFIG_NAME_INPUT"].strip()
           engine_names = {
               "flashcache": "tiering",
               "mock": "tiering-mock",
               "none": "tiering-off",
           }
-
+          spec = "@nightly-mem" if engine == "none" else "@nightly"
+          overrides = {}
+          if engine == "mock":
+              overrides = {
+                  "tiering": {"engine": "mock", "path": None, "capacity": None},
+                  "maxmemory_policy": "allkeys-lru",
+              }
           if custom:
               if not name:
-                  sys.exit("::error::config_name is required with custom_config")
+                  sys.exit("::error::config_name is required with custom_overrides")
               if name in engine_names.values():
                   sys.exit(f"::error::config_name {name} is used by the engine runs")
               try:
-                  configs = json.loads(custom)
+                  extra = json.loads(custom)
               except json.JSONDecodeError as e:
-                  sys.exit(f"::error::custom_config is not valid JSON: {e}")
-              if isinstance(configs, dict):
-                  configs = [configs]
-              if not configs or not all(isinstance(c, dict) for c in configs):
-                  sys.exit("::error::custom_config must be an object or a list of objects")
+                  sys.exit(f"::error::custom_overrides is not valid JSON: {e}")
+              if not isinstance(extra, dict):
+                  sys.exit("::error::custom_overrides must be an object")
+              overrides.update(extra)
           else:
               if name:
-                  sys.exit("::error::config_name is only used with custom_config")
+                  sys.exit("::error::config_name is only used with custom_overrides")
               name = engine_names[engine]
-              with open(source) as f:
-                  configs = json.load(f)
-              for cfg in configs:
-                  server = cfg["custom-server-configs"]
-                  if engine == "mock":
-                      server["ext-storage-engine"] = "mock"
-                      server.pop("ext-storage-path", None)
-                      server.pop("ext-storage-capacity", None)
-                      server["maxmemory-policy"] = "allkeys-lru"
-                  elif engine == "none":
-                      for key in list(server):
-                          if key.startswith("ext-storage-") or key.startswith("maxmemory"):
-                              del server[key]
-
-          for cfg in configs:
-              try:
-                  check = copy.deepcopy(cfg)
-                  validate_config(check)
-                  validate_cpu_allocation(check)
-              except ValueError as e:
-                  sys.exit(f"::error::the benchmark config is not valid: {e}")
-          with open(target, "w") as f:
-              json.dump(configs, f, indent=2)
-          with open(os.environ["GITHUB_ENV"], "a") as f:
-              f.write(f"CONFIG_NAME={name}\n")
+          try:
+              for cfg in load_configs("mixed-rw", spec, overrides):
+                  validate_cpu_allocation(cfg)
+          except ValueError as e:
+              sys.exit(f"::error::the benchmark config is not valid: {e}")
+          print(f"RUN_SPEC={spec}")
+          print(f"RUN_OVERRIDES={json.dumps(overrides)}")
+          print(f"CONFIG_NAME={name}")
           EOF
-          cat "$RUN_CONFIG"
-          echo "RUN_CONFIG=$RUN_CONFIG" >> "$GITHUB_ENV"
 
       - name: Pre-flight host checks
         working-directory: ${{ env.PERF_BENCHMARK_DIR }}
@@ -219,19 +199,22 @@ jobs:
             exit 1
           fi
           lscpu -p=CPU,NODE > "$RUNNER_TEMP/cpu_nodes.csv"
-          python - "$RUN_CONFIG" "$RUNNER_TEMP/cpu_nodes.csv" <<'EOF'
+          python - "$RUNNER_TEMP/cpu_nodes.csv" <<'EOF'
           import json
+          import os
           import sys
 
+          from benchmark import load_configs
           from utils.cpu_utils import (
               calculate_client_cpu_ranges,
               calculate_server_cpu_ranges,
               parse_core_range,
           )
 
-          config_path, nodes_path = sys.argv[1:]
-          with open(config_path) as f:
-              configs = json.load(f)
+          (nodes_path,) = sys.argv[1:]
+          configs = load_configs(
+              "mixed-rw", os.environ["RUN_SPEC"], json.loads(os.environ["RUN_OVERRIDES"])
+          )
           node_of = {}
           with open(nodes_path) as f:
               for line in f:
@@ -270,7 +253,7 @@ jobs:
             --username "$PG_USERNAME")
           python utils/postgres_track_commits.py cleanup \
             --table "$TRACKING_TABLE" \
-            --config-file "$RUN_CONFIG" \
+            --config "mixed-rw/$RUN_SPEC" --overrides "$RUN_OVERRIDES" \
             --host "$PG_HOST" \
             --port 5432 \
             --database "$PG_DATABASE" \
@@ -299,7 +282,7 @@ jobs:
               --repo "$VALKEY_PATH" \
               --branch "upstream/unstable..$VALKEY_BRANCH" \
               --first-parent \
-              --config-file "$RUN_CONFIG" \
+              --config "mixed-rw/$RUN_SPEC" --overrides "$RUN_OVERRIDES" \
               --max-commits "$MAX_COMMITS" \
               --host "$PG_HOST" \
               --port 5432 \
@@ -331,7 +314,7 @@ jobs:
           python utils/postgres_track_commits.py mark \
             --table "$TRACKING_TABLE" \
             --repo "$VALKEY_PATH" \
-            --config-file "$RUN_CONFIG" \
+            --config "mixed-rw/$RUN_SPEC" --overrides "$RUN_OVERRIDES" \
             --status in_progress \
             --host "$PG_HOST" \
             --port 5432 \
@@ -351,14 +334,14 @@ jobs:
             echo "=== Benchmarking $SHA ==="
             git -C "$VALKEY_PATH" checkout --detach "$SHA"
             python benchmark.py \
-              --config "$RUN_CONFIG" \
+              --scenario mixed-rw --config "$RUN_SPEC" --overrides "$RUN_OVERRIDES" \
               --commits "$SHA" \
               --valkey-path "../$VALKEY_DIR" \
               --valkey-benchmark-path "$VALKEY_BENCHMARK_PATH" \
               --target-ip 127.0.0.1 \
               --results-dir results \
               --runs "$NUM_RUNS" \
-              ${GROUPS_INPUT:+--groups "$GROUPS_INPUT"}
+              ${TESTS_INPUT:+--scenarios "$TESTS_INPUT"}
             HEAD_SHA=$(git -C "$VALKEY_PATH" rev-parse HEAD)
             if [[ "$HEAD_SHA" != "$SHA" ]]; then
               echo "::error::benchmarked $HEAD_SHA instead of $SHA"
@@ -427,7 +410,7 @@ jobs:
           python utils/postgres_track_commits.py mark \
             --table "$TRACKING_TABLE" \
             --repo "$VALKEY_PATH" \
-            --config-file "$RUN_CONFIG" \
+            --config "mixed-rw/$RUN_SPEC" --overrides "$RUN_OVERRIDES" \
             --status complete \
             --host "$PG_HOST" \
             --port 5432 \
@@ -452,7 +435,7 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
 
       - name: Cleanup stale commit tracking
-        if: always() && env.RUN_CONFIG != ''
+        if: always() && env.RUN_SPEC != ''
         continue-on-error: true
         working-directory: ${{ env.PERF_BENCHMARK_DIR }}
         run: |
@@ -463,7 +446,7 @@ jobs:
             --username "$PG_USERNAME")
           python utils/postgres_track_commits.py cleanup \
             --table "$TRACKING_TABLE" \
-            --config-file "$RUN_CONFIG" \
+            --config "mixed-rw/$RUN_SPEC" --overrides "$RUN_OVERRIDES" \
             --host "$PG_HOST" \
             --port 5432 \
             --database "$PG_DATABASE" \

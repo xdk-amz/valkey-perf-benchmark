@@ -1,0 +1,6 @@
+{
+ "extends": "base-smoke",
+ "set_size": 10,
+ "member_selector": "new",
+ "template": "sadd"
+}

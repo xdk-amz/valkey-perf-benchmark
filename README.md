@@ -74,18 +74,17 @@ valkey-perf-benchmark/
 │   │   └── sync-dashboards.yml       # Sync Grafana dashboards to the deployment
 │   └── workflow-templates/
 │       └── pr-benchmark-template.yml # Reusable PR-triggered benchmark template
-├── scenarios/                # One runner per scenario and its configs (scenarios/README.md)
+├── scenarios/                # Every benchmark: one runner per scenario, its configs and sets (scenarios/README.md)
+│   ├── commands/            # One valkey-benchmark test at a time: default, arm, tag-arm, cluster-tls
+│   ├── command-throughput/  # Server-side ops/s per command shape, one config per cell; sets full, quick, ...
+│   ├── set-commands/        # Set commands over shapes and TTL mixes: full, smoke
+│   ├── search/              # valkey-search phases: fts-arm, fts-shortened-arm, module-smoke-arm
+│   ├── mixed-rw/            # Mixed reads and writes, in memory and tiered; sets nightly, nightly-mem
+│   ├── mixed-size/          # Value-size classes on one server
+│   ├── tiering-latency/     # The storage layer's read latency
+│   └── write-read/          # A write test then a read test: sampler-smoke
 ├── scenario.py               # Runs a scenario's configs on any builds, in ABA order
-├── configs/                  # Benchmark configuration files
-│   ├── benchmark-configs.json           # Standard core benchmark configs
-│   ├── benchmark-config-arm.json        # Core configs tuned for arm hosts
-│   ├── benchmark-configs-cluster-tls.json # Cluster + TLS core configs
-│   ├── benchmark-config-tag-arm.json    # Tag-index benchmark configs (arm)
-│   ├── set-commands.json                # Set command matrix (see Set command scenarios)
-│   ├── set-commands-smoke.json          # Small version of the set matrix
-│   ├── fts-benchmarks-arm.json          # Full search test suite (16 groups, arm)
-│   ├── fts-benchmarks-shortened-arm.json # Shortened search suite (4 groups, arm)
-│   └── module-test-arm.json             # Minimal module framework smoke test
+├── matrix_runner.py          # Runs command-throughput cells: a server host and generator hosts
 ├── dashboards/              # Grafana dashboards and AWS infrastructure
 │   ├── grafana/            # Grafana dashboard definitions and Helm config
 │   ├── kubernetes/         # Kubernetes manifests (ALB Ingress)
@@ -118,7 +117,6 @@ valkey-perf-benchmark/
 │   └── disk.py             # Raw block device stat counters (local only)
 ├── process_metrics.py       # Parses and formats benchmark results (MetricsProcessor)
 ├── preload.py               # Server-side set preload with an encoding check
-├── set_matrix.py            # Compiles a set_matrix block into test_groups
 ├── tests/                   # Test suite
 │   ├── integration/        # Integration tests (+ README)
 │   └── test_*.py           # Unit tests (pytest)
@@ -144,8 +142,8 @@ python benchmark.py
 # Run only the client component against an existing server
 python benchmark.py --mode client --target-ip 192.168.1.100
 
-# Use a specific configuration file
-python benchmark.py --config ./configs/my-custom-config.json
+# Run another scenario config (scenarios/<scenario>/configs/<config>.json)
+python benchmark.py --scenario commands --config arm
 
 # Benchmark specific commit(s) or ref(s)
 python benchmark.py --commits 1a2b3c4d
@@ -177,13 +175,13 @@ python benchmark.py --commits HEAD --baseline unstable
 python benchmark.py --commits HEAD --runs 5
 
 # Several builds in one order, each in its own checkout (label=sha:path to valkey-server)
-python benchmark.py --config configs/sampler-smoke.json \
+python benchmark.py --scenario write-read --config sampler-smoke \
   --build unstable=<sha>:../unstable/src/valkey-server \
   --build node=<sha>:../node/src/valkey-server \
   --order aba --aba-rounds 3 --kind screen
 ```
 
-With `--build`, a `test_groups` config runs one test group at a time: the
+With `--build`, a config runs one test group at a time: the
 group's load and every scenario after it, so each scenario sees the state the
 whole config gives it. Within a group the builds run in the matrix runner's
 order: `--order rotate` runs every build once per rep (`--runs` reps, rep k
@@ -295,11 +293,11 @@ python benchmark.py --log-level DEBUG
 # Use a custom valkey-benchmark executable (useful for testing modified versions)
 python benchmark.py --valkey-benchmark-path /path/to/custom/valkey-benchmark
 
-# Run only a subset of test groups / scenarios (test_groups configs)
-python benchmark.py --config configs/fts-benchmarks-arm.json --module search --groups 1,2 --scenarios a,b
+# Run only a subset of a config's test groups / scenarios
+python benchmark.py --scenario search --config fts-arm --module search --groups 1,2 --scenarios a,b
 
 # Run a single cluster mode from a config that lists both [false, true]
-python benchmark.py --config configs/fts-benchmarks-arm.json --cluster-mode-filter true
+python benchmark.py --scenario search --config fts-arm --cluster-mode-filter true
 
 # Skip profiling passes and config_sets for a quick single pass
 python benchmark.py --skip-profiling --skip-config-set
@@ -332,74 +330,54 @@ python benchmark.py --valkey-path /custom/valkey --valkey-benchmark-path /custom
 
 ## Configuration
 
-Create benchmark configurations in JSON format. Each object represents a single set of options and configurations are **not** automatically cross-multiplied. Example:
+Every benchmark is a scenario and its configs: `scenarios/<scenario>/run.py`, the flow with every stage, and
+`scenarios/<scenario>/configs/<config>.json`, the knobs. A set, `scenarios/<scenario>/sets/<set>.json`, names
+configs to run together, in order, with the run settings they are meant for. `scenarios/README.md` has the config
+fields, the sizing rules and every scenario.
 
-```json
-[
-  {
-    "requests": [10000000],
-    "keyspacelen": [10000000],
-    "data_sizes": [16, 64, 256],
-    "pipelines": [1, 10, 100],
-    "commands": ["SET", "GET"],
-    "cluster_mode": "yes",
-    "tls_mode": "yes",
-    "warmup": 10,
-    "io-threads": [1, 4, 8],
-    "server_cpu_range": "0-1",
-    "client_cpu_range": "2-3",
-    "custom-server-configs": {
-      "maxmemory": "4gb",
-      "timeout": "300"
-    },
-    "post_commands": ["INFO memory", "MEMORY STATS"]
-  }
-]
+| Scenario | Runs with | Configs and sets |
+|---|---|---|
+| `commands` | `benchmark.py` | one valkey-benchmark test at a time for every combination of its lists: `default`, `arm`, `tag-arm`, `cluster-tls` |
+| `command-throughput` | `matrix_runner.py` | server-side ops/s of one command shape in a fixed window, load from generator hosts; one config per cell, sets `full`, `quick`, `scaling-2c` to `scaling-16c`, `iot4-p1`, `smoke-loopback` |
+| `set-commands` | `benchmark.py` | set commands over set shapes and TTL mixes: `full`, `smoke` |
+| `search` | `benchmark.py` | valkey-search phases, each an index load and its queries: `fts-arm`, `fts-shortened-arm`, `module-smoke-arm` |
+| `mixed-rw` | `scenario.py`, `benchmark.py` | mixed reads and writes, in memory and tiered: the tiering tests, sets `nightly` and `nightly-mem` |
+| `mixed-size`, `tiering-latency` | `scenario.py` | value-size classes on one server, and the storage layer's read latency |
+| `write-read` | `benchmark.py` | a write test then a read test of the same keyspace: `sampler-smoke` |
+
+```bash
+python benchmark.py --scenario commands --config arm
+python benchmark.py --scenario mixed-rw --config @nightly --commits <sha>
+python benchmark.py --scenario set-commands --config smoke --overrides '{"run_commands": ["sismember"]}'
 ```
 
-Internally, this basic format is compiled into the scenario model at load time: each combination of the list-valued fields (requests x keyspacelen x data_sizes x pipelines x clients x commands) becomes a generated test group containing a single scenario, and the runner executes only the `test_groups` path. This is purely an internal translation: benchmark invocations and `metrics.json` outputs are unchanged, and both the basic format and the `test_groups` format (see Module Config Structure) remain fully supported.
+`--config` takes config names, comma-separated, or `@<set>`. `--overrides` is a JSON object merged into every
+config before it compiles (objects key by key, null deletes a key), and the run file records it. A set's fields
+besides `configs` are run-level fields of every config it runs, such as `test_name`, `build_args` and
+`cpu_allocation` for the tiering nightly.
 
-#### Custom Server Configs Examples
+A config extends another with `extends`. A config marked `"abstract": true` is a base other configs extend: it
+does not run, and it is no cell's root.
 
-Add server configs the benchmark does not manage (e.g. memory limits, timeouts):
-```json
-"custom-server-configs": {
-  "maxmemory": "4gb",
-  "timeout": "300",
-  "maxclients": "10000"
-}
-```
+### The run config
 
-Combine with a baseline `.conf` file:
-```json
-"custom-server-config-file": "/etc/valkey/baseline.conf",
-"custom-server-configs": {
-  "hz": "100",
-  "tcp-keepalive": "60"
-}
-```
+A scenario's `run.py` compiles a config into the run config VPB's runner executes: run-level fields and
+`test_groups`, each a list of scenarios. `vpb_scenarios(cfg)` returns the one group of a config (its cell), or
+`vpb_groups(cfg)` every group itself, each its own cell, with `vpb_settings(cfg)` for the run-level fields. The
+fields below are what a `run.py` emits.
 
-### Configuration Parameters
+| Run-level field | Description |
+| ------------------ | -------------------------------------------------------------- |
+| `cluster_mode` | Whether to enable cluster mode; a list runs each |
+| `tls_mode` | Whether to enable TLS |
+| `io-threads` | I/O threads for the server; a list runs each |
+| `server_cpu_range`, `client_cpu_range` | CPU cores for server and client (e.g. "0-3", "0,2,4", or "144-191,48-95") |
+| `custom-server-configs` | Server settings the benchmark does not manage (e.g. `{"maxmemory": "4gb", "timeout": "300"}`) |
+| `custom-server-config-file` | A Valkey-format `.conf` file passed positionally to `valkey-server`, as a baseline |
+| `build_args` | Extra `NAME=value` variables passed to `make` when the framework builds Valkey (e.g. `["BUILD_EXT_STORAGE=yes"]`). `BUILD_TLS` is not allowed because it comes from `tls_mode`. Each name may appear once |
+| `modules`, `cluster_nodes`, `cluster_ports`, `cpu_allocation`, `config_sets`, `profiling_sets`, `monitoring` | Modules, multi-node clusters, CPU split, CONFIG SET variants and profiling passes (Module Testing below) |
 
-| Parameter          | Description                                                    | Data Type           | Multiple Values |
-| ------------------ | -------------------------------------------------------------- | ------------------- | --------------- |
-| `requests`         | Number of requests to perform                                  | Integer             | Yes             |
-| `keyspacelen`      | Key space size (number of distinct keys)                       | Integer             | Yes             |
-| `data_sizes`       | Size of data in bytes                                          | Integer             | Yes             |
-| `pipelines`        | Number of commands to pipeline                                 | Integer             | Yes             |
-| `clients`          | Number of concurrent client connections                        | Integer             | Yes             |
-| `commands`         | Valkey commands to benchmark                                   | String              | Yes             |
-| `cluster_mode`     | Whether to enable cluster mode                                 | String ("yes"/"no") | No              |
-| `tls_mode`         | Whether to enable TLS                                          | String ("yes"/"no") | No              |
-| `warmup`           | Warmup time in seconds before benchmarking                     | Integer             | No              |
-| `io-threads`       | Number of I/O threads for server                               | Integer             | Yes             |
-| `server_cpu_range` | CPU cores for server (e.g. "0-3", "0,2,4", or "144-191,48-95") | String              | No              |
-| `client_cpu_range` | CPU cores for client (e.g. "4-7", "1,3,5", or "0-3,8-11")      | String              | No              |
-| `custom-server-configs` | Additional server configuration options the benchmark does not manage (e.g. `{"maxmemory": "4gb", "timeout": "300"}`). | Object (key-value pairs) | No |
-| `custom-server-config-file` | Path to a Valkey-format `.conf` file passed positionally to `valkey-server`. Used as a baseline configuration. | String (path) | No |
-| `build_args` | Extra `NAME=value` variables passed to `make` when the framework builds Valkey (e.g. `["BUILD_EXT_STORAGE=yes"]`). `BUILD_TLS` is not allowed because it comes from `tls_mode`. Each name may appear once. | List of strings | No |
-
-**Note on `custom-server-configs`**: This field lets you pass extra configuration options to the Valkey server at startup (e.g. `maxmemory`, `timeout`, `maxclients`, `tcp-keepalive`, `hz`), and to override a benchmark-managed default such as `maxmemory-policy`.
+**Note on `custom-server-configs`**: This field lets you pass extra configuration options to the Valkey server at startup (e.g. `maxmemory`, `timeout`, `maxclients`, `tcp-keepalive`, `hz`), and to override a benchmark-managed default such as `maxmemory-policy`. A scenario config's `server` block becomes it.
 
 **Precedence**: Configs are applied in this order on the `valkey-server` command line:
 
@@ -411,27 +389,9 @@ A key you set in `custom-server-configs` wins over the benchmark default for tha
 
 `custom-server-configs` is for settings the framework does not manage. A key the framework sets from another config field (`port`, `tls_mode`, `modules`, `cluster_mode`, `cluster_nodes`, `cluster_config_dir`) or needs for process management (`daemonize`, `logfile`, `save`, `appendonly`, `protected-mode`) is rejected at config validation with a message naming the reason. `io-threads` may be set through `custom-server-configs`, but not at the same time as the top-level `io-threads` field, which sweeps multiple values.
 
-When `warmup` is provided for read commands, the benchmark performs three stages:
-
-1. A data injection pass using the corresponding write command with `--sequential` to seed the keyspace.
-2. A warmup run of the read command (without `--sequential`) for the specified duration.
-3. The main benchmark run of the read command.
-
-Supported commands:
-
-```
-"SET", "GET", "RPUSH", "LPUSH", "LPOP", "SADD", "SPOP", "HSET", "GET", "MGET", "LRANGE", "SPOP", "ZPOPMIN"
-```
-
-### Scenario-based Configurations (`test_groups`)
-
-For module benchmarks (e.g. `valkey-search`) a scenario-based format is also supported.
-Instead of a cross-product of `commands x data_sizes x ...`, each scenario is an
-explicit test with its own `command`, `dataset`, `clients`, `duration`/`requests`,
-and `warmup`. Scenarios are grouped under `test_groups`. Sub-flags of the command
-can be expanded via `options` (e.g. `NOCONTENT`) into separate variants.
-
-Two scenario types worth calling out:
+A scenario is an explicit test with its own `test` (a valkey-benchmark `-t` name) or `command`, `dataset`,
+`clients`, `duration`/`requests`, and `warmup`. Sub-flags of the command can be expanded via `options` (e.g.
+`NOCONTENT`) into separate variants. Two scenario types worth calling out:
 
 - **`type: "write"` / `type: "read"`** — a single benchmark process against the
   server. Reads may be `cluster_execution: "parallel"` to fan out one client per
@@ -443,16 +403,17 @@ Two scenario types worth calling out:
   declared on a mixed scenario are applied to every read sub-scenario, not to a
   (non-existent) top-level command.
 
-Datasets consumed by scenarios can be generated ahead of time from a
-`dataset_generation` block in the same config, via `scripts/setup_datasets.py`.
-Supported CSV transforms include `wikipedia`, `inject`, `repeat`, `prefix_gen`,
-`proximity_phrase`, `expansion`, `fuzzy`, `numeric_range`, and `tag_list`. The
-`fuzzy` transform pairs with a `type: "fuzzy"` query generator so a query term
-matches variant 0 of its corresponding dataset row and `target_distance`-edit
-variants (insert/delete/substitute) match under fuzzy search.
+When `warmup` is provided for read commands of the `commands` scenario, the benchmark performs three stages:
 
-See `configs/module-test-arm.json` for a runnable example that includes a
-mixed workload and per-cluster-execution options.
+1. A data injection pass using the corresponding write command with `--sequential` to seed the keyspace.
+2. A warmup run of the read command (without `--sequential`) for the specified duration.
+3. The main benchmark run of the read command.
+
+Datasets consumed by search scenarios are generated ahead of time from the config's `dataset_generation` block,
+via `scripts/setup_datasets.py --scenario search --config <config>`. Supported CSV transforms include `wikipedia`,
+`inject`, `repeat`, `prefix_gen`, `proximity_phrase`, `expansion`, `fuzzy`, `numeric_range`, and `tag_list`. The
+`fuzzy` transform pairs with a `type: "fuzzy"` query generator so a query term matches variant 0 of its
+corresponding dataset row and `target_distance`-edit variants (insert/delete/substitute) match under fuzzy search.
 
 ### Steps after the load and after the run (`after_populate`, `after_run`)
 
@@ -466,14 +427,6 @@ A scenario can list steps to run between its load and its measured run, and afte
 | `{"key_states": {"command": "DEBUG OBJECT", "args": ["fast"], "field": "storage_state", "in_memory": [0, 1], "as": "mem_values_pct"}}` | Sends the command for every key and records the percentage whose `field` is one of `in_memory`, as the metric named by `as` (`mem_values_pct` after the load, `mem_values_pct_end` after the run) |
 
 A step's metric reaches the run file when `metrics.json` defines it.
-
-### Sizing maxmemory by the share of values in memory (`maxmemory_sizing`)
-
-`"maxmemory_sizing": {"hot_pct": 20, "per_key_bytes": 140, "value_mem_bytes": 640}` sets
-`custom-server-configs.maxmemory` to keys x `per_key_bytes` + `overhead_mb` MiB + `hot_pct`% x keys x
-`value_mem_bytes`, so about `hot_pct`% of the values stay in memory and the rest go to external storage.
-`per_key_bytes` (what a key costs with its value elsewhere) and `value_mem_bytes` (what one value costs in memory)
-are measured on the build. `keys` defaults to the first `keyspacelen` and `overhead_mb` to 1.
 
 ### Post-run Commands (`post_commands`)
 
@@ -511,60 +464,48 @@ command and its result, plus the scenario's `id` as `scenario` when it has one:
 ]
 ```
 
-### Matrix Scenarios (`matrix`)
+### Matrix Scenarios (`command-throughput`)
 
-A `matrix` block describes workloads as **scenario templates** and
-**parameters**, with no values in either; a **run profile** supplies the
-values and the loader expands profile × templates into `test_groups`, one
-group per template (`configs/matrix/perf-matrix.json`, profiles in
-`configs/matrix/profiles/`).
+The `command-throughput` scenario's configs are one cell each, named by the cell's id. `template` picks the
+command shape, such as `HGET {key} {field}` over hashes of `fields_per_hash` fields where `field_selector` /
+`field_index` choose the field, from `scenarios/command-throughput/shapes.json`, which also gives every
+parameter's meaning, type, unit and domain (`min`, `max`, `values`, `when`). The abstract `base` configs hold the
+values every cell starts from.
 
-- `matrix.parameters`: each parameter's meaning, type, unit and domain
-  (`min`, `max`, `values`, `when`). Connections, pipeline depth and client
-  threads are independent; the compiler only checks that connections split
-  exactly over generator hosts × client threads.
-- `matrix.scenarios`: templates such as `HGET {key} {field}` over hashes of
-  `fields_per_hash` fields, where `field_selector` / `field_index` choose
-  the field. Each lists the template parameters it `uses`.
-- A profile's `values` apply to every template, its `scenarios` entries
-  override them per template, and any list is swept. `run` holds the
-  run-wide `reps` and the expected `instance_shapes`.
-- `generator` is a parameter (`valkey-benchmark` or `memtier`, see
-  `generators.py`). Each cell lists the generator features it needs (Zipf,
-  hot keys, random TTLs, per-request random data, one-stream read/write
-  mixes, multi-key commands in cluster mode); a cell whose generator lacks
-  one is rejected before anything runs.
+- Connections, pipeline depth and client threads are independent; the compiler only checks that connections
+  split exactly over generator hosts × client threads.
+- `generator` is a parameter (`valkey-benchmark` or `memtier`, see `generators.py`). Each cell lists the generator
+  features it needs (Zipf, hot keys, random TTLs, per-request random data, one-stream read/write mixes, multi-key
+  commands in cluster mode); a cell whose generator lacks one is rejected before anything runs.
 - `server_mode` is `CME` (a single node owning every slot) or `CMD`.
+- `test_name`, `port`, `server_args`, `gates` and `verdict` are run-level: every config of a run has the same.
+- A set lists cells in run order with the run's `reps` and the `instance_shapes` the runner checks the hosts
+  against.
 
-Matrix configs run on `matrix_runner.py` (also reached through
-`benchmark.py --config <matrix config>`): one server host and one or more
-generator hosts over ssh, two or more builds (`--build label=sha:path`)
-alternating per rep with a server restart before each, and server-side
-ops/s over the window. Gates mark a rep invalid with its reason: every
-planned client connected at the window end, no generator host's CPUs above
-`max_generator_busy_pct`, error replies under `max_error_reply_pct`, no
-generator error; a run refuses to start when the median PING round trip
-exceeds `rtt_gate_ms`. A cell gets a verdict from 2 valid reps per build
-(`verdict` block); otherwise it is MISSING with the reasons.
+`matrix_runner.py` runs them: one server host and one or more generator hosts over ssh, two or more builds
+(`--build label=sha:path`) alternating per rep with a server restart before each, and server-side ops/s over the
+window. Gates mark a rep invalid with its reason: every planned client connected at the window end, no generator
+host's CPUs above `max_generator_busy_pct`, error replies under `max_error_reply_pct`, no generator error; a run
+refuses to start when the median PING round trip exceeds `rtt_gate_ms`. A cell gets a verdict from 2 valid reps per
+build (`verdict` block); otherwise it is MISSING with the reasons.
 
 ```bash
 # loopback, one host
-python matrix_runner.py --config configs/matrix/perf-matrix.json --profile smoke-loopback \
+python matrix_runner.py --scenario command-throughput --config @smoke-loopback \
     --build base=<sha>:../valkey-base/src/valkey-server \
     --build cand=<sha>:../valkey-cand/src/valkey-server \
     --memtier memtier_benchmark --cli ../valkey-cand/src/valkey-cli
 
-# a server host and a generator host (run on the generator host)
-python3 matrix_runner.py --config configs/matrix/perf-matrix.json --profile slice-iot4-p1 \
+# a server host and a generator host (run on the generator host), some cells of a set
+python3 matrix_runner.py --scenario command-throughput --config @full --cells t1-get-p1-iot1,t2-hget-p16-iot1 \
     --build ... --server-host <ssh target> --server-bind <server private ip> \
     --target-ip <server private ip> --generator-hosts local \
     --server-layout 'main=1;io=2;other=67-79' --generator-cpus 16-95 ...
 ```
 
-`scripts/resolve_matrix.py` writes a config with the profile inlined and
-JSON overrides merged, and prints the cell count. The `Matrix Scenarios`
-workflow (`workflow_dispatch`) takes a profile name and an overrides object
-and runs the profile over loopback on one runner.
+`--overrides` merges a JSON object into every cell's config. `python -m scenarios.lib cells --scenario
+command-throughput --config @full` prints the cells as JSON. The `Matrix Scenarios` workflow
+(`workflow_dispatch`) takes a set name and an overrides object and runs the set over loopback on one runner.
 
 ## Results
 
@@ -634,7 +575,7 @@ The project includes several GitHub Actions workflows for automated testing and 
 - **`benchmark_release_tags.yml`**: Benchmarks a specified list of Valkey release tags
 - **`module-benchmark.yml`**: Module framework smoke test on GitHub runners
   - Validates the module benchmarking framework with a minimal test
-  - Uses `configs/module-test-arm.json` (small, quick)
+  - Uses the `search` scenario's `module-smoke-arm` config (small, quick)
   - Builds valkey-server + valkey-search and runs a quick smoke test
 - **`set_scenarios.yml`**: Manual run of the set command matrix against any Valkey repository and ref (see [Set command scenarios](#set-command-scenarios))
 - **`basic.yml`**: Basic benchmark validation
@@ -670,6 +611,9 @@ Each commit is tracked with the actual configuration content used for benchmarki
 - Benchmarking the same commit with different configs
 - Reproducibility by storing complete config data
 
+A tracked config is a scenario reference, `--config <scenario>/<config>` (or `<scenario>/@<set>`), with the run's
+`--overrides`: the configs with their `extends` applied and the overrides merged in.
+
 ### Performance Dashboard
 
 The project includes a complete AWS infrastructure for visualizing benchmark results using Grafana:
@@ -697,8 +641,7 @@ run files the runs write in `vpb-runs/`; see `dashboards/explorer/README.md`.
 
 ### Configuration Files
 
-- `configs/benchmark-configs.json`: Standard benchmark configurations
-- `configs/benchmark-configs-cluster-tls.json`: Specialized configurations for cluster and TLS testing
+Every config is a scenario's: `scenarios/<scenario>/configs/<config>.json` (see [Configuration](#configuration)).
 
 ## Development
 
@@ -747,15 +690,16 @@ The integration tests (`tests/integration/`) validate benchmark workflows end-to
 
 ### Adding New Configurations
 
-Create new JSON configuration files in the `configs/` directory following the existing format. Each configuration object represents a benchmark scenario.
+Add a config to a scenario's `configs/` directory, extending one that is there, or add a scenario
+(`scenarios/README.md`, "Adding a scenario").
 
 ### Adapting the Framework for a New Module
 
 The framework is module-agnostic: it never hard-codes anything about
 valkey-search. All modules run through the same path — `benchmark.py` builds and
 launches the server (loading the module `.so`), and `ClientRunner` in
-`valkey_benchmark.py` executes the scenarios described by the config's
-`test_groups`. `--module` is simply a label that routes results to
+`valkey_benchmark.py` executes the scenarios a scenario config compiles to.
+`--module` is simply a label that routes results to
 `results/{module}_tests/`. **No Python code changes are required** to add a module.
 
 To benchmark a new module (JSON, Bloom, TimeSeries, a custom module, …) you
@@ -768,10 +712,9 @@ profiling, metrics, PostgreSQL upload, PR workflow):
    ls -lh .build-release/libjson.so
    ```
 
-2. **Author a config** using the `test_groups` / `scenarios` structure (copy the
-   shape of `configs/fts-benchmarks-arm.json` or the smaller
-   `configs/module-test-arm.json`). Point the server at your module via the
-   `modules` array and describe the workload:
+2. **Author a config** of the `search` scenario, or of a scenario of your own with the same shape (copy
+   `scenarios/search/configs/fts-arm.json` or the smaller `module-smoke-arm.json`). Point the server at your
+   module via the `modules` array and describe the workload in `phases`:
    - `setup_commands` — your module's index/schema setup (search uses `FT.CREATE`;
      JSON might need none).
    - `command` — any command string your module accepts. Placeholders
@@ -786,7 +729,7 @@ profiling, metrics, PostgreSQL upload, PR workflow):
      --module json \
      --module-path ../valkey-json/.build-release/libjson.so \
      --valkey-path ../valkey \
-     --config configs/json-benchmarks.json \
+     --scenario json --config smoke \
      --groups 1
    ```
 
@@ -804,14 +747,16 @@ The framework supports generic module testing through a unified `ClientRunner`.
 
 ### Module Config Structure
 
-Module tests use structured `test_groups` with `scenarios`:
+Module tests are `search` scenario configs: `phases`, each a `load` of write steps and the `queries` that
+follow. Each phase is one test group and each step one scenario:
 
 ```json
 {
-  "test_groups": [{
-    "group": 1,
-    "scenarios": [
+  "phases": [{
+    "description": "One index and its queries",
+    "load": [
       {
+        "id": "a",
         "type": "write",
         "cluster_execution": "single",
         "setup_commands": ["FT.CREATE idx ..."],
@@ -819,8 +764,11 @@ Module tests use structured `test_groups` with `scenarios`:
         "dataset": "data.xml",
         "clients": 1000,
         "maxdocs": 50000
-      },
+      }
+    ],
+    "queries": [
       {
+        "id": "b",
         "type": "read",
         "cluster_execution": "parallel",
         "command": "FT.SEARCH idx __field:term__",
@@ -841,7 +789,7 @@ Module tests use structured `test_groups` with `scenarios`:
 
 | Field            | Description                                                                                                                       |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `test`           | Predefined valkey-benchmark test name, run as `-t NAME`. Used by compiled basic-format configs.                                    |
+| `test`           | Predefined valkey-benchmark test name, run as `-t NAME`. Used by the `commands` scenario.                                          |
 | `command`        | Arbitrary command line, run after `--`. Supports `__rand_int__` placeholders.                                                      |
 | `data_size`      | Payload size in bytes, passed as `-d N` when present.                                                                              |
 | `keyspacelen`    | Per-scenario key space size, passed as `-r N`. Falls back to the config-level `keyspacelen[0]`.                                    |
@@ -957,7 +905,7 @@ PostgreSQL, and surfaces them in Grafana. Model your module's workflow on it.
 3. **Determines which module commits still need benchmarking** via
    `utils/postgres_track_commits.py determine` and marks them `in_progress`.
 4. **For each commit**: checkout + build the module, then run
-   `python benchmark.py --module <name> --module-path <.so> --valkey-path <core> --config <config> ...`.
+   `python benchmark.py --module <name> --module-path <.so> --valkey-path <core> --scenario <scenario> --config <config> ...`.
 5. **Pushes results** to PostgreSQL with `utils/push_to_postgres.py` and marks the
    commits `complete`.
 
@@ -967,7 +915,7 @@ PostgreSQL, and surfaces them in Grafana. Model your module's workflow on it.
   sized for your benchmark, with build tools and `perf` installed.
 - **PostgreSQL + AWS creds** (RDS with IAM auth in the search setup) provided as
   repo secrets.
-- **A config** using the `test_groups` / `scenarios` structure with your module's
+- **A config** of the `search` scenario (or one of the same shape) with your module's
   `setup_commands`, `command` templates, and datasets — see
   [Adapting the Framework for a New Module](#adapting-the-framework-for-a-new-module).
 - **A Grafana dashboard** (optional) — add a JSON under `dashboards/grafana/` and
@@ -1069,7 +1017,7 @@ python benchmark.py \
   --module search \
   --module-path ../valkey-search/.build-release/libsearch.so \
   --valkey-path ../valkey \
-  --config configs/fts-benchmarks-arm.json \
+  --scenario search --config fts-arm \
   --groups 1
 ```
 
@@ -1088,27 +1036,27 @@ Use `benchmark.py` with `--module search`:
 python benchmark.py \
   --module search \
   --valkey-path /path/to/valkey \
-  --config configs/fts-benchmarks-arm.json \
+  --scenario search --config fts-arm \
   --groups 1
 
 # Run specific scenarios within groups
 python benchmark.py \
   --module search \
   --valkey-path /path/to/valkey \
-  --config configs/fts-benchmarks-arm.json \
+  --scenario search --config fts-arm \
   --scenarios a,b
 
-# Filter by groups (works with any config using test_groups structure)
+# Filter by groups (works with any benchmark.py scenario)
 python benchmark.py \
   --module search \
   --valkey-path /path/to/valkey \
-  --config configs/fts-benchmarks-arm.json \
+  --scenario search --config fts-arm \
   --groups 1,2
 ```
 
 Results saved to `results/search_tests/` with optional flamegraphs if profiling enabled in config.
 
-**Note:** `--groups` and `--scenarios` work with any configuration using the `test_groups` structure (core or module tests).
+**Note:** `--groups` and `--scenarios` work with any benchmark.py scenario config (core or module tests).
 
 #### CPU Pinning Configuration
 
@@ -1129,7 +1077,7 @@ python benchmark.py \
   --module search \
   --module-path ../valkey-search/.build-release/libsearch.so \
   --valkey-path ../valkey \
-  --config configs/fts-benchmarks-arm.json \
+  --scenario search --config fts-arm \
   --groups 1
 ```
 
@@ -1145,7 +1093,7 @@ python benchmark.py \
   --module search \
   --valkey-path /path/to/valkey \
   --use-running-server \
-  --config configs/fts-benchmarks-arm.json \
+  --scenario search --config fts-arm \
   --groups 1
 ```
 
@@ -1237,7 +1185,7 @@ Supported query types:
 
 ### Search Test Groups
 
-`configs/fts-benchmarks-arm.json` (the `FTS Performance Benchmarks` suite)
+`scenarios/search/configs/fts-arm.json` (the `FTS Performance Benchmarks` suite)
 defines the full search suite of **16 groups**. Groups are selected with
 `--groups` and individual scenarios within a group with `--scenarios`. Each group
 begins with a `write` scenario that ingests its dataset, followed by the read (and
@@ -1264,7 +1212,7 @@ occasionally mixed) scenarios that query it.
 
 ### Shortened Search Suite
 
-`configs/fts-benchmarks-shortened-arm.json` (the `FTS Shortened Performance
+`scenarios/search/configs/fts-shortened-arm.json` (the `FTS Shortened Performance
 Benchmarks` suite) is a smaller, CI-sized version of the full suite. It is the
 **default config for the continuous `search_benchmark.yml` workflow** and is sized
 to finish quickly while still exercising every major search path (text, hybrid,
@@ -1315,7 +1263,7 @@ descriptions, and — when supplied — `module_commit` / `module_commit_timesta
 scenario's configs on any builds, cell by cell, in ABA order by default, and every leg writes `metrics.json`
 and its vpb-result run file. The build is an input, not part of the config: any build runs any config, and a
 config that asks for tiering runs only on a build whose `CONFIG GET ext-storage-*` has the settings it sets.
-`scenarios/README.md` has the config fields, the scenarios and what moved from `configs/tiering.json`.
+`scenarios/README.md` has the config fields and the scenarios.
 
 ```bash
 python valkey_build.py ../valkey
@@ -1329,30 +1277,30 @@ python scenario.py --scenario mixed-rw --config zipf80,zipf80-tier \
 
 ## Data tiering benchmarks
 
-Every test below is also a `mixed-rw` scenario pair, an in-memory config and its `-tier` sibling, which
-`scenario.py` runs on tiering and non-tiering builds alike (`scenarios/README.md`).
+Every test below is a `mixed-rw` scenario pair, an in-memory config and its `-tier` sibling, which
+`scenario.py` runs on tiering and non-tiering builds alike (`scenarios/README.md`). The `nightly` set runs the
+`-tier` configs and `nightly-mem` their in-memory siblings, with the nightly's run settings: the tiering
+fork's build (`build_args`), io-threads 1, 8 server cores and two 24-core client ranges, and the family
+`tiering`.
 
-`configs/tiering.json` ports the Valkey data-tiering benchmarks as one group per
-test. Group 1 is Zipfian 80/20: 4M keys sequentially loaded under a 1gb DRAM cap
+`zipf80` is Zipfian 80/20: 4M keys sequentially loaded under a 1gb DRAM cap
 with FlashCache tiering, then a 60 second mixed run of 40 SET clients and 160 GET
-clients over a zipfian alpha 1.0 key distribution, pinned to 8 server cores and
-two 24-core client ranges with per-second sampling on. The other groups change
+clients over a zipfian alpha 1.0 key distribution, with per-second sampling on. The other tests change
 one thing each:
 
-| Group | Test | Change |
-|---|---|---|
-| 2 | Uniform 80/20 | Every key equally likely, no `--zipfian` |
-| 3 | Balanced 50/50 | 100 GET and 100 SET clients |
-| 4 | Zipfian TTL 120 | Every write sets `EX 120`, including the load, and the run lasts 180 seconds so keys expire during it. The 100 byte keys are written out in the commands, since `--keysize` only applies to built-in tests |
-| 5 | Value sizes | One scenario each for 500 B and 5 KB values under a 512mb cap with a 10gb tiering file. Each keyspace is sized so about 10% of the values fit in memory |
+| Test | Change |
+|---|---|
+| `unif80` | Every key equally likely, no `--zipfian` |
+| `bal50` | 100 GET and 100 SET clients |
+| `zipfttl` | Every write sets `EX 120`, including the load, and the run lasts 180 seconds so keys expire during it. The 100 byte keys are written out in the commands, since `--keysize` only applies to built-in tests |
+| `v500`, `v5k` | 500 B and 5 KB values under a 512mb cap with a 10gb tiering file. Each keyspace is sized so about 10% of the values fit in memory |
 
-Group 5 needs different server settings, so it is a second entry in the file.
-One call runs every group, and `--groups` or `--scenarios` runs a subset.
+One call runs every test of the set, and `--scenarios zipf80,unif80` runs a subset.
 
 Requirements:
 
-- A valkey-data-tiering server build. The `ext-storage-*` settings in
-  `custom-server-configs` do not exist in upstream `valkey-server`.
+- A valkey-data-tiering server build. The `ext-storage-*` settings a config's
+  `tiering` block sets do not exist in upstream `valkey-server`.
 - The patched `valkey-benchmark` from the same source, passed with
   `--valkey-benchmark-path`. `--zipfian` and `--keysize` are not upstream, so a
   stock binary rejects the client invocation.
@@ -1361,8 +1309,8 @@ Requirements:
 - At least 56 CPU cores, covering the `0-7` server range and the `8-31` and
   `32-55` client ranges.
 
-The config sets `build_args` to `["BUILD_EXT_STORAGE=yes"]`, so a framework
-build compiles the tiering code.
+The set's `build_args`, `["BUILD_EXT_STORAGE=yes"]`, make a framework build
+compile the tiering code.
 
 `ext-storage-path` is the directory FlashCache keeps `flashcache.db` in.
 FlashCache creates the directory and the file at `ext-storage-capacity` when
@@ -1378,7 +1326,7 @@ python benchmark.py \
   --mode both \
   --valkey-path /path/to/valkey-data-tiering \
   --valkey-benchmark-path /path/to/valkey-data-tiering/src/valkey-benchmark \
-  --config configs/tiering.json \
+  --scenario mixed-rw --config @nightly \
   --commits HEAD
 ```
 
@@ -1388,10 +1336,9 @@ rejected intermittently while eviction catches up, so the pass is repeated until
 
 ## Set command scenarios
 
-`configs/set-commands.json` measures every set command, and the member TTL
+The `set-commands` scenario's `full` config measures every set command, and the member TTL
 commands of [valkey PR #4959](https://github.com/valkey-io/valkey/pull/4959),
-over set sizes, encodings and TTL mixes. Its `set_matrix` block is compiled
-into ordinary `test_groups` when the config loads: one group per shape and TTL
+over set sizes, encodings and TTL mixes. It compiles into one group per shape and TTL
 mix, one scenario per command and pipeline, 683 scenarios in all at pipeline 1. Each
 scenario restarts (or flushes) the server, preloads its sets, checks their
 encoding, runs for `duration` seconds and records server-side ops/s over
@@ -1404,29 +1351,25 @@ Run it against a branch, fork or commit on one host:
 git clone https://github.com/<owner>/valkey.git ../valkey-under-test
 git -C ../valkey-under-test checkout <branch-or-sha>   # or fetch refs/pull/4959/head
 
-# Narrow the matrix and override parameters; the file written is what runs.
-python scripts/resolve_set_matrix.py --config configs/set-commands.json \
-  --commands sismember,srem_sadd \
-  --overrides '{"server_cpu_range": "0", "client_cpu_range": "2-5",
-                "set_matrix": {"shapes": {"listpack16": {"members": 32}},
-                               "run_ttl_mixes": ["none", "half"]}}' \
-  --out results/set-config.json
-
-python benchmark.py --config results/set-config.json \
+# Narrow the matrix and override parameters; the run file records the overrides.
+python benchmark.py --scenario set-commands --config full \
+  --overrides '{"run_commands": ["sismember", "srem_sadd"],
+                "shapes": {"listpack16": {"members": 32}},
+                "run_ttl_mixes": ["none", "half"]}' \
   --valkey-path ../valkey-under-test --commits "$(git -C ../valkey-under-test rev-parse HEAD)" \
   --repository <owner>/valkey --runs 5
 ```
 
 `--groups` and `--scenarios` also work; scenario ids are
 `<shape>.<ttl mix>.<command>.P<pipeline>`, e.g. `listpack16.none.srem_sadd.P1`.
-The matrix runs at pipeline 1; to add depths, override `set_matrix.pipelines`,
-e.g. `{"set_matrix": {"pipelines": [1, 16]}}`.
-`configs/set-commands-smoke.json` is a one-minute-per-shape version for
+The matrix runs at pipeline 1; to add depths, override `pipelines`,
+e.g. `{"pipelines": [1, 16]}`.
+The `smoke` config is a one-minute-per-shape version for
 checking a setup. The **Set Command Scenarios** workflow
 (`.github/workflows/set_scenarios.yml`) runs the same thing from
 `workflow_dispatch` with `valkey_repo`, `valkey_ref` (such as
 `refs/pull/4959/head`), `scenario` (command ids), `num_runs`, `runner` and one
-JSON `overrides` input, and uploads the results with the resolved config.
+JSON `overrides` input, and uploads the results.
 
 **Parameters.** All of them are in the config:
 

@@ -1,0 +1,6 @@
+{
+ "extends": "base-smoke",
+ "read_fraction": 0.8,
+ "ttl_range": null,
+ "template": "string"
+}

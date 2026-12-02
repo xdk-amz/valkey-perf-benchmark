@@ -45,7 +45,9 @@ def parse_args(argv=None) -> argparse.Namespace:
         "--scenario", required=True, help=f"one of {', '.join(lib.scenario_names())}"
     )
     p.add_argument(
-        "--config", required=True, help="comma-separated configs of the scenario"
+        "--config",
+        required=True,
+        help="comma-separated configs of the scenario, or @<set> for a set's configs",
     )
     p.add_argument(
         "--build",
@@ -150,7 +152,9 @@ def main(argv=None) -> int:
         b["ref"] = refs.pop(b["label"], None)
     if refs:
         raise SystemExit(f"--ref names no build: {', '.join(refs)}")
-    names = [n.strip() for n in args.config.split(",") if n.strip()]
+    if lib.engine(args.scenario) != "benchmark":
+        raise SystemExit(f"{args.scenario} runs with matrix_runner.py")
+    names = lib.config_list(args.scenario, args.config)[0]
     cells = plan(args.scenario, names, bs)
     out = args.results_dir
     out.mkdir(parents=True, exist_ok=True)

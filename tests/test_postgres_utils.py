@@ -496,14 +496,8 @@ class TestResolveModuleTableName:
 
 
 class TestExtractConfigName:
-    def test_extracts_name_from_path(self):
-        assert (
-            _extract_config_name("configs/fts-benchmarks-arm.json")
-            == "fts-benchmarks-arm.json"
-        )
-
-    def test_extracts_name_from_filename_only(self):
-        assert _extract_config_name("my-config.json") == "my-config.json"
+    def test_the_name_is_the_scenario_reference(self):
+        assert _extract_config_name("search/fts-arm") == "search/fts-arm"
 
     def test_none_returns_none(self):
         assert _extract_config_name(None) is None
@@ -521,119 +515,57 @@ class TestLoadConfig:
     def test_no_config_file_with_module_returns_none(self):
         assert _load_config(None, table_id="search") is None
 
-    def test_loads_list_config_without_module(self, tmp_path):
-        config_file = tmp_path / "test.json"
-        config_file.write_text(
-            '[{"test_name": "FTS", "test_groups": [1, 2], "port": 6379}]'
-        )
-        result = _load_config(str(config_file), "core")
-        assert isinstance(result, list)
-        assert len(result) == 1
-        assert "test_groups" in result[0]
-        assert "config_name" not in result[0]
+    def test_loads_the_scenario_config_without_module(self):
+        result = _load_config("commands/default", "core")
+        assert isinstance(result, list) and len(result) == 1
+        assert result[0]["commands"][0] == "SET"
+        assert "config_name" not in result[0] and "name" not in result[0]
 
-    def test_loads_dict_config_without_module(self, tmp_path):
-        config_file = tmp_path / "test.json"
-        config_file.write_text('{"test_name": "FTS", "test_groups": [1, 2]}')
-        result = _load_config(str(config_file), "core")
-        assert isinstance(result, dict)
-        assert "test_groups" in result
-        assert "config_name" not in result
-
-    def test_module_list_strips_keys_and_adds_config_name(self, tmp_path):
-        config_file = tmp_path / "fts-benchmarks-arm.json"
-        config_file.write_text(
-            '[{"test_name": "FTS", "test_groups": [1], '
-            '"dataset_generation": {"x": 1}, "query_generation": {"y": 2}, '
-            '"port": 6379}]'
-        )
-        result = _load_config(str(config_file), table_id="search")
-        assert isinstance(result, list)
-        # config_name dict prepended
-        assert result[0] == {"config_name": "fts-benchmarks-arm.json"}
-        # original dict stripped of large keys
-        assert "test_groups" not in result[1]
-        assert "dataset_generation" not in result[1]
-        assert "query_generation" not in result[1]
-        # keeps other keys
-        assert result[1]["test_name"] == "FTS"
+    def test_module_strips_keys_and_adds_config_name(self):
+        result = _load_config("search/fts-arm", table_id="search")
+        assert result[0] == {"config_name": "search/fts-arm"}
+        for key in ("phases", "dataset_generation", "query_generation"):
+            assert key not in result[1]
+        assert result[1]["test_name"] == "FTS Performance Benchmarks"
         assert result[1]["port"] == 6379
 
-    def test_module_dict_strips_keys_and_adds_config_name(self, tmp_path):
-        config_file = tmp_path / "my-config.json"
-        config_file.write_text(
-            '{"test_name": "FTS", "test_groups": [1], '
-            '"dataset_generation": {"x": 1}, "query_generation": {"y": 2}, '
-            '"port": 6379}'
-        )
-        result = _load_config(str(config_file), table_id="search")
-        assert isinstance(result, dict)
-        assert result["config_name"] == "my-config.json"
-        assert "test_groups" not in result
-        assert "dataset_generation" not in result
-        assert "query_generation" not in result
-        assert result["test_name"] == "FTS"
-        assert result["port"] == 6379
+    def test_a_set_loads_every_config(self):
+        result = _load_config("mixed-rw/@nightly", "core")
+        assert len(result) == 6
 
-    def test_module_list_multiple_dicts_all_stripped(self, tmp_path):
-        config_file = tmp_path / "multi.json"
-        config_file.write_text(
-            '[{"test_name": "A", "test_groups": [1]}, '
-            '{"test_name": "B", "dataset_generation": {"x": 1}}]'
-        )
-        result = _load_config(str(config_file), table_id="search")
-        # config_name prepended + 2 stripped dicts
-        assert len(result) == 3
-        assert result[0] == {"config_name": "multi.json"}
-        assert "test_groups" not in result[1]
-        assert "dataset_generation" not in result[2]
-        assert result[1]["test_name"] == "A"
-        assert result[2]["test_name"] == "B"
+    def test_overrides_make_another_config(self):
+        mock = {"tiering": {"engine": "mock", "path": None, "capacity": None}}
+        plain = _load_config("mixed-rw/@nightly", "core")
+        result = _load_config("mixed-rw/@nightly", "core", overrides=mock)
+        assert result[0]["tiering"] == {"engine": "mock"} and result != plain
 
-    def test_cluster_mode_override_true(self, tmp_path):
-        config_file = tmp_path / "test.json"
-        config_file.write_text('[{"cluster_mode": [false, true], "port": 6379}]')
-        result = _load_config(str(config_file), cluster_mode="true")
+    def test_bad_reference(self):
+        with pytest.raises(ValueError, match="want <scenario>/<config>"):
+            _load_config("fts-arm", "core")
+
+    def test_cluster_mode_override_true(self):
+        result = _load_config("search/module-smoke-arm", cluster_mode="true")
         assert result[0]["cluster_mode"] is True
         assert result[0]["port"] == 6379
 
-    def test_cluster_mode_filter_none_keeps_original(self, tmp_path):
-        config_file = tmp_path / "test.json"
-        config_file.write_text('[{"cluster_mode": [false, true], "port": 6379}]')
-        result = _load_config(str(config_file), cluster_mode=None)
+    def test_cluster_mode_filter_none_keeps_original(self):
+        result = _load_config("search/module-smoke-arm", cluster_mode=None)
         assert result[0]["cluster_mode"] == [False, True]
 
-    def test_skip_config_set_overwrites_with_default(self, tmp_path):
-        config_file = tmp_path / "test.json"
-        config_file.write_text('[{"config_sets": [{"threads": 1}], "port": 6379}]')
-        result = _load_config(str(config_file), skip_config_set=True)
+    def test_skip_config_set_overwrites_with_default(self):
+        result = _load_config("search/fts-arm", skip_config_set=True)
         assert result[0]["config_sets"] == [{}]
-        assert result[0]["port"] == 6379
 
-    def test_skip_config_set_false_keeps_field(self, tmp_path):
-        config_file = tmp_path / "test.json"
-        config_file.write_text('[{"config_sets": [{"threads": 1}], "port": 6379}]')
-        result = _load_config(str(config_file), skip_config_set=False)
-        assert "config_sets" in result[0]
+    def test_skip_config_set_false_keeps_field(self):
+        result = _load_config("search/fts-arm", skip_config_set=False)
+        assert len(result[0]["config_sets"]) == 2
 
-    def test_skip_profiling_overwrites_with_default(self, tmp_path):
-        config_file = tmp_path / "test.json"
-        config_file.write_text(
-            '[{"profiling_sets": [{"enabled": false}, '
-            '{"enabled": true, "mode": "wall-time", "sampling_freq": 999}], '
-            '"port": 6379}]'
-        )
-        result = _load_config(str(config_file), skip_profiling=True)
+    def test_skip_profiling_overwrites_with_default(self):
+        result = _load_config("search/fts-arm", skip_profiling=True)
         assert result[0]["profiling_sets"] == [{"enabled": False}]
-        assert result[0]["port"] == 6379
 
-    def test_skip_profiling_false_keeps_original(self, tmp_path):
-        config_file = tmp_path / "test.json"
-        config_file.write_text(
-            '[{"profiling_sets": [{"enabled": false}, '
-            '{"enabled": true, "mode": "wall-time"}], "port": 6379}]'
-        )
-        result = _load_config(str(config_file), skip_profiling=False)
+    def test_skip_profiling_false_keeps_original(self):
+        result = _load_config("search/fts-arm", skip_profiling=False)
         assert len(result[0]["profiling_sets"]) == 2
         assert result[0]["profiling_sets"][1]["enabled"] is True
 

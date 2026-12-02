@@ -1,0 +1,11 @@
+{
+ "abstract": true,
+ "extends": "base",
+ "description": "Every template once: io-threads 4, pipeline depth 1, 512 connections from one generator host, memtier, uniform keys, 128 B values, cluster mode disabled",
+ "connections": 512,
+ "client_threads": 16,
+ "generator_hosts": 1,
+ "keys": 100000,
+ "preload_keys": 100000,
+ "io_threads": 4
+}

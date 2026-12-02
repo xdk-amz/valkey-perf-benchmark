@@ -1,0 +1,44 @@
+{
+ "abstract": true,
+ "description": "Every cell's run settings and parameter values; cells override them",
+ "test_name": "perf matrix",
+ "port": 7000,
+ "server_args": [
+  "--tcp-backlog",
+  "65535",
+  "--maxclients",
+  "60000"
+ ],
+ "gates": {
+  "require_all_clients": true,
+  "max_generator_busy_pct": 90,
+  "rtt_gate_ms": 0.15,
+  "rtt_flag_fraction": 0.5,
+  "max_error_reply_pct": 1
+ },
+ "verdict": {
+  "min_valid_reps": 2,
+  "tie_band_pct": 5,
+  "require_no_overlap": true,
+  "high_variance_cv_pct": 5
+ },
+ "generator": "memtier",
+ "pipeline_depth": 1,
+ "connections": 9600,
+ "client_threads": 64,
+ "generator_hosts": 2,
+ "access_pattern": "uniform",
+ "keys": 1000000,
+ "preload_keys": 1000000,
+ "key_size": 16,
+ "value_size": 128,
+ "io_threads": 1,
+ "server_mode": "CMD",
+ "tls": false,
+ "server_config": {},
+ "run_duration": 16,
+ "window": [
+  5,
+  15
+ ]
+}

@@ -1,0 +1,5 @@
+{
+ "extends": "base-smoke",
+ "keys_per_call": 10,
+ "template": "mget"
+}

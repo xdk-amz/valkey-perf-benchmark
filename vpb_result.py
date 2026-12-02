@@ -1,7 +1,7 @@
 """Write a run's results as vpb-result run files (dashboards/explorer/SCHEMA.md), beside its metrics.json.
 
-Every runner calls this module: benchmark.py, through ClientRunner, for the basic, test_groups and set_matrix
-configs, and matrix_runner.py for matrix configs. A run is one build on one setup with one config: one
+Every runner calls this module: benchmark.py and scenario.py, through ClientRunner, for the scenarios it runs,
+and matrix_runner.py for command-throughput cells. A run is one build on one setup with one config: one
 fingerprint. Its file is ``<results>/<commit or run name>/vpb-runs/<run id>.json``; a later invocation with the
 same fingerprint adds its reps to the same file. metrics.json is unchanged.
 
@@ -850,19 +850,12 @@ def value_type(command: Optional[str]) -> str:
 def harness_config(
     cfg: Dict[str, Any], path: Optional[str]
 ) -> Tuple[Optional[str], Any]:
-    """(config path in the harness repo, or None; the config itself when the path does not say it all)."""
-    if path:
-        p = Path(path)
-        try:
-            rel = (p if p.is_absolute() else Path.cwd() / p).resolve().relative_to(ROOT)
-        except ValueError:
-            rel = None
-        if rel and rel.parts[0] == "configs":
-            return rel.as_posix(), None
-    generated = any(k in cfg for k in ("commands", "set_matrix", "matrix"))
+    """(the config's path in the harness repo, scenarios/..., or None; the config itself when the path does not
+    say it all, and the overrides a run applied to it)."""
+    overrides = (cfg.get("scenario_model") or {}).get("overrides")
+    if path and Path(path).parts[0] == "scenarios" and (ROOT / path).exists():
+        return Path(path).as_posix(), ({"overrides": overrides} if overrides else None)
     drop = {"groups_to_run", "scenario_filter", "server_cpu_ranges"}
-    if generated:
-        drop.add("test_groups")
     inline = {k: v for k, v in cfg.items() if k not in drop}
     return None, json.loads(json.dumps(inline, default=sorted))
 
@@ -1096,8 +1089,8 @@ def _cell(cfg, inv) -> Dict[str, Any]:
         cid = f"{sc['id']}-d{size}-p{pipe}-c{first.get('clients')}"
         if len(cfg.get("keyspacelen") or []) > 1:
             cid += f"-k{sc.get('keyspacelen')}"
-    elif "scenario_model" in cfg:
-        # scenario.py: the cell is the config's root and sweep point, the same for every leg of it
+    elif (cfg.get("scenario_model") or {}).get("cell"):
+        # a one-group scenario config: the cell is the config's root and sweep point, the same for every leg of it
         cid = sc["id"]
     else:
         cid = f"{group}.{sc['id']}"
@@ -1187,9 +1180,13 @@ def benchmark_run(
         reproduce=reproduce or benchmark_reproduce(h, build, config, rerun),
         started=min(times) if times else None,
         finished=now(),
-        # scenario.py runs one file per config of a family, so the config names the file too
+        # scenario.py runs one file per config of a family, so a one-group config names the file too
         id_parts=[family(cfg)]
-        + ([cfg["scenario_model"]["config"]] if cfg.get("scenario_model") else [])
+        + (
+            [cfg["scenario_model"]["config"]]
+            if (cfg.get("scenario_model") or {}).get("cell")
+            else []
+        )
         + [build["ref"], build["sha"][:9]],
         key_names=cfg.get("key_names"),
     )
@@ -1236,7 +1233,6 @@ def matrix_runs(
     *,
     data_set: str,
     repository: Optional[str],
-    config_path: Optional[str],
     server_cpus: Dict[str, Optional[str]],
     client_cpus: Optional[str],
     network: str,
@@ -1255,7 +1251,8 @@ def matrix_runs(
     server_host = vh.get("server") or dict.fromkeys(HOST_KEYS)
     gens = vh.get("generators") or []
     client_host = merge_hosts(gens) if gens else dict.fromkeys(HOST_KEYS)
-    config = harness_config(cfg, config_path)
+    # every cell's definition is in the run file, so a window run names its scenario, not its configs or set
+    config = harness_config(cfg, f"scenarios/{cfg['scenario_model']['scenario']}")
     versions = {
         "memtier": manifest.get("memtier") or None,
         "valkey-benchmark": manifest.get("valkey_benchmark") or None,
@@ -1320,14 +1317,14 @@ def matrix_runs(
         g["cells"].append(cell)
         g["t"] += [r.get("timestamp") for r in reps if r.get("timestamp")]
     out = []
+    sm = cfg["scenario_model"]
     for g in runs.values():
-        cfgfile = config[0] or "config.json"
         reproduce = (
             f"git clone https://github.com/{h['repo']} vpb && cd vpb && git checkout {h['sha'] or '<harness commit>'}"
             f" && git clone https://github.com/{repo} ../valkey && git -C ../valkey checkout {g['sha']}"
-            f" && make -C ../valkey -j && python matrix_runner.py --config {cfgfile}"
-            f" --build {g['label']}={g['sha']}:../valkey/src/valkey-server"
-            f" --scenarios {','.join(c['id'] for c in g['cells'])} --results-dir results"
+            f" && make -C ../valkey -j && python matrix_runner.py --scenario {sm['scenario']}"
+            f" --config {','.join(c['id'] for c in g['cells'])}"
+            f" --build {g['label']}={g['sha']}:../valkey/src/valkey-server --results-dir results"
             " --server-host <ssh target> --server-bind <server-ip> --target-ip <server-ip>"
             " --generator-hosts <ssh targets>"
         )

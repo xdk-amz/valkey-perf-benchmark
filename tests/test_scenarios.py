@@ -13,50 +13,62 @@ import vpb_result
 from scenarios import lib
 
 ROOT = Path(__file__).resolve().parent.parent
-TIERING = json.loads((ROOT / "configs" / "tiering.json").read_text())
 FRAMEWORK_DEFAULT_POLICY = (
     "allkeys-lru"  # valkey_server.py's benchmark default when a config sets none
 )
+NIGHTLY = ["zipf80", "unif80", "bal50", "zipfttl", "v500", "v5k"]
 
 
-def tiering_scenarios():
-    for block in TIERING:
-        for group in block["test_groups"]:
-            for sc in group["scenarios"]:
-                yield block, sc
-
-
-@pytest.mark.parametrize(
-    "block,sc", list(tiering_scenarios()), ids=lambda x: x.get("id", "")
-)
-def test_tiering_json_test_moved_to_a_mixed_rw_pair(block, sc):
-    mem = lib.expand(lib.load("mixed-rw", sc["id"]))[0]
-    tier = lib.expand(lib.load("mixed-rw", sc["id"] + "-tier"))[0]
-    assert mem["root"] == tier["root"] == sc["id"]
-
-    want = {k: v for k, v in sc.items() if k != "description"}
-    for cfg in (mem, tier):
-        got = lib.runner("mixed-rw").vpb_scenarios(cfg)[0]
-        got = {k: v for k, v in got.items() if k != "description"}
-        assert got == want
-
-    # the tiering leg starts the server exactly as tiering.json does
-    want_server = dict(block["custom-server-configs"])
-    want_server.setdefault("maxmemory-policy", FRAMEWORK_DEFAULT_POLICY)
-    assert lib.server_settings(tier) == want_server
-    # the in-memory leg is the same server without the cap and without tiering
+@pytest.mark.parametrize("name", NIGHTLY)
+def test_nightly_sets_run_each_test_tiered_and_in_memory(name):
+    tier = {
+        c["scenario_model"]["config"]: c
+        for c in benchmark.load_configs("mixed-rw", "@nightly")
+    }
+    mem = {
+        c["scenario_model"]["config"]: c
+        for c in benchmark.load_configs("mixed-rw", "@nightly-mem")
+    }
+    t, m = tier[name + "-tier"], mem[name]
+    for cfg in (t, m):
+        # the set's run settings: the tiering fork's build and the nightly's CPU split and family
+        assert cfg["build_args"] == ["BUILD_EXT_STORAGE=yes"]
+        assert cfg["cpu_allocation"] == {"cores_per_server": 8, "cores_per_client": 24}
+        assert cfg["test_name"] == "tiering" and cfg["io-threads"] == 1
+        assert cfg["scenario_model"]["set"] in ("nightly", "nightly-mem")
+    strip = lambda c: [
+        {k: v for k, v in sc.items() if k != "description"}
+        for sc in c["test_groups"][0]["scenarios"]
+    ]  # noqa: E731
+    assert strip(t) == strip(m)
     in_memory = {
         k: v
-        for k, v in want_server.items()
+        for k, v in t["custom-server-configs"].items()
         if k != "maxmemory" and not k.startswith("ext-storage-")
     }
-    assert lib.server_settings(mem) == in_memory
+    assert m["custom-server-configs"] == in_memory
+    assert t["custom-server-configs"]["ext-storage-engine"] == "flashcache"
 
 
-def every_config():
+def test_mock_engine_overrides_the_tiering_block():
+    mock = {"tiering": {"engine": "mock", "path": None, "capacity": None}}
+    (cfg,) = benchmark.load_configs("mixed-rw", "zipf80-tier", mock)
+    server = cfg["custom-server-configs"]
+    assert server["ext-storage-engine"] == "mock"
+    assert "ext-storage-path" not in server and "ext-storage-capacity" not in server
+    assert cfg["scenario_model"]["overrides"] == mock
+
+
+def every_config(engine="benchmark"):
+    """Every config of every scenario the engine runs, bases left out."""
     for s in lib.scenario_names():
+        if lib.engine(s) != engine:
+            continue
         for c in lib.config_names(s):
-            yield s, c
+            if not json.loads((lib.ROOT / s / "configs" / f"{c}.json").read_text()).get(
+                "abstract"
+            ):
+                yield s, c
 
 
 @pytest.mark.parametrize("scenario,name", list(every_config()))
@@ -65,6 +77,27 @@ def test_every_config_compiles_to_a_valid_vpb_config(scenario, name):
         cfg = lib.vpb_config(scenario, point, server_cpus="0-3", client_cpus="4-7")
         benchmark.validate_config(copy.deepcopy(cfg))
         assert "build_args" not in cfg
+
+
+@pytest.mark.parametrize(
+    "scenario,name", list(every_config("window")), ids=lambda x: str(x)
+)
+def test_every_window_config_compiles_to_one_cell(scenario, name):
+    import matrix_runner
+
+    cfg = matrix_runner.load(scenario, name)
+    assert [c["id"] for g in cfg["test_groups"] for c in g["scenarios"]] == [name]
+
+
+def test_every_window_config_is_in_a_set():
+    import matrix_runner
+
+    in_sets = {
+        n
+        for s in lib.set_names("command-throughput")
+        for n in lib.load_set("command-throughput", s)["configs"]
+    }
+    assert {c for _, c in every_config("window")} == in_sets
 
 
 def test_extends_merges_server_and_names_the_root():

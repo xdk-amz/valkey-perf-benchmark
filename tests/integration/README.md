@@ -76,7 +76,6 @@ Key fixtures in `conftest.py`:
 | `mock_valkey_repo` | Git repo with mock Valkey structure |
 | `mock_benchmark_binary` | Standalone mock benchmark executable |
 | `minimal_benchmark_config` | Minimal valid config for fast tests |
-| `minimal_config_file` | Config file on disk |
 | `results_dir` | Temporary results directory |
 
 ### Helper Functions

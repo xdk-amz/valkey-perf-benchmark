@@ -1,9 +1,9 @@
 name: Matrix Scenarios
 
-# Runs a matrix config (configs/matrix/perf-matrix.json) with a chosen run
-# profile on one host over loopback: two Valkey builds, alternating per rep.
-# Rig runs with separate server and generator hosts use matrix_runner.py over
-# ssh instead; see README "Matrix scenarios".
+# Runs a set of the command-throughput scenario's cells
+# (scenarios/command-throughput/sets) on one host over loopback: two Valkey
+# builds, alternating per rep. Rig runs with separate server and generator
+# hosts use matrix_runner.py over ssh instead; see README "Matrix scenarios".
 on:
   workflow_dispatch:
     inputs:
@@ -22,13 +22,13 @@ on:
         required: false
         default: "unstable"
         type: string
-      profile:
-        description: "Run profile name under configs/matrix/profiles"
+      set:
+        description: "Set name under scenarios/command-throughput/sets"
         required: false
         default: "smoke-loopback"
         type: string
       overrides:
-        description: 'JSON merged into the config, e.g. {"matrix": {"profile": {"values": {"io_threads": 4}}}}'
+        description: 'JSON merged into every cell config, e.g. {"io_threads": 4}'
         required: false
         default: "{}"
         type: string
@@ -56,7 +56,7 @@ jobs:
     env:
       HOSTED: ${{ startsWith(inputs.runner, 'ubuntu-') }}
       VALKEY_REPO: ${{ inputs.valkey_repo }}
-      PROFILE: ${{ inputs.profile }}
+      CELL_SET: ${{ inputs.set }}
       # fromJSON rejects a malformed override before anything is built.
       OVERRIDES: ${{ toJSON(fromJSON(inputs.overrides)) }}
     steps:
@@ -69,16 +69,6 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: valkey-perf-benchmark
-
-      - name: Resolve config
-        working-directory: valkey-perf-benchmark
-        run: |
-          mkdir -p results
-          python scripts/resolve_matrix.py \
-            --config configs/matrix/perf-matrix.json \
-            --profile "$PROFILE" \
-            --overrides "$OVERRIDES" \
-            --out results/resolved-config.json
 
       - name: Checkout baseline
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -123,7 +113,8 @@ jobs:
         working-directory: valkey-perf-benchmark
         run: |
           python ./matrix_runner.py \
-            --config results/resolved-config.json \
+            --scenario command-throughput --config "@$CELL_SET" \
+            --overrides "$OVERRIDES" \
             --build "baseline=$SHA_BASELINE:$PWD/../valkey-baseline/src/valkey-server" \
             --build "candidate=$SHA_CANDIDATE:$PWD/../valkey-candidate/src/valkey-server" \
             --server-host local --generator-hosts local \
@@ -149,7 +140,7 @@ jobs:
                   print(f"| {c['id']} | {v.get('verdict', '')} | {v.get('ratio', '')} | {valid} | {str(v.get('reason', ''))[:120]} |")
           EOF
 
-      - name: Upload results and resolved config
+      - name: Upload results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

@@ -1,0 +1,8 @@
+{
+ "extends": "base-smoke",
+ "template": "string",
+ "access_pattern": "zipfian",
+ "zipf_alpha": 0.99,
+ "read_fraction": 0.8,
+ "ttl_range": null
+}

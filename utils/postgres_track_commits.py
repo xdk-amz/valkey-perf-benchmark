@@ -41,18 +41,27 @@ def _resolve_module_table_name(table_id: str) -> str:
     return f"{CORE_TABLE_NAME}_{table_id}"
 
 
-def _extract_config_name(config_file: Optional[str]) -> Optional[str]:
-    """Extract config name from config file path (basename with extension).
+def _extract_config_name(config: Optional[str]) -> Optional[str]:
+    """The name a config is tracked under: its '<scenario>/<config>' reference, or None."""
+    return config or None
 
-    Args:
-        config_file: Path to config file (e.g., 'configs/fts-benchmarks-arm.json').
 
-    Returns:
-        Config filename (e.g., 'fts-benchmarks-arm.json'), or None if no config_file.
-    """
-    if config_file is None:
-        return None
-    return Path(config_file).name
+def _read_scenario_configs(config: str, overrides: Optional[dict] = None) -> list:
+    """The configs of a '<scenario>/<config>' reference (the config, or @<set> for a set's), extends applied."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from scenarios import lib
+
+    scenario, _, spec = config.partition("/")
+    if not scenario or not spec:
+        raise ValueError(f"--config {config!r}: want <scenario>/<config>")
+    names = lib.config_list(scenario, spec)[0]
+    out = []
+    for n in names:
+        cfg = lib.load(scenario, n)
+        if overrides:
+            cfg = lib.deep_merge(cfg, overrides)
+        out.append({k: v for k, v in cfg.items() if k not in ("name", "root")})
+    return out
 
 
 def _apply_config_overrides(
@@ -81,29 +90,30 @@ def _apply_config_overrides(
 
 
 def _load_config(
-    config_file: Optional[str],
+    config_ref: Optional[str],
     table_id: str = "core",
     cluster_mode: Optional[str] = None,
     skip_config_set: bool = False,
     skip_profiling: bool = False,
+    overrides: Optional[dict] = None,
 ) -> Optional[dict]:
-    """Load config from file, apply runtime overrides, and optionally transform for module.
+    """Load a scenario's configs, apply the run's overrides and runtime overrides, and optionally transform for module.
 
     Args:
-        config_file: Path to config JSON file, or None.
+        config_ref: '<scenario>/<config>' (or '<scenario>/@<set>'), or None.
         module_name: If provided, strips large keys and injects config_name.
         cluster_mode: If provided, overwrites 'cluster_mode' field in config dicts.
         skip_config_set: If True, sets 'config_sets' to default [{}].
         skip_profiling: If True, sets 'profiling_sets' to default [{"enabled": False}].
+        overrides: JSON merged into every config, as benchmark.py --overrides merges it.
 
     Returns:
-        Loaded config (dict or list), or None if no config_file.
+        The configs (a list), or None without a config.
     """
-    if not config_file:
+    if not config_ref:
         return None
 
-    with open(config_file, "r") as f:
-        config = json.load(f)
+    config = _read_scenario_configs(config_ref, overrides)
 
     # Apply runtime overrides to config dicts (both core and module)
     if isinstance(config, dict):
@@ -117,8 +127,8 @@ def _load_config(
 
     # For module tracking, strip large keys and add config_name
     if table_id and table_id not in ("core", "tag"):
-        config_name = _extract_config_name(config_file)
-        skip_keys = {"test_groups", "dataset_generation", "query_generation"}
+        config_name = _extract_config_name(config_ref)
+        skip_keys = {"phases", "dataset_generation", "query_generation"}
 
         if isinstance(config, dict):
             config = {k: v for k, v in config.items() if k not in skip_keys}
@@ -680,7 +690,14 @@ def main():
         default=3,
         help="Max commits to return (for determine)",
     )
-    parser.add_argument("--config-file", type=str, help="Config file to load")
+    parser.add_argument(
+        "--config", type=str, help="Scenario config to track: <scenario>/<config>"
+    )
+    parser.add_argument(
+        "--overrides",
+        default="{}",
+        help="JSON merged into the config, as the run's benchmark.py --overrides",
+    )
     parser.add_argument(
         "--disable-subset-detection",
         action="store_true",
@@ -791,11 +808,12 @@ def main():
                 sys.exit(1)
 
             config = _load_config(
-                args.config_file,
+                args.config,
                 table_id,
                 args.cluster_mode_filter,
                 args.skip_config_set,
                 args.skip_profiling,
+                json.loads(args.overrides or "{}"),
             )
 
             enable_subset_detection = not args.disable_subset_detection
@@ -827,11 +845,12 @@ def main():
                 sys.exit(1)
 
             config = _load_config(
-                args.config_file,
+                args.config,
                 table_id,
                 args.cluster_mode_filter,
                 args.skip_config_set,
                 args.skip_profiling,
+                json.loads(args.overrides or "{}"),
             )
 
             mark_commits(
@@ -846,11 +865,12 @@ def main():
 
         elif args.operation == "query":
             config = _load_config(
-                args.config_file,
+                args.config,
                 table_id,
                 args.cluster_mode_filter,
                 args.skip_config_set,
                 args.skip_profiling,
+                json.loads(args.overrides or "{}"),
             )
 
             if args.list_configs:
@@ -882,14 +902,15 @@ def main():
                     )
 
         elif args.operation == "cleanup":
-            if args.config_file:
+            if args.config:
                 # Scoped cleanup: only rows matching this config + architecture
                 config = _load_config(
-                    args.config_file,
+                    args.config,
                     table_id,
                     args.cluster_mode_filter,
                     args.skip_config_set,
                     args.skip_profiling,
+                    json.loads(args.overrides or "{}"),
                 )
                 cleanup_incomplete_commits(
                     conn, table_name, config=config, architecture=args.architecture

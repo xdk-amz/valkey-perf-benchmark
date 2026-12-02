@@ -1,5 +1,6 @@
-"""VPB's own key names: the one place the key builders (preload.py, generators.py, set_matrix.py, matrix.py) take
-their prefixes and index width from, and the identifier scan reads them back from.
+"""VPB's own key names: the one place the key builders (preload.py, generators.py, and the set-commands and
+command-throughput scenarios) take their prefixes and index width from, and the identifier scan reads them back
+from.
 
 A key name is a prefix followed by the key's index, zero-padded to INDEX_DIGITS digits, the slot valkey-benchmark
 fills for __rand_int__. A prefix ends with SEPARATOR and may nest (set:a:). KEY_PREFIXES lists every prefix whose
@@ -24,10 +25,10 @@ INDEX_DIGITS = 12
 # printf format of a padded index, for the Lua scripts that build key names on the server
 INDEX_FORMAT = f"%0{INDEX_DIGITS}d"
 
-# set_matrix: one keyspace per side, <SET_KEY_PREFIX><side>:<index>
+# set-commands: one keyspace per side, <SET_KEY_PREFIX><side>:<index>
 SET_KEY_PREFIX = "set" + SEPARATOR
 SET_KEY_SIDES = ("a", "b")
-# matrix: <KEY_BASE>, with a hash tag first for multi-key commands on a cluster, then padding and the index
+# command-throughput: <KEY_BASE>, with a hash tag first for multi-key commands on a cluster, then padding and the index
 KEY_BASE = "key" + SEPARATOR
 HASH_TAG = "{mk}"
 

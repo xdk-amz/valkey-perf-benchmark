@@ -1,0 +1,11 @@
+{
+ "extends": "base",
+ "pipeline_depth": 16,
+ "connections": 2400,
+ "client_threads": 60,
+ "io_threads": 1,
+ "template": "lpush",
+ "list_length": 10,
+ "keys": 100000,
+ "preload_keys": 100000
+}

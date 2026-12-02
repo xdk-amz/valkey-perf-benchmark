@@ -1,0 +1,20 @@
+{
+ "description": "The data tiering nightly's tests in memory, on the same build with ext-storage off",
+ "test_name": "tiering",
+ "build_args": [
+  "BUILD_EXT_STORAGE=yes"
+ ],
+ "io-threads": 1,
+ "cpu_allocation": {
+  "cores_per_server": 8,
+  "cores_per_client": 24
+ },
+ "configs": [
+  "zipf80",
+  "unif80",
+  "bal50",
+  "zipfttl",
+  "v500",
+  "v5k"
+ ]
+}

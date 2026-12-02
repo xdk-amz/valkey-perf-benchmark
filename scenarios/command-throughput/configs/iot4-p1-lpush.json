@@ -1,0 +1,5 @@
+{
+ "extends": "base-iot4-p1",
+ "list_length": 10,
+ "template": "lpush"
+}

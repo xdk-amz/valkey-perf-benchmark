@@ -1,0 +1,7 @@
+{
+ "extends": "base-iot4-p1",
+ "keys": 1000000,
+ "preload_keys": 1000000,
+ "keys_per_call": 10,
+ "template": "mget"
+}

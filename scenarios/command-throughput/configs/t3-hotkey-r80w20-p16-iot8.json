@@ -1,0 +1,13 @@
+{
+ "extends": "base",
+ "pipeline_depth": 16,
+ "connections": 2400,
+ "client_threads": 60,
+ "io_threads": 8,
+ "template": "string",
+ "read_fraction": 0.8,
+ "ttl_range": null,
+ "access_pattern": "hotkey",
+ "hot_fraction": 0.5,
+ "hot_keys": 1
+}

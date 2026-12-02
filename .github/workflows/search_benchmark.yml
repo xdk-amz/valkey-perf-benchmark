@@ -3,14 +3,14 @@ name: Valkey Search Benchmark
 on:
   workflow_dispatch:
     inputs:
-      config_json:
-        description: "Benchmark config file to use"
+      config:
+        description: "search scenario config to run"
         required: true
-        default: "fts-benchmarks-shortened-arm.json"
+        default: "fts-shortened-arm"
         type: choice
         options:
-          - "fts-benchmarks-shortened-arm.json"
-          - "fts-benchmarks-arm.json"
+          - "fts-shortened-arm"
+          - "fts-arm"
       max_module_commits:
         description: "Max module commits to benchmark (default 1)"
         required: false
@@ -89,11 +89,11 @@ jobs:
       CORE_DIR: "valkey"
       CORE_PATH: "${{ github.workspace }}/valkey"
       # Benchmark configuration
-      PERF_BENCHMARK_REPO: "valkey-io/valkey-perf-benchmark"
-      PERF_BENCHMARK_BRANCH: "main"
+      PERF_BENCHMARK_REPO: ${{ github.repository }}
+      PERF_BENCHMARK_BRANCH: ${{ github.ref_name }}
       PERF_BENCHMARK_DIR: "valkey-perf-benchmark"
       PERF_BENCHMARK_PATH: "${{ github.workspace }}/valkey-perf-benchmark"
-      CONFIG_FILE: "${{ github.workspace }}/valkey-perf-benchmark/configs/${{ inputs.config_json || 'fts-benchmarks-shortened-arm.json' }}"
+      SEARCH_CONFIG: ${{ inputs.config || 'fts-shortened-arm' }}
       # Run parameters
       MAX_MODULE_COMMITS: ${{ inputs.max_module_commits || '1' }}
       NUM_RUNS: ${{ inputs.num_runs || '3' }}
@@ -231,7 +231,7 @@ jobs:
             --username ${{ secrets.RDS_USERNAME }})
           python utils/postgres_track_commits.py cleanup \
             --table "$MODULE_NAME" \
-            --config-file "$CONFIG_FILE" \
+            --config "search/$SEARCH_CONFIG" \
             ${CLUSTER_MODE:+--cluster-mode-filter "$CLUSTER_MODE"} \
             ${SKIP_CONFIG_SET:+--skip-config-set} \
             ${SKIP_PROFILING:+--skip-profiling} \
@@ -258,7 +258,7 @@ jobs:
               --table "$MODULE_NAME" \
               --repo "$MODULE_PATH" \
               --branch "$MODULE_BRANCH" \
-              --config-file "$CONFIG_FILE" \
+              --config "search/$SEARCH_CONFIG" \
               ${CLUSTER_MODE:+--cluster-mode-filter "$CLUSTER_MODE"} \
               ${SKIP_CONFIG_SET:+--skip-config-set} \
               ${SKIP_PROFILING:+--skip-profiling} \
@@ -290,7 +290,7 @@ jobs:
           python utils/postgres_track_commits.py mark \
             --table "$MODULE_NAME" \
             --repo "$MODULE_PATH" \
-            --config-file "$CONFIG_FILE" \
+            --config "search/$SEARCH_CONFIG" \
             ${CLUSTER_MODE:+--cluster-mode-filter "$CLUSTER_MODE"} \
             ${SKIP_CONFIG_SET:+--skip-config-set} \
             ${SKIP_PROFILING:+--skip-profiling} \
@@ -350,7 +350,7 @@ jobs:
               --commits "$CORE_SHA" \
               --valkey-benchmark-path "${{ github.workspace }}/valkey_ram/src/valkey-benchmark" \
               --target-ip ${{ secrets.EC2_SEARCH_IP }} \
-              --config "$CONFIG_FILE" \
+              --scenario search --config "$SEARCH_CONFIG" \
               --mode both \
               --module-path "$MODULE_PATH/.build-release/libsearch.so" \
               --module-commit "$MODULE_SHA" \
@@ -419,7 +419,7 @@ jobs:
           python utils/postgres_track_commits.py mark \
             --table "$MODULE_NAME" \
             --repo "$MODULE_PATH" \
-            --config-file "$CONFIG_FILE" \
+            --config "search/$SEARCH_CONFIG" \
             ${CLUSTER_MODE:+--cluster-mode-filter "$CLUSTER_MODE"} \
             ${SKIP_CONFIG_SET:+--skip-config-set} \
             ${SKIP_PROFILING:+--skip-profiling} \
@@ -466,7 +466,7 @@ jobs:
             --username ${{ secrets.RDS_USERNAME }})
           python utils/postgres_track_commits.py cleanup \
             --table "$MODULE_NAME" \
-            --config-file "$CONFIG_FILE" \
+            --config "search/$SEARCH_CONFIG" \
             ${CLUSTER_MODE:+--cluster-mode-filter "$CLUSTER_MODE"} \
             ${SKIP_CONFIG_SET:+--skip-config-set} \
             ${SKIP_PROFILING:+--skip-profiling} \

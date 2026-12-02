@@ -1,0 +1,16 @@
+{
+ "extends": "base",
+ "pipeline_depth": 16,
+ "connections": 2400,
+ "client_threads": 60,
+ "io_threads": 8,
+ "template": "string",
+ "read_fraction": 0.5,
+ "ttl_range": null,
+ "keys": 30000000,
+ "preload_keys": 8000000,
+ "server_config": {
+  "maxmemory": "1500mb",
+  "maxmemory-policy": "allkeys-lru"
+ }
+}

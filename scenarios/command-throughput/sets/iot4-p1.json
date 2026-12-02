@@ -1,0 +1,23 @@
+{
+ "description": "Every scenario template once: io-threads 4, pipeline depth 1, 512 connections from one generator host, memtier, uniform keys, 128 B values, cluster mode disabled",
+ "reps": 5,
+ "instance_shapes": {
+  "server": "c8g.metal-24xl",
+  "generator": "c8g.metal-24xl"
+ },
+ "configs": [
+  "iot4-p1-string",
+  "iot4-p1-hset",
+  "iot4-p1-hget",
+  "iot4-p1-lpush",
+  "iot4-p1-lrange",
+  "iot4-p1-sadd",
+  "iot4-p1-sismember",
+  "iot4-p1-zadd",
+  "iot4-p1-zrange",
+  "iot4-p1-xadd",
+  "iot4-p1-xrange",
+  "iot4-p1-mset",
+  "iot4-p1-mget"
+ ]
+}

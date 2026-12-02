@@ -1,4 +1,4 @@
-"""Tests for every data tiering scenario in configs/tiering.json."""
+"""Tests for every data tiering scenario in the mixed-rw nightly set."""
 
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -9,7 +9,7 @@ from benchmark import load_configs, validate_config, validate_cpu_allocation
 from utils.cpu_utils import calculate_client_cpu_ranges
 from valkey_benchmark import ClientRunner
 
-CONFIGS = load_configs("configs/tiering.json")
+CONFIGS = load_configs("mixed-rw", "@nightly")
 
 
 def _runner(config):
@@ -44,21 +44,11 @@ def _scenarios():
 
 
 def test_all_dashboard_tests_present():
-    groups = {
-        group["group"]: [s["id"] for s in group["scenarios"]]
-        for config in CONFIGS
-        for group in config["test_groups"]
-    }
-    assert groups == {
-        1: ["zipf80"],
-        2: ["unif80"],
-        3: ["bal50"],
-        4: ["zipfttl"],
-        5: ["v500", "v5k"],
-    }
+    tests = [s["id"] for c in CONFIGS for g in c["test_groups"] for s in g["scenarios"]]
+    assert tests == ["zipf80", "unif80", "bal50", "zipfttl", "v500", "v5k"]
 
 
-@pytest.mark.parametrize("config", CONFIGS, ids=["1gb", "value-sizes"])
+@pytest.mark.parametrize("config", CONFIGS, ids=lambda c: c["scenario_model"]["config"])
 def test_config_validates(config):
     validate_config(config)
     validate_cpu_allocation(config)

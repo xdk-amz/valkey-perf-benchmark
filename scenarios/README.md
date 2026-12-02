@@ -1,8 +1,21 @@
 # Scenarios
 
-A scenario is a flow with every stage in one runner, `scenarios/<scenario>/run.py`. A config,
-`scenarios/<scenario>/configs/<config>.json`, says how to run it: data type, access pattern, read/write ratio,
-clients, run length, keyspace, key and value size, maxmemory, eviction and tiering, and server settings.
+Every benchmark VPB runs is a scenario and its configs. A scenario is a flow with every stage in one runner,
+`scenarios/<scenario>/run.py`. A config, `scenarios/<scenario>/configs/<config>.json`, says how to run it: data
+type, access pattern, read/write ratio, clients, run length, keyspace, key and value size, maxmemory, eviction and
+tiering, and server settings. A set, `scenarios/<scenario>/sets/<set>.json`, lists configs to run together in
+order (`configs`) with the run settings they are meant for; `--config @<set>` runs it.
+
+| Scenario | Runs with | What it measures |
+|---|---|---|
+| `mixed-rw` | `scenario.py`, `benchmark.py` | mixed reads and writes of one data type, in memory and tiered |
+| `mixed-size` | `scenario.py` | value-size classes of different types on one server |
+| `tiering-latency` | `scenario.py` | read latency of the storage layer alone |
+| `commands` | `benchmark.py` | one valkey-benchmark test at a time, every combination of the config's lists |
+| `command-throughput` | `matrix_runner.py` | server-side ops/s of one command shape in a fixed window, load from generator hosts |
+| `set-commands` | `benchmark.py` | set commands over set shapes and TTL mixes |
+| `search` | `benchmark.py` | valkey-search indexes, loaded from a dataset and then queried |
+| `write-read` | `benchmark.py` | a write test, then a read test of the keyspace it wrote |
 
 The same scenario runs plain Valkey and data tiering. An in-memory config has no maxmemory. Its `-tier` sibling
 extends it with a maxmemory cap and a `tiering` block, so both run the same data set and the difference is the
@@ -10,14 +23,21 @@ cost of tiering.
 
 ```
 scenarios/
-├── lib.py                # configs, sizing rules, the server's start line, the tiering probe, populate helpers
-├── mixed-rw/             # run.py + configs
+├── lib.py                # configs, sets, sizing rules, the server's start line, the tiering probe, populate helpers
+├── mixed-rw/             # run.py + configs + sets (nightly, nightly-mem)
 ├── mixed-size/           # run.py + configs
-└── tiering-latency/      # run.py + configs
+├── tiering-latency/      # run.py + configs
+├── commands/             # run.py + configs
+├── command-throughput/   # run.py + shapes.json + configs (one per cell) + sets
+├── set-commands/         # run.py + configs
+├── search/               # run.py + configs
+└── write-read/           # run.py + configs
 ```
 
-`scenario.py` runs them, on any build. A build is a built valkey tree (`python valkey_build.py <tree> [MAKE_ARG
-...]`, for example `BUILD_EXT_STORAGE=yes` for the tiering fork). Configs carry no build arguments.
+`scenario.py` runs the `mixed-rw`, `mixed-size` and `tiering-latency` configs on any build. A build is a built
+valkey tree (`python valkey_build.py <tree> [MAKE_ARG ...]`, for example `BUILD_EXT_STORAGE=yes` for the tiering
+fork). Configs carry no build arguments; a set run by `benchmark.py`, which builds commits itself, may name them
+(the tiering nightly's `build_args`).
 
 ```bash
 python scenario.py --scenario mixed-rw --config zipf80,zipf80-tier \
@@ -84,6 +104,7 @@ and what each build's probe returned.
 | Field | Meaning | Default |
 |---|---|---|
 | `extends` | Config of the same scenario this one starts from | |
+| `abstract` | A base other configs extend: it does not run and is no cell's root | false |
 | `description` | One line | |
 | `datatype` | `string`, `hash`, `list`, `set`, `zset`, `stream` | `string` |
 | `access_pattern`, `zipfian_alpha` | `uniform` or `zipfian`, and the Zipfian exponent | `uniform`, 1.0 |
@@ -156,22 +177,73 @@ same reads with no fetch path.
 | `idle-hash` | 10 hashes of 1000 fields of 1 KB | 1 client at 1 per second |
 | `slam` | 1M strings of 400 B | 200 clients, unpaced |
 
-## What moved from configs/tiering.json
+## The tiering nightly
 
-Every tiering.json test is a mixed-rw pair, and `tests/test_scenarios.py` checks the `-tier` config runs the same
-scenario and server settings as its tiering.json entry. tiering.json and its workflow stay until the nightly run
-moves to scenario.py.
+The data tiering nightly (`.github/workflows/tiering_benchmark.yml`) runs `benchmark.py --scenario mixed-rw
+--config @nightly`: `zipf80-tier`, `unif80-tier`, `bal50-tier`, `zipfttl-tier`, `v500-tier` and `v5k-tier`, with
+the set's run settings (`test_name` tiering, `build_args` `BUILD_EXT_STORAGE=yes`, io-threads 1, 8 server cores and
+24 per client process). `@nightly-mem` runs their in-memory siblings on the same build, and the mock engine is
+`--overrides '{"tiering": {"engine": "mock", "path": null, "capacity": null}, "maxmemory_policy": "allkeys-lru"}'`.
 
-| tiering.json | mixed-rw configs |
-|---|---|
-| group 1 `zipf80` | `zipf80`, `zipf80-tier` |
-| group 2 `unif80` | `unif80`, `unif80-tier` |
-| group 3 `bal50` | `bal50`, `bal50-tier` |
-| group 4 `zipfttl` | `zipfttl`, `zipfttl-tier` |
-| group 5 `v500` | `v500`, `v500-tier` |
-| group 5 `v5k` | `v5k`, `v5k-tier` |
+## commands
+
+One valkey-benchmark test (`-t`) at a time over a fresh keyspace. For every `requests` x `keyspacelen` x
+`data_sizes` x `pipelines` x `clients` x `commands` combination, in that order, the server is restarted, a read
+command's keyspace is populated with its write command (GET with SET, LPOP with LPUSH, ...), and the test runs for
+`duration` seconds (or `requests` requests) after `warmup` seconds of inline warm-up. Every combination is one group
+of one scenario, named after its command; run files name its cell `<command>-d<size>-p<pipeline>-c<clients>`.
+`io_threads` (one value or a list), `cluster_mode` (a list runs each), `tls_mode`, `benchmark_threads` and the CPU
+ranges are run-level. Configs: `default` (the continuous benchmark), `arm`, `tag-arm` (release tags) and
+`cluster-tls`.
+
+## command-throughput
+
+Server-side throughput of one command shape in a fixed window, with the load from one or more generator hosts,
+run by `matrix_runner.py`. A config is one cell, named by the cell's id; `template` picks the command shape from
+`shapes.json`, which also gives every parameter's meaning, type, unit and domain. The abstract `base`,
+`base-iot4-p1` and `base-smoke` configs hold the values cells start from. `test_name`, `port`, `server_args`,
+`gates` and `verdict` are run-level, the same in every config of one run.
+
+| Set | Cells | Shapes |
+|---|---|---|
+| `full` | every cell: strings, hashes, lists, sets, sorted sets, streams and multi-key commands at pipeline 1, 16 and 64 and io-threads 1, 8 and 32, value sizes, Zipf, hot keys, keyspace sizes, TTLs, eviction, cluster mode | server and generators c8g.metal-24xl |
+| `quick` | a 68-cell subset of `full` | c8g.metal-24xl |
+| `scaling-2c` .. `scaling-16c` | core scaling cells of one server size | c8gn.large .. c8gn.4xlarge server |
+| `iot4-p1` | every template once at io-threads 4, pipeline 1, one generator host | c8g.metal-24xl |
+| `smoke-loopback` | every template and feature once, small keyspace, short reps, one host | any |
+
+`python -m scenarios.lib cells --scenario command-throughput --config @full` prints a set's cells as JSON.
+
+## set-commands
+
+Set commands over set shapes and TTL mixes: every shape x TTL mix is one group, and every command x pipeline in it
+one scenario with its own preload, named `<shape>.<ttl mix>.<command>.P<pipeline>`. `run_shapes`, `run_ttl_mixes` and
+`run_commands` keep some of them. Configs: `full` (683 scenarios at pipeline 1) and `smoke`.
+
+## search
+
+valkey-search phases. A phase builds one index and its documents with its `load` steps (write scenarios with
+`setup_commands` such as FT.CREATE and a dataset), then runs its `queries` (read and mixed scenarios). Every phase
+is one group, numbered in order, and the run-level fields (modules, cluster mode and nodes, CPU allocation,
+io-threads, config sets, profiling sets, the datasets `scripts/setup_datasets.py` generates) apply to all of them.
+Configs: `fts-arm` (16 phases), `fts-shortened-arm` (4) and `module-smoke-arm`.
+
+## write-read
+
+A `write` test (SET) for `duration` seconds over `keyspace` keys of `item_size` bytes, then a `read` test (GET) of
+the keyspace populated with the same write. `sampler-smoke` checks the per-second sampler.
 
 ## Adding a scenario
 
-Add `scenarios/<name>/run.py` with `vpb_scenarios(cfg)`, returning the `test_groups` scenarios for one config
-point, and `scenarios/<name>/configs/*.json`. New config fields go in `lib.FIELDS` and the table above.
+Add `scenarios/<name>/run.py` and `scenarios/<name>/configs/*.json`. `run.py` gives either:
+
+- `vpb_scenarios(cfg)`: the `test_groups` scenarios of one config point, one group that is the config's cell; or
+- `vpb_groups(cfg)`: every group of a config point, each its own cell, with `vpb_settings(cfg)` for the run-level
+  fields of the run config (cluster and TLS mode, io-threads, modules, profiling sets), which replace lib's and
+  where None removes one; or
+- `ENGINE = "window"` and `vpb_cells(cfg)`: the compiled cells `matrix_runner.py` runs, with `run_settings(cfg)`
+  for the run-level fields.
+
+A run.py with its own `DEFAULTS` takes only its own fields (`DEFAULTS`, `FIELDS` and the common `extends`,
+`abstract`, `description`, `sweep`) and checks them with `check(cfg, where)`; one without uses lib's `DEFAULTS`
+and `FIELDS`. New config fields go in the run.py's `FIELDS` (or `lib.FIELDS`) and its section above.

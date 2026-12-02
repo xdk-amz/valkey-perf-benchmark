@@ -10,7 +10,9 @@ from valkey_benchmark import ClientRunner
 
 
 def _compiled_basic_scenario(command):
-    """Return the scenario produced by compiling a one-command basic config."""
+    """Return the scenario produced by compiling a one-command commands-scenario config."""
+    from conftest import compile_simple_config
+
     cfg = {
         "requests": [100],
         "keyspacelen": [1000],
@@ -22,7 +24,7 @@ def _compiled_basic_scenario(command):
         "tls_mode": False,
         "warmup": 0,
     }
-    validate_config(cfg)
+    validate_config(compile_simple_config(cfg))
     return cfg["test_groups"][0]["scenarios"][0]
 
 

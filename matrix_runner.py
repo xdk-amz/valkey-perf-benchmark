@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Run compiled ``matrix`` cells: one server host, one or more generator hosts.
+"""Run a window scenario's cells (scenarios/command-throughput): one server host, one or more generator hosts.
 
-    python matrix_runner.py --config configs/matrix/perf-matrix.json \\
-        --profile slice-iot4-p1 \\
+    python matrix_runner.py --scenario command-throughput --config @iot4-p1 \\
         --build unstable=<sha>:<path to valkey-server> \\
         --build frontier=<sha>:<path to valkey-server> \\
         --server-host <ssh target> --server-bind <server private ip> \\
         --target-ip <server private ip> --generator-hosts local \\
         --memtier <path> --cli <path to valkey-cli> --results-dir results
 
-``benchmark.py --config <matrix config>`` hands off to this module too.
+``--config`` names the scenario's configs (one cell each), or ``@<set>`` for a set's cells in its order with its
+reps and instance shapes; ``--cells`` keeps some of them.
 
 For every cell and rep the builds run in rotated order (rep k starts with
 build k mod n), and the server is restarted before each build's turn. With
@@ -454,7 +454,11 @@ class Runner:
         self.layout = parse_layout(args.server_layout)
         self.gen_cpus = cpu_list(args.generator_cpus)
         self.work = args.work_dir
-        name = args.run_name or self.run_settings.get("profile", "matrix")
+        name = (
+            args.run_name
+            or self.run_settings.get("set")
+            or cfg["scenario_model"]["scenario"]
+        )
         self.out = (Path(args.results_dir) / name).resolve()
         self.out.mkdir(parents=True, exist_ok=True)
         self.local_work = self.out / "work"
@@ -864,7 +868,6 @@ class Runner:
             self.manifest,
             data_set=getattr(self.args, "data_set", None) or "community",
             repository=getattr(self.args, "repository", None),
-            config_path=getattr(self.args, "config", None),
             server_cpus={
                 c["id"]: (
                     self.cpus_for(c)
@@ -911,7 +914,7 @@ class Runner:
             want = shapes.get(role.split(":")[0])
             if want and fact["instance_type"] != want:
                 raise SystemExit(
-                    f"{role} is {fact['instance_type']}, the profile expects {want}"
+                    f"{role} is {fact['instance_type']}, the set expects {want}"
                 )
         sums = {}
         for label, sha, binary in self.builds:
@@ -933,7 +936,8 @@ class Runner:
         self.rtt_ms = max(rtts.values())
         self.manifest = {
             "started": datetime.now(timezone.utc).isoformat(),
-            "profile": self.run_settings.get("profile"),
+            "scenario": self.cfg["scenario_model"]["scenario"],
+            "set": self.run_settings.get("set"),
             "reps": self.reps,
             "builds": [
                 {"label": l, "sha": s, "binary_sha256": sums[l]}
@@ -1127,14 +1131,113 @@ def parse_layout(text: Optional[str]) -> Optional[Dict[str, Any]]:
     return {"main": int(parts["main"]), "io": int(parts["io"]), "other": parts["other"]}
 
 
-def add_arguments(p: argparse.ArgumentParser) -> None:
+def load(
+    scenario: str,
+    spec: str,
+    overrides: Optional[Dict[str, Any]] = None,
+    cells: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """The run config of a window scenario's --config value: every config point compiled into a cell, one test
+    group per cell in the order given, the run-level fields every config shares, and the set's run settings.
+
+    overrides is merged into every config point first (objects key by key, null deletes); cells keeps those ids.
+    """
+    from scenarios import lib
+
+    if lib.engine(scenario) != "window":
+        raise SystemExit(
+            f"{scenario} runs with scenario.py or benchmark.py, not matrix_runner.py"
+        )
+    mod = lib.runner(scenario)
+    names, one_set = lib.config_list(scenario, spec)
+    run_level, groups = None, []
+    for name in names:
+        base = lib.load(scenario, name)
+        if overrides:
+            base = lib.deep_merge(base, overrides)
+            mod.check(base, f"{scenario}/{name}")
+        for point in lib.expand(base):
+            rl = mod.run_settings(point)
+            if run_level is None:
+                run_level = rl
+            elif rl != run_level:
+                raise SystemExit(
+                    f"{scenario}/{name}: its run settings differ from {names[0]}'s; one run has one of each"
+                )
+            for cell in mod.vpb_cells(point):
+                cell["group"] = len(groups) + 1
+                groups.append(
+                    {
+                        "group": cell["group"],
+                        "description": cell["description"],
+                        "scenarios": [cell],
+                    }
+                )
+    run = {"reps": 3, "set": None}
+    if one_set:
+        run.update(
+            {
+                k: v
+                for k, v in one_set.items()
+                if k not in ("configs", "description", "name")
+            }
+        )
+        run["set"] = one_set["name"]
+    cfg = dict(run_level or {})
+    cfg.update(
+        {
+            "scenario_model": {
+                "scenario": scenario,
+                "configs": names,
+                "set": run["set"],
+                "overrides": overrides or None,
+            },
+            "test_groups": groups,
+            "matrix_run": run,
+        }
+    )
+    if cells:
+        known = {c["id"] for g in groups for c in g["scenarios"]}
+        unknown = sorted(set(cells) - known)
+        if unknown:
+            raise SystemExit(
+                f"--cells names no cell of --config {spec}: {', '.join(unknown)}"
+            )
+        cfg["scenario_filter"] = set(cells)
+    return cfg
+
+
+def add_order_arguments(p) -> None:
+    """--build, --order, --aba-rounds and --kind: the builds and the order they run in."""
     p.add_argument(
         "--build",
         action="append",
         default=[],
         help="label=sha:path to valkey-server on the server host; the first is the baseline "
-        "(scenario configs: the build's tree is the binary's ../..)",
+        "(benchmark.py: the build's tree is the binary's ../..)",
     )
+    p.add_argument(
+        "--order",
+        choices=("rotate", "aba"),
+        default="rotate",
+        help="rotate: every build once per rep, start rotated; aba: first build is the anchor",
+    )
+    p.add_argument(
+        "--aba-rounds",
+        type=int,
+        default=3,
+        help="B groups per cell with --order aba (3 for a screen, 1 for certification)",
+    )
+    p.add_argument(
+        "--kind",
+        choices=("screen", "certify", "recheck", "other"),
+        default="other",
+        help="what the run is for, recorded in manifest.json and on every metrics row",
+    )
+
+
+def add_arguments(p: argparse.ArgumentParser) -> None:
+    add_order_arguments(p)
     p.add_argument(
         "--server-host", default="local", help="ssh target of the server host, or local"
     )
@@ -1171,47 +1274,23 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--run-name",
         default=None,
-        help="results subdirectory; defaults to the profile name",
+        help="results subdirectory; defaults to the set's name, else the scenario's",
     )
-    p.add_argument("--reps", type=int, default=None, help="override the profile's reps")
-    p.add_argument(
-        "--order",
-        choices=("rotate", "aba"),
-        default="rotate",
-        help="rotate: every build once per rep, start rotated; aba: first build is the anchor",
-    )
-    p.add_argument(
-        "--aba-rounds",
-        type=int,
-        default=3,
-        help="B groups per cell with --order aba (3 for a screen, 1 for certification)",
-    )
-    p.add_argument(
-        "--kind",
-        choices=("screen", "certify", "recheck", "other"),
-        default="other",
-        help="what the run is for, recorded in manifest.json and on every metrics row",
-    )
-
-
-def run_configs(configs: List[Dict[str, Any]], args: argparse.Namespace) -> None:
-    for cfg in configs:
-        if "matrix_run" in cfg:
-            Runner(cfg, args).run()
+    p.add_argument("--reps", type=int, default=None, help="override the set's reps")
 
 
 def main() -> None:
-    import config_loader
-
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--config", required=True)
+    p.add_argument("--scenario", default="command-throughput")
     p.add_argument(
-        "--profile", default=None, help="profile name or path, overriding the config's"
+        "--config",
+        required=True,
+        help="comma-separated configs of the scenario (one cell each), or @<set>",
     )
-    p.add_argument("--overrides", default="{}", help="JSON merged into the config")
+    p.add_argument("--cells", default=None, help="comma-separated cell ids to keep")
+    p.add_argument("--overrides", default="{}", help="JSON merged into every config")
     p.add_argument("--target-ip", default="127.0.0.1")
     p.add_argument("--results-dir", default="results")
-    p.add_argument("--scenarios", default=None, help="comma-separated cell ids")
     p.add_argument(
         "--repository",
         default=None,
@@ -1221,13 +1300,11 @@ def main() -> None:
     add_arguments(p)
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    configs = config_loader.load(
-        args.config, profile=args.profile, overrides=json.loads(args.overrides)
+    cells = (
+        [c.strip() for c in args.cells.split(",") if c.strip()] if args.cells else None
     )
-    if args.scenarios:
-        for cfg in configs:
-            cfg["scenario_filter"] = {s.strip() for s in args.scenarios.split(",")}
-    run_configs(configs, args)
+    cfg = load(args.scenario, args.config, json.loads(args.overrides), cells)
+    Runner(cfg, args).run()
 
 
 if __name__ == "__main__":
