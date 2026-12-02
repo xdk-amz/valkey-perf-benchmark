@@ -45,7 +45,9 @@ def _scenarios():
 
 def test_all_dashboard_tests_present():
     tests = [s["id"] for c in CONFIGS for g in c["test_groups"] for s in g["scenarios"]]
-    assert tests == ["zipf80", "unif80", "bal50", "zipfttl", "v500", "v5k"]
+    assert tests == [
+        f"{t}-tier" for t in ("zipf80", "unif80", "bal50", "zipfttl", "v500", "v5k")
+    ]
 
 
 @pytest.mark.parametrize("config", CONFIGS, ids=lambda c: c["scenario_model"]["config"])
@@ -102,7 +104,7 @@ def test_ttl_keys_match_the_loaded_keys_and_expire_during_the_run():
         for c in CONFIGS
         for g in c["test_groups"]
         for s in g["scenarios"]
-        if s["id"] == "zipfttl"
+        if s["id"] == "zipfttl-tier"
     )
     key = "a" * 88 + "__rand_int__"
     assert scenario["populate_with"] == f"SET {key} __data__ EX 120"

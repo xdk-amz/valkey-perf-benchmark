@@ -159,11 +159,12 @@ def make_args(tree: Path) -> str:
 
 
 def plan(scenario: str, names: List[str], bs: List[Dict[str, Any]]):
-    """[(cell id, [(leg label, build, config point)])], cells in the order their first config was given."""
+    """[(base cell id, [(leg label, build, config point)])], in the order their first config was given: every build
+    on every config of one base (lib.base_id) runs as one sequence."""
     cells: Dict[str, List] = {}
     for name in names:
         for point in lib.expand(lib.load(scenario, name)):
-            cid = lib.cell_id(point)
+            cid = lib.base_id(point)
             for b in bs:
                 cells.setdefault(cid, []).append((f"{b['label']}:{name}", b, point))
     # the anchor first: the first build on the first config of the cell

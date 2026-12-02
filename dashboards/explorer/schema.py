@@ -145,9 +145,14 @@ def _check_run(run: Dict[str, Any], name: str) -> List[str]:
 
 
 def _check_cell(c: Dict[str, Any], where: str, metrics: Dict[str, Any]) -> List[str]:
-    errors = _keys(c, cells.CELL_KEYS, where)
+    opt = [k for k in cells.CELL_OPTIONAL if isinstance(c, dict) and k in c]
+    errors = _keys(c, cells.CELL_KEYS + tuple(opt), where)
     if errors:
         return errors
+    if "base" in c and (
+        not isinstance(c["base"], str) or not c["base"] or c["base"] == c["id"]
+    ):
+        errors.append(f"{where}: base is not another cell's id")
     errors += _keys(c["shape"], SHAPE_KEYS, f"{where} shape")
     for k in ("pipeline", "clients"):
         if not isinstance(c[k], int) or isinstance(c[k], bool):

@@ -208,7 +208,8 @@ def test_set_scenarios_keep_shape_mix_and_server_throughput():
 def test_mixed_scenario_sums_clients_and_keeps_both_commands():
     cfg = benchmark.load_configs("mixed-rw", "@nightly")[0]
     doc, _ = emit("tiering.json", cfg)
-    c = next(x for x in doc["cells"] if x["id"] == "zipf80")
+    c = next(x for x in doc["cells"] if x["id"] == "zipf80-tier")
+    assert c["base"] == "zipf80"
     assert (c["clients"], c["command_line"], c["metrics"]["ops"]["median"]) == (
         200,
         "SET | GET",

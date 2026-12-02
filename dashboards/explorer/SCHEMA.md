@@ -76,7 +76,8 @@ hardware, io-threads) are only in `run`, never in a cell.
 
 | Field | Meaning |
 |---|---|
-| `id` | The scenario's id in the run (`listpack16.none.sadd_new.P1`, `SET-d16-p1-c1600`). A `scenario.py` cell is its root config and sweep point (`zipf80`, `size-sweep.item-size-500`), the same in every leg's file. Unique in the file. |
+| `id` | The scenario's id in the run (`listpack16.none.sadd_new.P1`, `SET-d16-p1-c1600`). A `scenario.py` cell is its config and sweep point (`zipf80-hot20`, `size-sweep.item-size-500`). Unique in the file. |
+| `base` | Optional: the id of the cell this one is a variant of, a config it extends (`zipf80` for `zipf80-hot20`). Compare pairs the cell with that cell of another build when the other build has no cell of this id. Absent when the cell is its own base. |
 | `family` | Scenario family: the config's `test_name`, lowercased (`continuous` for the basic format). |
 | `command` | Lowercase command or workload id. |
 | `command_line` | The command template the load generator sent. |
@@ -84,7 +85,7 @@ hardware, io-threads) are only in `run`, never in a cell.
 | `mix` | TTL or expiry mix: `none`, or the scenario's mix id (`10pct`, `exp_half`). |
 | `pipeline`, `clients` | Pipeline depth per connection and total client connections. |
 | `metrics` | Every metric a valid rep measured: `median`, `min`, `max` and `cv` of its valid reps. |
-| `runs` | Every rep: `rep` (1, 2, ...), `pair` (shared by the reps of builds made back to back on one host pair, else null: `matrix_runner.py` sets it per rotation, `benchmark.py` from `--pair-id`, `scenario.py` per ABA group as `<cell>.<group>`), `t` (start time), `ok`, `why` when `ok` is false, and each metric's value. |
+| `runs` | Every rep: `rep` (1, 2, ...), `pair` (shared by the reps of builds made back to back on one host pair, else null: `matrix_runner.py` sets it per rotation, `benchmark.py` from `--pair-id`, `scenario.py` per ABA group as `<base>.<group>`), `t` (start time), `ok`, `why` when `ok` is false, and each metric's value. |
 | `missing` | Why no rep is valid; null when `metrics` has any. |
 
 ## Benchmark Fingerprint

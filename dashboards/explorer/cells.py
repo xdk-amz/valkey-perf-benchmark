@@ -26,6 +26,8 @@ CELL_KEYS = (
     "runs",
     "missing",
 )
+# a cell may also name its base: the cell of another config it is a variant of (a config that extends it)
+CELL_OPTIONAL = ("base",)
 
 
 def load_metrics(path: Path = METRICS_PATH) -> Dict[str, Dict[str, Any]]:

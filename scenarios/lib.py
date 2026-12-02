@@ -531,7 +531,14 @@ def with_steps(
 
 
 def cell_id(cfg: Dict[str, Any]) -> str:
-    """The cell of a config: its root and sweep point. Legs of one cell share a data set."""
+    """The cell of a config: its name and sweep point. Every config is its own cell."""
+    return cfg["name"] + (f".{cfg['point']}" if cfg.get("point") else "")
+
+
+def base_id(cfg: Dict[str, Any]) -> str:
+    """The base cell of a config: its root and sweep point. Configs with one base share a data set, run as one
+    ABA sequence (scenario.py) and pair with the base cell of another build in Compare.
+    """
     return cfg["root"] + (f".{cfg['point']}" if cfg.get("point") else "")
 
 
@@ -561,6 +568,7 @@ def vpb_config(
             "config": cfg["name"],
             # None: every group is its own cell (vpb_groups)
             "cell": None if groups else cell_id(cfg),
+            "base": None if groups else base_id(cfg),
         },
         "port": port,
         "cluster_mode": False,

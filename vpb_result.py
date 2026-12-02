@@ -1125,12 +1125,15 @@ def _cell(cfg, inv) -> Dict[str, Any]:
         if len(cfg.get("keyspacelen") or []) > 1:
             cid += f"-k{sc.get('keyspacelen')}"
     elif (cfg.get("scenario_model") or {}).get("cell"):
-        # a one-group scenario config: the cell is the config's root and sweep point, the same for every leg of it
+        # a one-group scenario config: the cell is the config and sweep point; its base, when another, is the cell
+        # Compare pairs it with on a build that ran only the base
         cid = sc["id"]
     else:
         cid = f"{group}.{sc['id']}"
+    base = (cfg.get("scenario_model") or {}).get("base")
     return {
         "id": cid,
+        **({"base": base} if base and base != cid and not basic else {}),
         "family": fam,
         "command": sc["test"].lower() if "test" in sc else cid.lower(),
         "command_line": line,

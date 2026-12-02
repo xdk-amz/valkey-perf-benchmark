@@ -99,6 +99,7 @@ main { padding: var(--s3) var(--s5) var(--s6); min-width: 0; }
 section.block { margin-top: var(--s5); scroll-margin-top: 150px; }
 .ids { margin: 0 0 var(--s1); overflow-wrap: anywhere; }
 .run-title { overflow-wrap: anywhere; }
+.note.settings { overflow-wrap: anywhere; margin: var(--s1) 0 0; }
 .notice { border-left: 3px solid var(--ink-2); padding: var(--s1) var(--s3); margin: var(--s2) 0; background: var(--paper-2); }
 .notice p { margin: 0; overflow-wrap: anywhere; }
 .error { border-left: 3px solid var(--worse); padding: var(--s2) var(--s3); margin: var(--s3) 0; }

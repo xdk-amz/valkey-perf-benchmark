@@ -175,9 +175,30 @@ function setupsOf(docs) {
   const cand = docs.a.flatMap((_, i) => docs.b.map((_, j) => [apart(i, j), i, j])).sort((x, y) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2]);
   const ofA = new Map(), usedB = new Set();
   for (const [, i, j] of cand) if (!ofA.has(i) && !usedB.has(j)) { ofA.set(i, j); usedB.add(j); }
-  return [...docs.a.map((d, i) => ({ a: d, b: ofA.has(i) ? docs.b[ofA.get(i)] : null })),
+  // a run left over pairs with the other side's closest run that holds a cell it matches (matchIds), so a
+  // variant of a config (zipf80-hot20) on one side meets the base config's run on the other, which already paired
+  const usedA = new Set(ofA.keys());
+  const closest = (n, pick) => cand.filter((x) => pick(x) === n).find(([, i, j]) => matchable(docs.a[i], docs.b[j]));
+  const reA = docs.a.map((_, i) => i).filter((i) => !usedA.has(i)).map((i) => [i, closest(i, (x) => x[1])]).filter(([, x]) => x);
+  const reB = docs.b.map((_, j) => j).filter((j) => !usedB.has(j)).map((j) => [j, closest(j, (x) => x[2])]).filter(([, x]) => x);
+  for (const [i] of reA) usedA.add(i);
+  for (const [j] of reB) usedB.add(j);
+  return [...docs.a.map((d, i) => ({ a: d, b: ofA.has(i) ? docs.b[ofA.get(i)] : null })).filter((p) => p.b || !reA.some(([i]) => docs.a[i] === p.a)),
+    ...reA.map(([i, x]) => ({ a: docs.a[i], b: docs.b[x[2]] })), ...reB.map(([j, x]) => ({ a: docs.a[x[1]], b: docs.b[j] })),
     ...docs.b.filter((_, j) => !usedB.has(j)).map((d) => ({ a: null, b: d }))];
 }
+// A cell's id on the other side: its own when the other run has that cell, else its base when the other run has
+// that (a variant of a config, such as zipf80-hot20 against zipf80), else its own
+function matchIds(da, db) {
+  const ids = (d, k) => new Set(seriesCells(d, S[k]).map((c) => c.id));
+  const ia = ids(da, "a"), ib = ids(db, "b");
+  const of = (c, other) => (other.has(c.id) ? c.id : c.base && other.has(c.base) ? c.base : c.id);
+  return { a: (c) => of(c, ib), b: (c) => of(c, ia) };
+}
+const matchable = (da, db) => {
+  const m = matchIds(da, db), ia = new Set(seriesCells(da, S.a).map(m.a));
+  return seriesCells(db, S.b).some((c) => ia.has(m.b(c)));
+};
 
 // how many pairs two cells' reps make in one session: B reps with an A rep in the session (ABA ids), else reps of
 // B whose pair id A also has
@@ -193,17 +214,22 @@ function sessionPairs(ca, cb, s) {
 function cellsOf(docs, setups = setupsOf(docs)) {
   // runs of one build that hold the same cell on two setups (CI at io-threads 1 and 9) keep their rows apart
   const split = [...new Set([...splitFields(docs.a, S.a.f), ...splitFields(docs.b, S.b.f)])];
-  const cs = setups.flatMap((p, g) => ["a", "b"].filter((k) => p[k]).flatMap((k) => {
+  const cs = setups.flatMap((p, g) => {
     const own = p.a ? p.a.run : p.b.run;
-    return seriesCells(p[k], S[k]).map((c) => ({ c, side: k, g, doc: p[k], own, setup: setupLabel(own, split) }));
-  }));
+    // a cell matched by its base carries its own id as the variant, on both sides of the pair
+    const m = p.a && p.b ? matchIds(p.a, p.b) : { a: (c) => c.id, b: (c) => c.id };
+    const variant = new Map();
+    for (const k of ["a", "b"]) if (p[k]) for (const c of seriesCells(p[k], S[k])) if (m[k](c) !== c.id) variant.set(m[k](c), c.id);
+    return ["a", "b"].filter((k) => p[k]).flatMap((k) => seriesCells(p[k], S[k]).map((c) => ({ c, side: k, g, doc: p[k], own,
+      mid: m[k](c), variant: variant.get(m[k](c)) || null, setup: setupLabel(own, split) })));
+  });
   const varying = ROW_DIMS.filter(([, , get]) => new Set(cs.map((x) => get(x.c))).size > 1);
-  const base = (x) => [x.c.command, ...varying.map(([, name, get]) => `${name} ${get(x.c)}`)].join(" · ");
+  const base = (x) => [x.variant || x.c.command, ...varying.map(([, name, get]) => `${name} ${get(x.c)}`)].join(" · ");
   const cells = new Map();
   for (const x of cs) {
     // a cell id is one cell per setup (the full setup text, so cell links keep opening); one run file a side keeps
     // its old key, so its cell links still open
-    const key = `${x.c.family}\u0001${unslice(x.c.id, S[x.side].sl)}${x.setup ? `\u0001${x.setup}` : ""}`;
+    const key = `${x.c.family}\u0001${unslice(x.mid, S[x.side].sl)}${x.variant ? `\u0001${x.variant}` : ""}${x.setup ? `\u0001${x.setup}` : ""}`;
     const k = `${key}\u0001${x.g}`;
     let y = cells.get(k);
     if (!y) { y = { key, hash: fnv(key), row: base(x), own: x.own, shape: shapeKey(x.c), a: null, b: null, ca: null, cb: null, da: null, db: null }; cells.set(k, y); }
@@ -472,7 +498,9 @@ const BUILD_ONLY = ["repository", "commit", "build_version", "build_binary_sha25
 function panelConfig(rows) {
   const pairs = [...new Map(rows.map((r) => [`${r.cell.da ? r.cell.da.run.id : ""}\u0001${r.cell.db ? r.cell.db.run.id : ""}`, r.cell])).values()];
   const scen = new Set(FP.fields.filter((f) => f.group === "scenario").map((f) => f.field));
-  return pairs.map((c) => {
+  const names = keySettingNames(pairs.flatMap((c) => [c.da, c.db].filter(Boolean).map((d) => d.run)));
+  const settings = pairs.flatMap((c) => [c.da && keySettingsLine(c.da.run, names, "A server"), c.db && keySettingsLine(c.db.run, names, "B server")]);
+  return [...settings, ...pairs.map((c) => {
     const fa = c.da && fingerprint(c.da.run), fb = c.db && fingerprint(c.db.run);
     const ds = diffRows(fa && scenarioLeaves(fa), fb && scenarioLeaves(fb));
     const nd = ds.filter((x) => !x.same).length;
@@ -480,7 +508,7 @@ function panelConfig(rows) {
     const head = `Config: ${nd ? `${nd} of ${ds.length} keys differ` : "the same"}${more.length ? `; setups also differ in ${more.map(fieldName).join(", ")}` : ""}` +
       (pairs.length > 1 ? ` (${(c.da || c.db).run.id})` : "");
     return lazyDetails(head, () => diffTable(ds), { class: "cfg" });
-  });
+  })];
 }
 
 const onBoth = (c) => c.a && c.b;
@@ -602,6 +630,8 @@ function renderCell(m, cell) {
     h("h2", { style: "margin-top: 12px", tabindex: "-1", class: "cell-title" }, [panelName(cell.row), shapeLabel(cell.shape)].join(" · ")),
     h("dl", { class: "kv" }, [
       ["Scenario", any.family], ["A", seriesLabel(S.a)], ["B", seriesLabel(S.b)], ["Command sent", any.command_line || "not recorded"],
+      ...((names) => [cell.da && ["A server", keySettings(cell.da.run, names)], cell.db && ["B server", keySettings(cell.db.run, names)]].filter(Boolean))(
+        keySettingNames([cell.da, cell.db].filter(Boolean).map((d) => d.run))),
     ].map(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))])),
     h("div", { class: "scroll" }, h("table", {},
       h("thead", {}, h("tr", {}, [mm === m ? mlabel(m) : "Client throughput (ops/s)", "A", "B", "Change", "Absolute", "Pairs", "Verdict"].map((x, i) => h("th", { scope: "col", class: i && i < 5 ? "num" : "" }, x)))),

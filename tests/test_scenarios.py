@@ -37,10 +37,13 @@ def test_nightly_sets_run_each_test_tiered_and_in_memory(name):
         assert cfg["test_name"] == "tiering" and cfg["io-threads"] == 1
         assert cfg["scenario_model"]["set"] in ("nightly", "nightly-mem")
     strip = lambda c: [
-        {k: v for k, v in sc.items() if k != "description"}
+        {k: v for k, v in sc.items() if k not in ("description", "id")}
         for sc in c["test_groups"][0]["scenarios"]
     ]  # noqa: E731
     assert strip(t) == strip(m)
+    # each config is its own cell, the tiered one a variant of the in-memory one
+    assert [sc["id"] for sc in t["test_groups"][0]["scenarios"]] == [name + "-tier"]
+    assert t["scenario_model"]["base"] == m["scenario_model"]["cell"] == name
     in_memory = {
         k: v
         for k, v in t["custom-server-configs"].items()
@@ -116,8 +119,10 @@ def test_size_sweep_derives_the_v500_and_v5k_keyspaces():
     assert points[500]["maxmemory"] == 512 << 20
     mem = {p["item_size"]: p for p in lib.expand(lib.load("mixed-rw", "size-sweep"))}
     assert mem[500]["keyspace"] == 2410744 and mem[500]["maxmemory"] == 0
+    assert lib.cell_id(points[500]) == "size-sweep-tier.item-size-500"
+    assert lib.cell_id(mem[500]) == "size-sweep.item-size-500"
     assert (
-        lib.cell_id(points[500]) == lib.cell_id(mem[500]) == "size-sweep.item-size-500"
+        lib.base_id(points[500]) == lib.base_id(mem[500]) == "size-sweep.item-size-500"
     )
 
 
@@ -268,12 +273,18 @@ def test_aba_pairs_share_a_group_and_anchor_takes_the_next():
             assert len(mine) == len(set(mine))
 
 
-def test_scenario_cells_keep_their_config_root_as_id():
-    cfg = lib.vpb_config("mixed-rw", lib.expand(lib.load("mixed-rw", "zipf80-tier"))[0])
-    sc = cfg["test_groups"][0]["scenarios"][0]
+def test_scenario_cells_are_their_config_and_name_their_base():
     rows = [{"command": "SET", "data_size": 512, "pipeline": 1, "clients": 40}]
-    cell = vpb_result._cell(cfg, {"scenario": sc, "rows": rows, "group": 1})
-    assert cell["id"] == "zipf80" and cell["family"] == "mixed-rw"
+    for name, want in (
+        ("zipf80-tier", {"id": "zipf80-tier", "base": "zipf80"}),
+        ("zipf80", {"id": "zipf80"}),
+    ):
+        cfg = lib.vpb_config("mixed-rw", lib.expand(lib.load("mixed-rw", name))[0])
+        sc = cfg["test_groups"][0]["scenarios"][0]
+        cell = vpb_result._cell(cfg, {"scenario": sc, "rows": rows, "group": 1})
+        assert {k: cell.get(k) for k in want} == want and cell["family"] == "mixed-rw"
+        assert ("base" in cell) == ("base" in want)
+        assert cfg["scenario_model"]["base"] == "zipf80"
 
 
 def test_unknown_config_field_is_refused(tmp_path, monkeypatch):

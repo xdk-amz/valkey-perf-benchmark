@@ -1876,3 +1876,61 @@ def test_aba_runs_are_judged_by_the_lineage_rule(tmp_path):
     )
     assert one["j"][:2] == ["exceed", 1] and one["j"][2].startswith("ABA, 1 B run")
     assert one["k"] == ["g1.a2", 3, -20]
+
+
+# ---------- variants of a config (base) ----------
+def variant(doc, run_id, sha, factor, suffix, settings):
+    """A copy of a run as another build's run of a variant config: each cell renamed <id><suffix> with base <id>,
+    ops scaled, and server settings added to the run's recorded server config."""
+    d = as_build(doc, run_id, sha, factor)
+    d["run"]["fingerprint"]["server_config"] = dict(
+        d["run"]["fingerprint"].get("server_config") or {}, **settings
+    )
+    for c in d["cells"]:
+        c["base"], c["id"] = c["id"], c["id"] + suffix
+        c["command"] = c["command"] + suffix
+    return schema.finish(d)
+
+
+@node
+def test_a_variant_cell_pairs_with_the_base_cell_of_another_build(tmp_path):
+    ci = load(CI1)
+    sha = ci["run"]["build"]["sha"]
+    off = as_build(ci, "b-off", "e" * 40, 1.0)
+    on = variant(
+        ci,
+        "b-on",
+        "e" * 40,
+        0.5,
+        "-tier",
+        {"ext-storage-enabled": "yes", "maxmemory": "1073741824"},
+    )
+    assert schema.check_doc(on, "b-on") == [] and on["cells"][0]["base"]
+    files = [CI1, *write(tmp_path, off, on)]
+    h = f"#a=valkey-io%2Fvalkey%40{sha}&af=continuous&b=valkey-io%2Fvalkey%40{'e' * 40}&bf=continuous"
+    g = harness("compare", {"g": h, "run": "#a=" + CI1_ID + "&b=b-on"}, *files)
+    # the unstable run pairs with the tiering-off run and, its variant, the tiering-on run: every cell on both
+    assert sorted(g["g"]["setups"]) == [[CI1_ID, "b-off"], [CI1_ID, "b-on"]]
+    c = g["g"]["counts"]
+    assert (c["notOnBoth"], c["fail"], c["pass"]) == (0, 12, 12)
+    assert any(r.split(" · ")[0].endswith("-tier") for r in g["g"]["rows"])
+    # a link to the two run files pairs them by the base too
+    assert g["run"]["counts"]["fail"] == 12 and g["run"]["counts"]["notOnBoth"] == 0
+    # each side's key server settings, the on/off setting named for both
+    s = harness(
+        "eval:compare",
+        {
+            "k": "(async () => { const a = (await getRun('"
+            + CI1_ID
+            + "')).run, b = (await getRun('b-on')).run;"
+            " const n = keySettingNames([a, b]); return [n, keySettings(a, n), keySettings(b, n)]; })()"
+        },
+        *files,
+    )["k"]
+    assert "ext-storage-enabled" in s[0] and "maxmemory" in s[0]
+    assert "ext-storage-enabled no" in s[1] and "ext-storage-enabled yes" in s[2]
+    assert "maxmemory 1 GiB" in s[2]
+    # the format takes base only as another cell's id
+    bad = copy.deepcopy(on)
+    bad["cells"][0]["base"] = bad["cells"][0]["id"]
+    assert schema.check_doc(bad, "x")
