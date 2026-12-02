@@ -199,6 +199,7 @@ svg.bars .rep { fill: var(--paper); stroke: var(--ink); stroke-width: 0.9; }
 .legend .sw.repdot { width: 6px; height: 6px; border-radius: 50%; border: 1px solid var(--ink); }
 .legend .legend-note { color: var(--mute); margin-left: var(--s3); }
 tr.shown th, tr.shown td { font-weight: 600; }
+tr.group th { padding-top: var(--s3); color: var(--ink-2); font-weight: 650; font-size: var(--step--1); border-top: 0; }
 tr.pooled th, tr.pooled td { color: var(--mute); font-style: italic; }
 svg.bars .hit:hover { fill: color-mix(in srgb, var(--ink) 9%, transparent); }
 svg.bars .hit:focus-visible { fill: color-mix(in srgb, var(--ink) 9%, transparent); outline: none; stroke: var(--focus); stroke-width: 2; }
