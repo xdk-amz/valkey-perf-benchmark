@@ -88,9 +88,40 @@ def parse_args(argv=None) -> argparse.Namespace:
     )
     p.add_argument("--data-set", default="community", type=vpb_result._data_set)
     p.add_argument("--server-instance-type", type=vpb_result._instance_type)
+    p.add_argument(
+        "--shard",
+        type=shard_arg,
+        default=(1, 1),
+        metavar="K/N",
+        help="run only the cells of host K of N (whole cells, every leg and round on this host)",
+    )
     p.add_argument("--dry-run", action="store_true", help="print the plan and stop")
     p.add_argument("--log-level", default="INFO")
     return p.parse_args(argv)
+
+
+def shard_arg(text: str):
+    k, _, n = text.partition("/")
+    if not (k.isdigit() and n.isdigit() and 1 <= int(k) <= int(n)):
+        raise argparse.ArgumentTypeError(f"--shard {text!r}: want K/N with 1 <= K <= N")
+    return int(k), int(n)
+
+
+def cell_weight(seq) -> int:
+    """A cell's expected work: keys loaded over all its reps (a rep's time follows its keyspace)."""
+    return sum(int(leg[2].get("keyspace") or 1) for _, leg, _ in seq)
+
+
+def shard_cells(order, n: int) -> Dict[str, int]:
+    """{cell id: host 1..n}: whole cells, heaviest first onto the least loaded host, so the hosts finish
+    together; ties keep the plan's order."""
+    load = [0] * n
+    out = {}
+    for cid, seq, _ in sorted(order, key=lambda o: -cell_weight(o[1])):
+        h = min(range(n), key=lambda i: (load[i], i))
+        load[h] += cell_weight(seq)
+        out[cid] = h + 1
+    return out
 
 
 def builds(specs: List[str]) -> List[Dict[str, Any]]:
@@ -199,8 +230,13 @@ def main(argv=None) -> int:
             else [f"{cid}.{rep}" for _, _, rep in seq]
         )
         order.append((cid, seq, pairs))
+    # cells keep their plan position (and so their ABA start) whichever host runs them
+    hosts = shard_cells(order, args.shard[1])
+    order = [o for o in order if hosts[o[0]] == args.shard[0]]
 
     summary = {
+        "shard": f"{args.shard[0]}/{args.shard[1]}",
+        "shards": hosts,
         "scenario": args.scenario,
         "configs": names,
         "order": args.order,
@@ -242,6 +278,13 @@ def main(argv=None) -> int:
             try:
                 run_leg(args, leg, pair)
                 entry["status"] = "ran"
+                entry["phases"] = last_phases(args.results_dir / entry["dir"])
+                logging.info(
+                    f"[{n}/{total}] {cid} {leg[0]} r{rep + 1} phases "
+                    + " ".join(
+                        f"{k[6:-2]} {v:.0f}s" for k, v in entry["phases"].items()
+                    )
+                )
             except (
                 Exception
             ) as e:  # one rep's failure is recorded and the order goes on
@@ -342,6 +385,18 @@ def reproduce(args, b, point) -> str:
         f" && python scenario.py --scenario {args.scenario} --config {point['name']} --build {b['label']}=../valkey"
         f" --client <valkey-benchmark> --order rotate --reps 1{cpus} --results-dir results"
     )
+
+
+def last_phases(leg_dir: Path) -> Dict[str, float]:
+    """Seconds per phase of the leg's last rep, from its metrics.json ({} when it has none)."""
+    try:
+        rows = json.loads((leg_dir / "metrics.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    last = rows[-1] if rows else {}
+    return {
+        k: v for k, v in last.items() if k.startswith("phase_") and k.endswith("_s")
+    }
 
 
 def write_summary(out: Path, summary: Dict[str, Any]) -> None:

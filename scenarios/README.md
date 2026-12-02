@@ -95,6 +95,12 @@ Every rep starts the server, populates and runs the warm-up. The reps of one B g
 (`<cell>.<group>`), and an anchor rep takes the pair id of the group after it, or of the group before it for the
 last anchor. `--order rotate` runs `--reps` rotations of every leg.
 
+`--shard K/N` runs only host K's share of the cells, so N hosts run one matrix at once. Cells stay whole: every leg
+and round of a cell runs on one host in one session, and keeps its plan position and ABA start. Cells go to hosts
+heaviest first (keys loaded over the cell's reps) onto the least loaded host. Each rep's seconds per phase
+(`phase_restart_s`, `phase_populate_s`, `phase_after_populate_s`, `phase_run_s`, `phase_after_run_s`,
+`phase_teardown_s`) are in the run file and in its `summary.json` entry and progress line.
+
 Each leg writes `metrics.json` and its vpb-result run file to `<results-dir>/<build>/<config>/`.
 `summary.json` lists every rep in the order it ran, with its pair id, directory and status, the builds' commits
 and what each build's probe returned.
