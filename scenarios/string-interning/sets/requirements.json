@@ -1,0 +1,6 @@
+{
+ "description": "Every string-interning requirement in one pass: capture, footprint, online convergence and throughput on the eight shapes",
+ "configs": [
+  "requirements"
+ ]
+}

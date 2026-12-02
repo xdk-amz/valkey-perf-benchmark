@@ -16,6 +16,7 @@ order (`configs`) with the run settings they are meant for; `--config @<set>` ru
 | `set-commands` | `benchmark.py` | set commands over set shapes and TTL mixes |
 | `search` | `benchmark.py` | valkey-search indexes, loaded from a dataset and then queried |
 | `write-read` | `benchmark.py` | a write test, then a read test of the keyspace it wrote |
+| `string-interning` | `benchmark.py` | what string interning saves and costs on repeated hash field names, hash values, set members and string values |
 
 The same scenario runs plain Valkey and data tiering. An in-memory config has no maxmemory. Its `-tier` sibling
 extends it with a maxmemory cap and a `tiering` block, so both run the same data set and the difference is the
@@ -31,7 +32,8 @@ scenarios/
 ├── command-throughput/   # run.py + shapes.json + configs (one per cell) + sets
 ├── set-commands/         # run.py + configs
 ├── search/               # run.py + configs
-└── write-read/           # run.py + configs
+├── write-read/           # run.py + configs
+└── string-interning/     # run.py + configs (requirements, step) + sets
 ```
 
 `scenario.py` runs the `mixed-rw`, `mixed-size` and `tiering-latency` configs on any build. A build is a built
@@ -238,6 +240,34 @@ Configs: `fts-arm` (16 phases), `fts-shortened-arm` (4) and `module-smoke-arm`.
 
 A `write` test (SET) for `duration` seconds over `keyspace` keys of `item_size` bytes, then a `read` test (GET) of
 the keyspace populated with the same write. `sampler-smoke` checks the per-second sampler.
+
+## string-interning
+
+What string interning saves and costs, over the datasets `scripts/string_interning_datasets.py` writes. This
+scenario takes its own fields, not the ones above. `datasets` is the facts of each TSV: its `datatype` (`hash`,
+`set` or `string`), the key `prefix`, the `keys` it holds, the `encodings` to probe with `OBJECT ENCODING`, and
+the `converge_duration` its convergence deadline allows. Everything a cell runs follows from the datatype: the
+populate command (`HSET`, `SADD` or `SET`), the read (`HGETALL` or `GET` over `keyspacelen`, `SISMEMBER` over
+the dataset's own rows) and the write that replays the dataset. `key_names` is the prefixes of the datasets a
+config uses.
+
+`shapes` is one group per shape, `cells` `full` or `control`: an ON load and replay, and for `full` the switch
+flipped off over loaded data, the OFF load and replay, and a read through the convergence deadline. `ramp`
+appends a cell that changes the ramp speed while ON. `steps` is the step bar: one row per step, each loading a
+dataset (`load`), deleting its keys (`delete`), reading it (`read`) or holding a connection open (`ping`), with
+`flush` (`sync` or `async`), `reset` for the latency monitor, `configs`, `probe` and `snapshot`. The run-level
+fields are `test_name`, `port`, `cluster_mode`, `tls_mode`, `io_threads`, `server_cpu_range`,
+`client_cpu_range`, `benchmark_threads` and `per_second_sampling`; `clients`, `pipeline`, `populate_clients`,
+`read_duration`, `read_window`, `flip_duration`, `converge_window`, `ramp_speed`, `ramp_speed_fast`,
+`step_duration`, `dataset_dir` and `index_digits` are the shared workload knobs. Configs: `requirements` (every
+requirement in one pass over the eight shapes) and `step`, both extending `base`.
+
+The generator's `overrides.json` binds a run to the datasets it wrote:
+
+```bash
+python benchmark.py --scenario string-interning --config @requirements \
+  --overrides "$(cat .astra/interning-data/overrides.json)"
+```
 
 ## Adding a scenario
 

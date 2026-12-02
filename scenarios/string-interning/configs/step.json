@@ -1,0 +1,104 @@
+{
+  "extends": "base",
+  "description": "What one interning step costs: creation, deletion, flushing and convergence under the latency monitor",
+  "test_name": "String interning step bar",
+  "steps": [
+    {
+      "group": 1,
+      "description": "Step bar, hash: load obj, wide and feat with HSET, FLUSHALL SYNC, load them again",
+      "steps": [
+        {
+          "id": "step-hash-obj",
+          "load": "obj",
+          "flush": "sync",
+          "reset": true,
+          "configs": {"latency-monitor-threshold": "1", "string-interning-enabled": "yes"}
+        },
+        {"id": "step-hash-wide", "load": "wide"},
+        {"id": "step-hash-feat", "load": "feat"},
+        {"id": "step-hash-reload-obj", "load": "obj", "flush": "sync"},
+        {"id": "step-hash-reload-wide", "load": "wide"},
+        {"id": "step-hash-reload-feat", "load": "feat", "probe": "latency"}
+      ]
+    },
+    {
+      "group": 2,
+      "description": "Step bar, set: load perm and tag with SADD, DEL every key, load perm and FLUSHALL SYNC twice, FLUSHALL ASYNC",
+      "steps": [
+        {
+          "id": "step-set-perm",
+          "load": "perm",
+          "flush": "sync",
+          "reset": true,
+          "configs": {"latency-monitor-threshold": "1", "string-interning-enabled": "yes"}
+        },
+        {"id": "step-set-tag", "load": "tag"},
+        {"id": "step-set-del-perm", "delete": "perm"},
+        {"id": "step-set-del-tag", "delete": "tag"},
+        {"id": "step-set-reload-perm", "load": "perm", "flush": "sync"},
+        {"id": "step-set-reload-perm-2", "load": "perm", "flush": "sync"},
+        {
+          "id": "step-set-flush-async",
+          "ping": true,
+          "flush": "async",
+          "clients": 4,
+          "pipeline": 1,
+          "duration": 5,
+          "probe": "latency"
+        }
+      ]
+    },
+    {
+      "group": 3,
+      "description": "Step bar, converge: load tag and fol OFF, turn ON at speed 1, change to 50 during reads, then turn OFF",
+      "steps": [
+        {
+          "id": "step-converge-tag",
+          "load": "tag",
+          "flush": "sync",
+          "reset": true,
+          "configs": {
+            "latency-monitor-threshold": "1",
+            "string-interning-enabled": "no",
+            "string-interning-ramp-speed": "1",
+            "string-interning-converge": "yes"
+          }
+        },
+        {"id": "step-converge-fol", "load": "fol"},
+        {
+          "id": "step-converge-on",
+          "read": "tag",
+          "configs": {"string-interning-enabled": "yes"},
+          "clients": 4,
+          "pipeline": 1,
+          "duration": 15,
+          "reset": true,
+          "probe": "settings",
+          "snapshot": "memory"
+        },
+        {
+          "id": "step-converge-ramp",
+          "read": "tag",
+          "configs": {"string-interning-ramp-speed": "50"},
+          "clients": 4,
+          "pipeline": 1,
+          "duration": 120,
+          "reset": true,
+          "probe": "settings",
+          "snapshot": "memory"
+        },
+        {
+          "id": "step-converge-off",
+          "ping": true,
+          "configs": {"string-interning-enabled": "no"},
+          "clients": 1,
+          "pipeline": 1,
+          "duration": 2,
+          "reset": true,
+          "probe": "settings",
+          "snapshot": "settings"
+        }
+      ]
+    }
+  ]
+}

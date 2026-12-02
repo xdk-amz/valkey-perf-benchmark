@@ -226,6 +226,8 @@ def compiled_key_prefixes():
                 walk(matrix_runner.load(s, "@" + name))
             continue
         for c in lib.config_names(s):
+            if lib._read(s, c).get("abstract"):
+                continue  # a base other configs extend: it compiles nothing itself
             walk(benchmark.load_configs(s, c))
     return found
 
