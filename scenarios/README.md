@@ -160,7 +160,7 @@ rest write (SET, HSET, LSET, SADD, ZADD, XADD) at the same time, with the config
 | `smoke` | 20K keys of 512 B for 5 s, to check a host | 4mb cap, 1gb |
 | `zipf80-hot20`, `unif80-hot20` | zipf80 and unif80 with maxmemory = 4M x (140 B + 20% x 640 B) + 1 MiB, so about 20% of the values stay in DRAM. On the tiering fork a key costs about 140 B in memory with its value on flash, its share of the hashtable included, and a 512 B value held in memory takes jemalloc's 640 B size class (fits of used_memory at the cap). They count every key's `storage_state` with `DEBUG OBJECT` after the load and after the run (`mem_values_pct`, `mem_values_pct_end`) | FlashCache 8gb |
 | `zipf80-tier-split` | zipf80-tier with the share of values in DRAM counted the same way | |
-| `zipf80-v<size>`, `unif80-v<size>` (128, 256, 512, 1024) | zipf80 and unif80 at that value size, keysize 100, with the key count set so 20% of the values fit in 1023 MiB: (maxmemory - 1 MiB) / (per_key_bytes + 20% x value_mem_bytes), from the fork's measured cost per spilled key and jemalloc's size class per value. 512 B keeps 4M keys | `-hot20`: the 1023 MiB cap, FlashCache 8gb, the DRAM share counted after the load and the run, INFO storage_engine after the run |
+| `zipf80-v<size>`, `unif80-v<size>` (128, 256, 512, 1024, 5120) | zipf80 and unif80 at that value size, keysize 100, with the key count set so 20% of the values fit in 1023 MiB: (maxmemory - 1 MiB) / (per_key_bytes + 20% x value_mem_bytes), from the fork's measured cost per spilled key and jemalloc's size class per value. 512 B keeps 4M keys | `-hot20`: the 1023 MiB cap, FlashCache 8gb, the DRAM share counted after the load and the run, INFO storage_engine after the run |
 
 ## mixed-size
 
