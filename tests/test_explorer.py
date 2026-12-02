@@ -1983,8 +1983,10 @@ def with_series(doc, run_id, scale=1.0):
 
 
 @node
-def test_a_cells_line_is_its_reps_median_per_second_from_the_start_of_its_run(tmp_path):
+def test_cells_over_time_lines_hash_and_picker(tmp_path):
     a, b = with_series(load(CI1), "ts-a"), with_series(load(CI1), "ts-b", 2.0)
+    b["run"]["started"] = "2026-12-03T00:00:00+00:00"  # b is the newer run
+    schema.finish(b)
     files = write(tmp_path, a, b)
     ca, cb = a["cells"][0]["id"], b["cells"][0]["id"]
     got = harness(
@@ -1994,7 +1996,12 @@ def test_a_cells_line_is_its_reps_median_per_second_from_the_start_of_its_run(tm
             "ids": "getRun('ts-a').then((d) => seriesIds([d.cells[0], d.cells[1]]))",
             "hash": f"(() => {{ const s = parseHash('#c=ts-a%2F{ca}&c=ts-b%2F{cb}&off=used_memory&hide=ts-b%2F{cb}');"
             " return [s.cells, [...s.off], [...s.hide], toHash(parseHash(toHash(s))) === toHash(s)]; })()",
-            "same": f"cellsOf(['ts-a/{ca}']).then((cs) => sameCells(cs).map(([k]) => k))",
+            # a link naming only cells starts the picker on the first; its runs are every run with that cell, newest
+            # first, checked when on the page
+            "pick": f"(() => {{ const s = parseHash('#c=ts-b%2F{cb}'); const m = pickerModel(s.pos, s.cells);"
+            " return [s.pos, m.cell, m.runs.map((r) => [r.id, r.checked])]; })()",
+            "narrow": f"(() => {{ const m = pickerModel({{ repo: 'nobody/none', cell: '{ca}' }}, []);"
+            " return [m.repo === m.repos[0].value, m.cell, m.runs.length]; })()",
             "href": f"cellsHref([cellKey('ts-a', '{ca}')])",
         },
         *files,
@@ -2008,5 +2015,13 @@ def test_a_cells_line_is_its_reps_median_per_second_from_the_start_of_its_run(tm
         "used_memory"
     ]
     assert got["hash"][2] == [f"ts-b/{cb}"] and got["hash"][3]
-    assert f"ts-b/{cb}" in got["same"] and f"ts-a/{ca}" not in got["same"]
+    pos, cell, runs = got["pick"]
+    assert pos == {
+        "repo": a["run"]["build"]["repo"],
+        "branch": a["run"]["build"]["ref"],
+        "s": a["cells"][0]["family"],
+        "cell": cb,
+    }
+    assert cell == cb and runs == [["ts-b", True], ["ts-a", False]]
+    assert got["narrow"] == [True, ca, 2]
     assert got["href"] == f"cells.html#c=ts-a%2F{ca.replace('/', '%2F')}"

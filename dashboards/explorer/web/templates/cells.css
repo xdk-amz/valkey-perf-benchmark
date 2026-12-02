@@ -1,5 +1,5 @@
 /* Cells over time: the cells as chips, the series as a sidebar of checkboxes, a chart per series */
-.masthead { position: static; } /* the chips and the add panel can be tall: let them scroll away */
+.masthead { position: static; } /* the chips and the picker can be tall: let them scroll away */
 .chips { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .chip { display: inline-flex; align-items: center; gap: var(--s2); border: 1px solid var(--hair); border-left: 4px solid; padding: 2px 4px 2px var(--s2);
   font-size: var(--step--1); max-width: 100%; }
@@ -7,10 +7,19 @@
 .chip .sub { color: var(--mute); }
 .chip .remove { background: none; border: 0; cursor: pointer; font-size: var(--step-0); color: var(--mute); padding: 0 4px; }
 .chip .remove:hover { color: var(--ink); }
-.add > summary { cursor: pointer; font-size: var(--step--1); color: var(--ink-2); }
-.add .selectors { margin-top: var(--s2); }
-.add .copy, .allnone .copy, .same .copy { background: none; border: 1px solid var(--ink-2); padding: 2px 10px; cursor: pointer; border-radius: 2px; font-size: var(--step--1); }
-.same { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); }
+.allnone .copy { background: none; border: 1px solid var(--ink-2); padding: 2px 10px; cursor: pointer; border-radius: 2px; font-size: var(--step--1); }
+/* Run: a dropdown of checkboxes, one per run that holds the cell */
+.runs { position: relative; }
+.runs .control-label { color: var(--mute); }
+.runs-pick > summary { list-style: none; cursor: pointer; border: 1px solid var(--ink-2); border-radius: 2px; padding: 4px 8px; min-width: 16rem;
+  font-size: var(--step-0); background: var(--paper); }
+.runs-pick > summary::-webkit-details-marker { display: none; }
+.runs-pick > summary::after { content: " \25be"; color: var(--mute); }
+.runs-pick[open] > fieldset { position: absolute; z-index: 4; top: 100%; left: 0; margin: 2px 0 0; padding: 4px 0; border: 1px solid var(--ink-2);
+  background: var(--paper); width: max-content; max-width: min(40rem, calc(100vw - 2 * var(--s3))); max-height: 20rem; overflow-y: auto;
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--ink) 14%, transparent); display: grid; }
+.runs-pick label { display: flex; gap: 6px; align-items: baseline; padding: 3px 8px; cursor: pointer; font-size: var(--step-0); }
+.runs-pick label:hover { background: var(--paper-2); }
 .cells-layout { display: grid; grid-template-columns: 13rem minmax(0, 1fr); }
 .metrics { border-right: 1px solid var(--hair); padding: var(--s3) var(--s3) var(--s5) var(--s5); font-size: var(--step--1); }
 .metrics fieldset { border: 0; margin: var(--s4) 0 0; padding: 0; display: grid; gap: 4px; }
