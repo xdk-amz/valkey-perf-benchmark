@@ -1,0 +1,11 @@
+{
+  "extends": "zipfian",
+  "description": "Zipfian 80/20 over 500K keys of 400 B under a 100mb DRAM cap with FlashCache tiering",
+  "maxmemory": "100mb",
+  "maxmemory_policy": "allkeys-lru",
+  "tiering": {
+    "engine": "flashcache",
+    "path": "/mnt/nvme/flashcache",
+    "capacity": "2gb"
+  }
+}

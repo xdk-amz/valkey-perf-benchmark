@@ -1,0 +1,6 @@
+{
+  "extends": "smoke",
+  "description": "Zipfian 80/20 over 20K keys of 512 B for 5 seconds under a 4mb DRAM cap with FlashCache tiering",
+  "maxmemory": "4mb",
+  "tiering": {"engine": "flashcache", "path": "/mnt/nvme/flashcache", "capacity": "1gb"}
+}

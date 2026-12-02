@@ -1,0 +1,23 @@
+{
+  "description": "Zipfian 80/20, 500 KB and 5 MB values, keyspace sized so half the values fit in 512mb, in memory",
+  "sweep": {
+    "item_size": [
+      500000,
+      5000000
+    ]
+  },
+  "maxmemory_mb": 512,
+  "keysize": 100,
+  "hot_pct": 50,
+  "overhead_mb": 20,
+  "maxmemory_override": 0,
+  "maxmemory_policy": "noeviction",
+  "clients": 50,
+  "duration": 60,
+  "read_pct": 80,
+  "access_pattern": "zipfian",
+  "zipfian_alpha": 1.0,
+  "server": {
+    "activedefrag": "yes"
+  }
+}

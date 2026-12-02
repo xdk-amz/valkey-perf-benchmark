@@ -1,0 +1,19 @@
+{
+  "description": "Zipfian 80/20 with 500 B values over 2410744 keys, in memory",
+  "datatype": "string",
+  "read_pct": 80,
+  "clients": 200,
+  "duration": 60,
+  "pipeline": 1,
+  "keyspace": 2410744,
+  "item_size": 500,
+  "keysize": 100,
+  "populate_clients": 50,
+  "populate_retries": 20,
+  "maxmemory_policy": "allkeys-lru",
+  "server": {
+    "activedefrag": "yes"
+  },
+  "access_pattern": "zipfian",
+  "zipfian_alpha": 1.0
+}

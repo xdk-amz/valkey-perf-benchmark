@@ -1,0 +1,368 @@
+"""Scenario model: configs, the tiering.json pairs, build independence and the ABA plan."""
+
+import argparse
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+import benchmark
+import scenario as S
+import vpb_result
+from scenarios import lib
+
+ROOT = Path(__file__).resolve().parent.parent
+TIERING = json.loads((ROOT / "configs" / "tiering.json").read_text())
+FRAMEWORK_DEFAULT_POLICY = (
+    "allkeys-lru"  # valkey_server.py's benchmark default when a config sets none
+)
+
+
+def tiering_scenarios():
+    for block in TIERING:
+        for group in block["test_groups"]:
+            for sc in group["scenarios"]:
+                yield block, sc
+
+
+@pytest.mark.parametrize(
+    "block,sc", list(tiering_scenarios()), ids=lambda x: x.get("id", "")
+)
+def test_tiering_json_test_moved_to_a_mixed_rw_pair(block, sc):
+    mem = lib.expand(lib.load("mixed-rw", sc["id"]))[0]
+    tier = lib.expand(lib.load("mixed-rw", sc["id"] + "-tier"))[0]
+    assert mem["root"] == tier["root"] == sc["id"]
+
+    want = {k: v for k, v in sc.items() if k != "description"}
+    for cfg in (mem, tier):
+        got = lib.runner("mixed-rw").vpb_scenarios(cfg)[0]
+        got = {k: v for k, v in got.items() if k != "description"}
+        assert got == want
+
+    # the tiering leg starts the server exactly as tiering.json does
+    want_server = dict(block["custom-server-configs"])
+    want_server.setdefault("maxmemory-policy", FRAMEWORK_DEFAULT_POLICY)
+    assert lib.server_settings(tier) == want_server
+    # the in-memory leg is the same server without the cap and without tiering
+    in_memory = {
+        k: v
+        for k, v in want_server.items()
+        if k != "maxmemory" and not k.startswith("ext-storage-")
+    }
+    assert lib.server_settings(mem) == in_memory
+
+
+def every_config():
+    for s in lib.scenario_names():
+        for c in lib.config_names(s):
+            yield s, c
+
+
+@pytest.mark.parametrize("scenario,name", list(every_config()))
+def test_every_config_compiles_to_a_valid_vpb_config(scenario, name):
+    for point in lib.expand(lib.load(scenario, name)):
+        cfg = lib.vpb_config(scenario, point, server_cpus="0-3", client_cpus="4-7")
+        benchmark.validate_config(copy.deepcopy(cfg))
+        assert "build_args" not in cfg
+
+
+def test_extends_merges_server_and_names_the_root():
+    cfg = lib.load("mixed-rw", "zipf80-tier")
+    assert cfg["root"] == "zipf80"
+    assert cfg["server"] == {"activedefrag": "yes"}
+    assert cfg["keyspace"] == 4000000 and cfg["maxmemory"] == "1gb"
+
+
+def test_size_sweep_derives_the_v500_and_v5k_keyspaces():
+    points = {
+        p["item_size"]: p for p in lib.expand(lib.load("mixed-rw", "size-sweep-tier"))
+    }
+    assert points[500]["keyspace"] == 2410744
+    assert points[5000]["keyspace"] == 776956
+    assert points[500]["maxmemory"] == 512 << 20
+    mem = {p["item_size"]: p for p in lib.expand(lib.load("mixed-rw", "size-sweep"))}
+    assert mem[500]["keyspace"] == 2410744 and mem[500]["maxmemory"] == 0
+    assert (
+        lib.cell_id(points[500]) == lib.cell_id(mem[500]) == "size-sweep.item-size-500"
+    )
+
+
+def test_maxmemory_zero_leaves_the_start_line_without_a_cap():
+    assert "maxmemory" not in lib.server_settings(lib.load("mixed-rw", "zipf80"))
+
+
+def test_tiering_path_comes_from_the_host():
+    s = lib.server_settings(
+        lib.load("mixed-rw", "zipf80-tier"), tiering_path="/data/fc"
+    )
+    assert s["ext-storage-path"] == "/data/fc"
+
+
+TIER_PROBE = {
+    "ext-storage-enabled": "no",
+    "ext-storage-engine": "",
+    "ext-storage-path": "",
+    "ext-storage-capacity": "1073741824",
+}
+
+
+def test_a_build_without_tiering_runs_in_memory_configs_only():
+    lib.check_supported("unstable", lib.load("mixed-rw", "zipf80"), {})
+    with pytest.raises(
+        lib.Unsupported,
+        match=r"build unstable has no ext-storage-\* configs; zipf80-tier",
+    ):
+        lib.check_supported("unstable", lib.load("mixed-rw", "zipf80-tier"), {})
+    lib.check_supported("tiering", lib.load("mixed-rw", "zipf80-tier"), TIER_PROBE)
+
+
+def test_a_setting_the_build_lacks_is_named():
+    probe = {k: v for k, v in TIER_PROBE.items() if k != "ext-storage-capacity"}
+    with pytest.raises(lib.Unsupported, match="lacks ext-storage-capacity"):
+        lib.check_supported("old", lib.load("mixed-rw", "zipf80-tier"), probe)
+
+
+def test_spill_needs_a_tiering_block():
+    cfg = dict(lib.load("tiering-latency", "idle-notier"), spill=True)
+    with pytest.raises(ValueError, match="spill needs a tiering block"):
+        lib.runner("tiering-latency").vpb_scenarios(cfg)
+
+
+def test_tiering_latency_spills_then_waits_for_the_drain():
+    sc = lib.runner("tiering-latency").vpb_scenarios(
+        lib.load("tiering-latency", "slam")
+    )[0]
+    assert [list(s) for s in sc["after_populate"]] == [["spill_all"], ["wait_info"]]
+    assert sc["sequential"] and sc["requests"] == sc["keyspacelen"] == 1000000
+    assert (
+        "after_populate"
+        not in lib.runner("tiering-latency").vpb_scenarios(
+            lib.load("tiering-latency", "slam-notier")
+        )[0]
+    )
+
+
+def test_mixed_size_gives_every_class_its_share():
+    sc = lib.runner("mixed-size").vpb_scenarios(lib.load("mixed-size", "default"))[0]
+    reads = {r["id"]: r for r in sc["reads"]}
+    assert (
+        reads["string-512-read"]["clients"] == 28
+        and reads["set-4096-read"]["clients"] == 12
+    )
+    assert reads["string-512-read"]["requests"] == 28000
+
+
+def test_compound_populate_writes_every_key_once():
+    cmds = lib.populate_commands("hash", "key:", 2500, 10, "v", batch=1000)
+    assert [c.split()[-6:-3] for c in cmds] == [
+        ["key:", "0", "1000"],
+        ["key:", "1000", "2000"],
+        ["key:", "2000", "2500"],
+    ]
+
+
+def legs(cells, cid):
+    return [l[0] for l in dict(cells)[cid]]
+
+
+def fake_builds():
+    return [
+        {
+            "label": "unstable",
+            "tree": Path("/x"),
+            "server": "/x",
+            "sha": "a" * 40,
+            "make": "",
+        },
+        {
+            "label": "tiering",
+            "tree": Path("/y"),
+            "server": "/y",
+            "sha": "b" * 40,
+            "make": "",
+        },
+    ]
+
+
+def test_plan_anchors_each_cell_on_the_first_build_and_config():
+    cells = S.plan(
+        "mixed-rw", ["zipf80", "zipf80-tier", "v500", "v500-tier"], fake_builds()
+    )
+    assert [c for c, _ in cells] == ["zipf80", "v500"]
+    assert legs(cells, "zipf80") == [
+        "unstable:zipf80",
+        "tiering:zipf80",
+        "unstable:zipf80-tier",
+        "tiering:zipf80-tier",
+    ]
+
+
+def seq_labels(seq):
+    return [leg[0] for _, leg, _ in seq]
+
+
+def test_aba_pairs_share_a_group_and_anchor_takes_the_next():
+    legs_ = [("U",), ("M",), ("T",)]
+    import matrix_runner
+
+    seq = matrix_runner.build_order(legs_, 0, "aba", 1, 3)
+    assert seq_labels(seq) == ["U", "M", "T", "U", "T", "M", "U", "M", "T", "U"]
+    assert S.sequence_pairs("c", "U", seq) == [
+        "c.0",
+        "c.0",
+        "c.0",
+        "c.1",
+        "c.1",
+        "c.1",
+        "c.2",
+        "c.2",
+        "c.2",
+        "c.2",
+    ]
+    odd = matrix_runner.build_order(legs_, 1, "aba", 1, 3)
+    assert seq_labels(odd)[:3] == ["M", "T", "U"]
+    assert S.sequence_pairs("c", "U", odd)[:4] == ["c.0", "c.0", "c.1", "c.1"]
+    assert all(
+        vpb_result.PAIR_ID.match(p) for p in S.sequence_pairs("zipf80", "U", seq)
+    )
+
+
+def test_scenario_cells_keep_their_config_root_as_id():
+    cfg = lib.vpb_config("mixed-rw", lib.expand(lib.load("mixed-rw", "zipf80-tier"))[0])
+    sc = cfg["test_groups"][0]["scenarios"][0]
+    rows = [{"command": "SET", "data_size": 512, "pipeline": 1, "clients": 40}]
+    cell = vpb_result._cell(cfg, {"scenario": sc, "rows": rows, "group": 1})
+    assert cell["id"] == "zipf80" and cell["family"] == "mixed-rw"
+
+
+def test_unknown_config_field_is_refused(tmp_path, monkeypatch):
+    d = tmp_path / "mixed-rw" / "configs"
+    d.mkdir(parents=True)
+    (tmp_path / "mixed-rw" / "run.py").write_text("")
+    (d / "bad.json").write_text(json.dumps({"keyspce": 1}))
+    monkeypatch.setattr(lib, "ROOT", tmp_path)
+    with pytest.raises(ValueError, match="unknown fields keyspce"):
+        lib.load("mixed-rw", "bad")
+
+
+def test_aba_refuses_a_cell_with_one_leg(monkeypatch, tmp_path):
+    b = fake_builds()[:1]
+    monkeypatch.setattr(S, "builds", lambda specs: copy.deepcopy(b))
+    monkeypatch.setattr(lib, "probe", lambda *a, **k: {})
+    argv = ["--scenario", "mixed-rw", "--config", "smoke", "--build", "unstable=/x"]
+    argv += ["--client", "/c", "--results-dir", str(tmp_path), "--dry-run"]
+    with pytest.raises(SystemExit, match="has one leg"):
+        S.main(argv)
+    assert S.main(argv[:-1] + ["--order", "rotate", "--reps", "2", "--dry-run"]) == 0
+    reps = json.loads((tmp_path / "summary.json").read_text())["reps"]
+    assert [r["pair"] for r in reps] == ["smoke.0", "smoke.1"]
+
+
+def test_hot_pct_with_per_key_bytes_leaves_that_share_of_value_bytes_in_memory():
+    c = lib.expand(lib.load("mixed-rw", "zipf80-hot20"))[0]
+    keys, value = 4000000, 512
+    assert c["root"] == "zipf80" and c["keyspace"] == keys
+    assert c["maxmemory"] == keys * 140 + (1 << 20) + keys * 640 * 20 // 100
+    # without the measured figures the rule falls back to keysize + 64 and the value length
+    del c["per_key_bytes"], c["value_mem_bytes"]
+    assert (
+        lib.sized(c)["maxmemory"] == keys * 164 + (1 << 20) + keys * value * 20 // 100
+    )
+
+
+def test_config_steps_reach_every_scenario_and_measure_after_load_and_run():
+    cfg = lib.vpb_config(
+        "mixed-rw", lib.expand(lib.load("mixed-rw", "unif80-hot20"))[0]
+    )
+    benchmark.validate_config(copy.deepcopy(cfg))
+    sc = cfg["test_groups"][0]["scenarios"][0]
+    assert [list(s)[0] for s in sc["after_populate"]] == ["wait_info", "key_states"]
+    assert sc["after_populate"][1]["key_states"]["as"] == "mem_values_pct"
+    assert sc["after_run"][1]["key_states"]["as"] == "mem_values_pct_end"
+    assert (
+        "after_populate"
+        not in lib.vpb_config(
+            "mixed-rw", lib.expand(lib.load("mixed-rw", "unif80"))[0]
+        )["test_groups"][0]["scenarios"][0]
+    )
+
+
+def test_measured_split_reaches_the_run_file_as_metrics():
+    rows = [
+        {
+            "command": "SET",
+            "rps": 1000,
+            "mem_values_pct": 19.8,
+            "mem_values_pct_end": 21.1,
+        }
+    ]
+    vals, ok, _ = vpb_result.measure(rows)
+    assert ok and vals["mem_values_pct"] == 19.8 and vals["mem_values_pct_end"] == 21.1
+
+
+def test_scenario_run_ids_name_the_config():
+    sc = {"id": "zipf80", "type": "mixed"}
+    cfg = {
+        "test_name": "mixed-rw",
+        "scenario_model": {
+            "scenario": "mixed-rw",
+            "config": "zipf80-hot20",
+            "cell": "zipf80",
+        },
+    }
+    rows = [
+        {"command": "SET", "rps": 1000, "data_size": 512, "pipeline": 1, "clients": 40}
+    ]
+    facts = {
+        "server_host": dict.fromkeys(vpb_result.HOST_KEYS),
+        "client_host": dict.fromkeys(vpb_result.HOST_KEYS),
+        "build_info": {},
+        "server_config": {},
+        "load_generator": None,
+        "network_path": "loopback",
+        "io_threads": 1,
+    }
+    doc = vpb_result.benchmark_run(
+        cfg,
+        [
+            {
+                "scenario": sc,
+                "group": 1,
+                "rows": rows,
+                "time": "2026-12-01T00:00:00+00:00",
+            }
+        ],
+        data_set="community",
+        build={"repo": "o/r", "ref": "unstable", "sha": "a" * 40},
+        config=(None, {}),
+        facts=facts,
+    )
+    assert doc["run"]["id"].startswith(
+        "2026-12-01-mixed-rw-zipf80-hot20-unstable-aaaaaaaaa-"
+    )
+    again = vpb_result.rewrite(doc, name="zipf80-tier")
+    assert again["run"]["id"].startswith(
+        "2026-12-01-mixed-rw-zipf80-tier-unstable-aaaaaaaaa-"
+    )
+
+
+@pytest.mark.parametrize(
+    "v,keys", [(128, 6378837), (256, 5331565), (512, 4000000), (1024, 2726831)]
+)
+def test_value_size_cells_keep_20pct_in_1023_mib(v, keys):
+    for root in ("zipf80", "unif80"):
+        mem = lib.expand(lib.load("mixed-rw", f"{root}-v{v}"))[0]
+        tier = lib.expand(lib.load("mixed-rw", f"{root}-v{v}-hot20"))[0]
+        assert mem["root"] == tier["root"] == f"{root}-v{v}"
+        assert mem["keyspace"] == tier["keyspace"] == keys and mem["item_size"] == v
+        assert mem["maxmemory"] == 0 and "maxmemory" not in lib.server_settings(mem)
+        mm = int(tier["maxmemory"])
+        assert abs(mm - (1023 << 20)) < (1 << 20)
+        resident = (mm - (1 << 20) - keys * tier["per_key_bytes"]) / (
+            keys * tier["value_mem_bytes"]
+        )
+        assert abs(resident - 0.20) < 0.002
+        sc = lib.vpb_config("mixed-rw", tier)["test_groups"][0]["scenarios"][0]
+        assert sc["post_commands"] == ["INFO storage_engine"]
+        assert sc["after_run"][1]["key_states"]["as"] == "mem_values_pct_end"
