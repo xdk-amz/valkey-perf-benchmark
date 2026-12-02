@@ -100,6 +100,106 @@
     3,
     "%"
    ]
+  },
+  "phase_restart_s": {
+   "name": "Restarting the server before the rep, wall time",
+   "unit": "s",
+   "better": "lower",
+   "bar": [
+    10,
+    5,
+    "s"
+   ]
+  },
+  "phase_populate_s": {
+   "name": "Setup commands and the populate load, wall time",
+   "unit": "s",
+   "better": "lower",
+   "bar": [
+    10,
+    5,
+    "s"
+   ]
+  },
+  "phase_after_populate_s": {
+   "name": "Steps after the load, wall time",
+   "unit": "s",
+   "better": "lower",
+   "bar": [
+    10,
+    5,
+    "s"
+   ]
+  },
+  "phase_run_s": {
+   "name": "Warm-up and the measured run, wall time",
+   "unit": "s",
+   "better": "lower",
+   "bar": [
+    10,
+    5,
+    "s"
+   ]
+  },
+  "phase_after_run_s": {
+   "name": "Steps after the run, wall time",
+   "unit": "s",
+   "better": "lower",
+   "bar": [
+    10,
+    5,
+    "s"
+   ]
+  },
+  "phase_teardown_s": {
+   "name": "Post commands after the run, wall time",
+   "unit": "s",
+   "better": "lower",
+   "bar": [
+    10,
+    5,
+    "s"
+   ]
+  },
+  "mem_values_pct_lo": {
+   "name": "Values in memory after the load, the rest in external storage, lower end of the 95% interval",
+   "unit": "%",
+   "better": "higher",
+   "bar": [
+    0,
+    3,
+    "%"
+   ]
+  },
+  "mem_values_pct_hi": {
+   "name": "Values in memory after the load, the rest in external storage, upper end of the 95% interval",
+   "unit": "%",
+   "better": "higher",
+   "bar": [
+    0,
+    3,
+    "%"
+   ]
+  },
+  "mem_values_pct_end_lo": {
+   "name": "Values in memory after the run, the rest in external storage, lower end of the 95% interval",
+   "unit": "%",
+   "better": "higher",
+   "bar": [
+    0,
+    3,
+    "%"
+   ]
+  },
+  "mem_values_pct_end_hi": {
+   "name": "Values in memory after the run, the rest in external storage, upper end of the 95% interval",
+   "unit": "%",
+   "better": "higher",
+   "bar": [
+    0,
+    3,
+    "%"
+   ]
   }
  }
 }
