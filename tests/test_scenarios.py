@@ -381,7 +381,8 @@ def test_scenario_run_ids_name_the_config():
 
 
 @pytest.mark.parametrize(
-    "v,keys", [(128, 6378837), (256, 5331565), (512, 4000000), (1024, 2726831)]
+    "v,keys",
+    [(128, 6378837), (256, 5331565), (512, 4000000), (1024, 2726831), (5120, 785202)],
 )
 def test_value_size_cells_keep_20pct_in_1023_mib(v, keys):
     for root in ("zipf80", "unif80"):
