@@ -251,7 +251,7 @@ def test_aba_pairs_share_a_group_and_anchor_takes_the_next():
         "c.2",
         "c.2",
         "c.2",
-        "c.2",
+        "c.3",
     ]
     odd = matrix_runner.build_order(legs_, 1, "aba", 1, 3)
     assert seq_labels(odd)[:3] == ["M", "T", "U"]
@@ -259,6 +259,13 @@ def test_aba_pairs_share_a_group_and_anchor_takes_the_next():
     assert all(
         vpb_result.PAIR_ID.match(p) for p in S.sequence_pairs("zipf80", "U", seq)
     )
+    # every build's reps of a cell have distinct pair ids, whichever group the cell starts with
+    for ci in (0, 1):
+        sq = matrix_runner.build_order(legs_, ci, "aba", 1, 3)
+        pairs = S.sequence_pairs("c", "U", sq)
+        for b in ("U", "M", "T"):
+            mine = [p for (_, leg, _), p in zip(sq, pairs) if leg[0] == b]
+            assert len(mine) == len(set(mine))
 
 
 def test_scenario_cells_keep_their_config_root_as_id():
