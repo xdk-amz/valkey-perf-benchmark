@@ -444,8 +444,8 @@ def test_run_scope_parameters_stay_out_of_cells(compile_with):
 
 def test_full_set_has_every_cell_once(compile_with):
     cells, cfg = compile_with("full")
-    assert len(cells) == len({c["id"] for c in cells}) == 300
-    assert [g["group"] for g in cfg["test_groups"]] == list(range(1, 301))
+    assert len(cells) == len({c["id"] for c in cells}) == 306
+    assert [g["group"] for g in cfg["test_groups"]] == list(range(1, 307))
     assert cfg["matrix_run"] == {
         "reps": 3,
         "set": "full",
@@ -737,3 +737,23 @@ def test_recorded_reps_are_skipped_only_for_the_same_commit(
     )
     r.run()
     assert sorted(ran) == [(first, "a", 2), (first, "b", 1), (first, "b", 2)]
+
+
+def test_hot_stream_cells_are_the_t2_xadd_cells_with_one_key():
+    import matrix_runner
+
+    hot = matrix_runner.load("command-throughput", "@hot-stream")
+    ids = [c["id"] for g in hot["test_groups"] for c in g["scenarios"]]
+    assert ids == [f"t3-keys1-xadd-p{p}-iot{io}" for io in (1, 8, 32) for p in (1, 16)]
+    full = matrix_runner.load("command-throughput", "@full")
+    by_id = {c["id"]: c for g in full["test_groups"] for c in g["scenarios"]}
+    for cid in ids:
+        cell, base = by_id[cid], by_id[cid.replace("t3-keys1-", "t2-")]
+        assert cell["point"]["keys"] == cell["point"]["preload_keys"] == 1
+        assert cell["keys"] == 1
+        # key names stay the same size, so only the key space differs
+        assert len(cell["key_prefix"]) + 1 == len(base["key_prefix"]) + 6
+        same = {
+            k: v for k, v in base["point"].items() if k not in ("keys", "preload_keys")
+        }
+        assert {k: cell["point"][k] for k in same} == same

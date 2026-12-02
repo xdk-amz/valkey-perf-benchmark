@@ -215,9 +215,10 @@ without it.
 
 | Set | Cells | Shapes |
 |---|---|---|
-| `full` | every cell: strings, hashes, lists, sets, sorted sets, streams and multi-key commands at pipeline 1, 16 and 64 and io-threads 1, 8 and 32, value sizes, Zipf, hot keys, keyspace sizes, TTLs, eviction, cluster mode | server and generators c8g.metal-24xl |
+| `full` | every cell: strings, hashes, lists, sets, sorted sets, streams and multi-key commands at pipeline 1, 16 and 64 and io-threads 1, 8 and 32, value sizes, Zipf, hot keys, keyspace sizes, a single hot stream, TTLs, eviction, cluster mode | server and generators c8g.metal-24xl |
 | `quick` | a 68-cell subset of `full` | c8g.metal-24xl |
 | `scaling-2c` .. `scaling-16c` | core scaling cells of one server size | c8gn.large .. c8gn.4xlarge server |
+| `hot-stream` | XADD to a single stream (one key) at pipeline 1 and 16, io-threads 1, 8 and 32: the `t2-xadd` cells with one key | c8g.metal-24xl |
 | `iot4-p1` | every template once at io-threads 4, pipeline 1, one generator host | c8g.metal-24xl |
 | `smoke-loopback` | every template and feature once, small keyspace, short reps, one host | any |
 
