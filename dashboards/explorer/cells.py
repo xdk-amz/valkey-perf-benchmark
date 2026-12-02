@@ -30,15 +30,61 @@ CELL_KEYS = (
     "reps",
     "missing",
 )
-# the per-second series a rep may carry (metrics_sampler.series), each a value per second of its t
+# The per-second series a rep may carry (metrics_sampler.series), each a value per second of its t, in the
+# section order the pages show them (SCHEMA.md names each one's source). A cumulative counter is recorded as its
+# per-second rate, a gauge as the reading, because every one of these is charted over time. web/series.js holds
+# the same ids with their section, name and unit, and tests/test_explorer.py checks the two agree.
 SERIES_IDS = (
+    # Throughput
     "ops",
-    "server_p50_us",
-    "server_p99_us",
+    "total_commands_s",
+    "keyspace_hits_s",
+    "keyspace_misses_s",
+    # Memory
     "used_memory",
     "used_memory_rss",
+    "maxmemory",
+    "mem_frag_ratio",
+    # Tiering
     "values_in_memory_pct",
     "storage_bytes",
+    "spilled_s",
+    "fetched_s",
+    "spilling_items",
+    # CPU
+    "host_cpu_user_pct",
+    "host_cpu_sys_pct",
+    "valkey_cpu_user_pct",
+    "valkey_cpu_sys_pct",
+    "valkey_cpu_total_pct",
+    "asio_cpu_pct",
+    # Disk
+    "disk_read_iops",
+    "disk_write_iops",
+    "disk_read_mb",
+    "disk_write_mb",
+    "disk_read_merges_s",
+    "disk_write_merges_s",
+    "disk_r_await_ms",
+    "disk_w_await_ms",
+    "disk_aqu_sz",
+    "disk_util_pct",
+    "disk_in_flight",
+    "disk_req_sz_kb",
+    # Throttle
+    "throttled_s",
+    "throttle_queued_clients",
+    "throttle_rate",
+    "throttle_allowed_ops_s",
+    "blocked_clients",
+    # Spill Pipeline
+    "spill_mean_bytes",
+    "spill_inflight_bytes",
+    # Latency (server)
+    "server_p50_us",
+    "server_p99_us",
+    "server_get_us",
+    "server_set_us",
 )
 # a cell may also name its base: the cell of another config it is a variant of (a config that extends it)
 CELL_OPTIONAL = ("base",)

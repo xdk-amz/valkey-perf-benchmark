@@ -2018,6 +2018,20 @@ def test_a_variant_cell_pairs_with_the_base_cell_of_another_build(tmp_path):
 
 
 # ---------- per-second series ----------
+def test_series_defs_match_series_ids():
+    """The ids the check accepts and the ids the pages chart are the same list, in the same order, each named
+    once with a section and a unit, and each documented with its source in SCHEMA.md."""
+    js = (site.WEB / "series.js").read_text(encoding="utf-8")
+    defs = re.findall(
+        r'\{\s*id:\s*"([^"]+)",\s*group:\s*"([^"]+)",\s*name:\s*"[^"]+",\s*unit:\s*"([^"]*)"\s*\}',
+        js,
+    )
+    assert [d[0] for d in defs] == list(cells.SERIES_IDS)
+    assert all(group and unit for _, group, unit in defs)
+    schema_md = (site.WEB.parent / "SCHEMA.md").read_text(encoding="utf-8")
+    assert [i for i in cells.SERIES_IDS if f"`{i}`" not in schema_md] == []
+
+
 def with_series(doc, run_id, scale=1.0):
     """A copy of a run whose first cell's reps carry series: a 2 s populate, then 3 s of run at 100, 200 and 300
     ops/s times scale."""

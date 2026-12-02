@@ -2,19 +2,58 @@
    Single run's cell view and Cells over time. Needs common.js. */
 "use strict";
 
-// every series a rep may carry, in the order the pages show them, by group
+// Every series a rep may carry, in the order the pages show them, by section. The same ids in the same order are
+// cells.py SERIES_IDS, which the run-file check validates against; SCHEMA.md names each one's source. A section
+// appears only when a cell on the page has data for one of its series.
 const SERIES_DEFS = [
   { id: "ops", group: "Throughput", name: "Throughput, as the server counts it", unit: "ops/s" },
-  { id: "server_p50_us", group: "Latency", name: "Server command time p50", unit: "µs" },
-  { id: "server_p99_us", group: "Latency", name: "Server command time p99", unit: "µs" },
+  { id: "total_commands_s", group: "Throughput", name: "Commands processed", unit: "ops/s" },
+  { id: "keyspace_hits_s", group: "Throughput", name: "Keyspace hits", unit: "ops/s" },
+  { id: "keyspace_misses_s", group: "Throughput", name: "Keyspace misses", unit: "ops/s" },
   { id: "used_memory", group: "Memory", name: "used_memory", unit: "B" },
   { id: "used_memory_rss", group: "Memory", name: "RSS", unit: "B" },
-  { id: "values_in_memory_pct", group: "External storage", name: "Values in memory", unit: "%" },
-  { id: "storage_bytes", group: "External storage", name: "External storage used", unit: "B" },
+  { id: "maxmemory", group: "Memory", name: "maxmemory", unit: "B" },
+  { id: "mem_frag_ratio", group: "Memory", name: "Memory fragmentation", unit: "ratio" },
+  { id: "values_in_memory_pct", group: "Tiering", name: "Values in memory", unit: "%" },
+  { id: "storage_bytes", group: "Tiering", name: "External storage used", unit: "B" },
+  { id: "spilled_s", group: "Tiering", name: "Items spilled to external storage", unit: "items/s" },
+  { id: "fetched_s", group: "Tiering", name: "Items fetched from external storage", unit: "items/s" },
+  { id: "spilling_items", group: "Tiering", name: "Items spilling now", unit: "items" },
+  { id: "host_cpu_user_pct", group: "CPU", name: "Host CPU user", unit: "%" },
+  { id: "host_cpu_sys_pct", group: "CPU", name: "Host CPU system", unit: "%" },
+  { id: "valkey_cpu_user_pct", group: "CPU", name: "Server main thread CPU user", unit: "%" },
+  { id: "valkey_cpu_sys_pct", group: "CPU", name: "Server main thread CPU system", unit: "%" },
+  { id: "valkey_cpu_total_pct", group: "CPU", name: "Server main thread CPU", unit: "%" },
+  { id: "asio_cpu_pct", group: "CPU", name: "Storage IO thread CPU", unit: "%" },
+  { id: "disk_read_iops", group: "Disk", name: "Read IOPS", unit: "IO/s" },
+  { id: "disk_write_iops", group: "Disk", name: "Write IOPS", unit: "IO/s" },
+  { id: "disk_read_mb", group: "Disk", name: "Read throughput", unit: "MiB/s" },
+  { id: "disk_write_mb", group: "Disk", name: "Write throughput", unit: "MiB/s" },
+  { id: "disk_read_merges_s", group: "Disk", name: "Read merges", unit: "/s" },
+  { id: "disk_write_merges_s", group: "Disk", name: "Write merges", unit: "/s" },
+  { id: "disk_r_await_ms", group: "Disk", name: "Read await", unit: "ms" },
+  { id: "disk_w_await_ms", group: "Disk", name: "Write await", unit: "ms" },
+  { id: "disk_aqu_sz", group: "Disk", name: "Queue length", unit: "requests" },
+  { id: "disk_util_pct", group: "Disk", name: "Utilization", unit: "%" },
+  { id: "disk_in_flight", group: "Disk", name: "Requests in flight", unit: "requests" },
+  { id: "disk_req_sz_kb", group: "Disk", name: "Request size", unit: "KiB" },
+  { id: "throttled_s", group: "Throttle", name: "Commands throttled", unit: "ops/s" },
+  { id: "throttle_queued_clients", group: "Throttle", name: "Queued clients", unit: "clients" },
+  { id: "throttle_rate", group: "Throttle", name: "Throttle rate", unit: "ops/s" },
+  { id: "throttle_allowed_ops_s", group: "Throttle", name: "Allowed rate", unit: "ops/s" },
+  { id: "blocked_clients", group: "Throttle", name: "Blocked clients", unit: "clients" },
+  { id: "spill_mean_bytes", group: "Spill Pipeline", name: "Mean spilled value", unit: "B" },
+  { id: "spill_inflight_bytes", group: "Spill Pipeline", name: "Spill memory in flight", unit: "B" },
+  { id: "server_p50_us", group: "Latency (server)", name: "Server command time p50", unit: "µs" },
+  { id: "server_p99_us", group: "Latency (server)", name: "Server command time p99", unit: "µs" },
+  { id: "server_get_us", group: "Latency (server)", name: "Server time per GET", unit: "µs" },
+  { id: "server_set_us", group: "Latency (server)", name: "Server time per SET", unit: "µs" },
 ];
-const SERIES_NOTE = "0 s is the start of the measured run; the populate and warmup before it are negative. Server command "
-  + "time is the time the server spent in each command (LATENCY HISTOGRAM, interpolated in its power-of-2 buckets), "
-  + "not the client's latency. Values in memory are the keys whose value is not in external storage (INFO).";
+const SERIES_NOTE = "0 s is the start of the measured run; the populate and warmup before it are negative. A counter is "
+  + "shown as its per-second rate, a gauge as it was read. Server command time is the time the server spent in each "
+  + "command (LATENCY HISTOGRAM, interpolated in its power-of-2 buckets), not the client's latency. Values in memory are "
+  + "the keys whose value is not in external storage (INFO). Tiering, Throttle and Spill Pipeline need a build with "
+  + "external storage on.";
 const PHASE_LABEL = { populate: "populate", after_populate: "after populate", warmup: "warmup", run: "run" };
 
 const hasSeries = (cell) => cell.reps.some((r) => r.series);

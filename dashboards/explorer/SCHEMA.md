@@ -108,16 +108,100 @@ A field the run could not read is null.
 A rep's `series` holds its per-second readings of the server from the populate to the end of
 the measured run (`metrics_sampler.series`): `t0` (the first reading's time), `t` (seconds
 since `t0`, rising), `phases` (the `t` each phase's readings start at: `populate`,
-`after_populate`, `warmup`, `run`) and a value or null per `t` for each series the server
-reported:
+`after_populate`, `warmup`, `run`) and a value or null per `t` for each series below, in the
+sections the pages group them into.
+
+A counter is recorded as its per-second rate over the two readings, a gauge as the reading, because
+the pages chart every series over time. `cells.py` `SERIES_IDS` lists the ids the run-file check
+accepts; `web/series.js` `SERIES_DEFS` holds the same ids with the section and unit the pages show.
+A series no reading of the run has is left out of the file, and a section whose series are all
+absent is not shown. Tiering, Throttle and Spill Pipeline need a build with external storage on.
+
+### Throughput
 
 | Series | Unit | From |
 |---|---|---|
 | `ops` | ops/s | The change in every command's `cmdstat` calls, the sampler's own left out, over the change in `server_time_usec`. |
-| `server_p50_us`, `server_p99_us` | µs | `LATENCY HISTOGRAM` over the same commands between two readings, interpolated inside its power-of-2 buckets: the server's time in the command, not the client's latency. |
+| `total_commands_s` | ops/s | `total_commands_processed`, rate. |
+| `keyspace_hits_s`, `keyspace_misses_s` | ops/s | `keyspace_hits`, `keyspace_misses`, rate. |
+
+### Memory
+
+| Series | Unit | From |
+|---|---|---|
 | `used_memory`, `used_memory_rss` | B | `INFO memory`. |
+| `maxmemory` | B | `maxmemory`. |
+| `mem_frag_ratio` | ratio | `mem_fragmentation_ratio`. |
+
+### Tiering
+
+| Series | Unit | From |
+|---|---|---|
 | `values_in_memory_pct` | % | Keys (`INFO keyspace`) whose value is not in external storage (`storage_engine_total_num_items`). |
 | `storage_bytes` | B | `storage_engine_allocated_db_size_bytes`: the values external storage holds. |
+| `spilled_s` | items/s | `ext_storage_total_num_items_spilled_to_storage`, rate. |
+| `fetched_s` | items/s | `ext_storage_total_num_items_fetched_from_storage`, rate. |
+| `spilling_items` | items | `ext_storage_num_items_spilling_to_storage`: the spills in flight. |
+
+### CPU
+
+| Series | Unit | From |
+|---|---|---|
+| `host_cpu_user_pct`, `host_cpu_sys_pct` | % | The `cpu` line of `/proc/stat` (`process_cpu.proc_stat`): the change in user and nice, and in system, over the change in user, nice, system and idle. |
+| `valkey_cpu_user_pct`, `valkey_cpu_sys_pct` | % | `used_cpu_user_main_thread`, `used_cpu_sys_main_thread`: the change in seconds over the seconds between the readings. |
+| `valkey_cpu_total_pct` | % | The two above added. |
+| `asio_cpu_pct` | % | `process_cpu.threads`, the server threads whose `comm` starts `fc_io` (the storage engine's IO threads): the change in their `utime` and `stime` ticks over the ticks the interval holds. |
+
+### Disk
+
+Every disk series comes from the `stat` of the whole disk backing the server's data directory
+(`disk.stat`, `/sys/block/<dev>/stat`), over the seconds between two readings.
+
+| Series | Unit | From |
+|---|---|---|
+| `disk_read_iops`, `disk_write_iops` | IO/s | Reads and writes completed, rate. |
+| `disk_read_mb`, `disk_write_mb` | MiB/s | Sectors read and written, 512 B each, rate. |
+| `disk_read_merges_s`, `disk_write_merges_s` | /s | Reads and writes merged, rate. |
+| `disk_r_await_ms`, `disk_w_await_ms` | ms | Milliseconds spent reading, and writing, over the reads, and writes, that completed. |
+| `disk_aqu_sz` | requests | Time in queue over the interval. |
+| `disk_util_pct` | % | Milliseconds the disk was busy over the interval, capped at 100. |
+| `disk_in_flight` | requests | Requests in flight at the reading. |
+| `disk_req_sz_kb` | KiB | Sectors read and written over the requests that completed. |
+
+### Throttle
+
+| Series | Unit | From |
+|---|---|---|
+| `throttled_s` | ops/s | `ext_storage_throttle_total_commands`, rate. |
+| `throttle_queued_clients` | clients | `ext_storage_throttle_queued_clients`. |
+| `throttle_rate` | ops/s | `ext_storage_throttle_rate`: the rate the throttler holds clients to, absent when it is not throttling (the server reports -1). |
+| `throttle_allowed_ops_s` | ops/s | `ext_storage_throttle_baseline_ops_per_sec`: the baseline it allows. |
+| `blocked_clients` | clients | `blocked_clients`. |
+
+### Spill Pipeline
+
+| Series | Unit | From |
+|---|---|---|
+| `spill_mean_bytes` | B | `ext_storage_spilling_mean_bytes`. |
+| `spill_inflight_bytes` | B | `ext_storage_spilling_bytes`: memory the spills in flight hold. |
+
+### Latency (server)
+
+| Series | Unit | From |
+|---|---|---|
+| `server_p50_us`, `server_p99_us` | µs | `LATENCY HISTOGRAM` over every command but the sampler's own, between two readings, interpolated inside its power-of-2 buckets: the server's time in the command, not the client's latency. |
+| `server_get_us`, `server_set_us` | µs | `cmdstat_get`, `cmdstat_set`: the change in `usec` over the change in `calls`. |
+
+### Not recorded
+
+| Section | Metric | Why |
+|---|---|---|
+| Tiering | completion read ok, dram value hits, kbc fetching block, flash admit writes | Storage-engine counters the build does not report. Its `Ext_storage` and `Storage_engine` INFO sections hold no field of this meaning, so DRAM hit rate and disk hit rate cannot be derived either. |
+| Promotion | total transient promotions, transient promotion clients served, permanent promotions | The build reports no promotion counter; the whole section is absent. |
+| Disk | disk hit pct | `completion read ok` over `dram value hits`, and neither is reported. |
+| Throttle | throttle total throttled, as the framework counts it | `total_throttled_commands` counts every throttler, so `throttled_s` takes the external storage throttler's own counter instead. |
+| Spill Pipeline | spill submitted count, spill serialized count | Storage-engine counters the build does not report. `spilling_items` is the nearest reading: the spills in flight, not how many were submitted or serialized. |
+| Latency (client) | client get latency, client set latency | The load generator reports one latency per rep, not a reading per second; a series would need it to report latency while it runs. A cell's `p50_ms` and `p99_ms` metrics carry the per-rep figures. |
 
 A file written before December 2026 names `reps` `runs`. `check`, `build`,
 `publish`, `vpb_result.py` and the pages read both and write `reps`.
