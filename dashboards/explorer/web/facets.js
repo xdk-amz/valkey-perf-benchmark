@@ -12,6 +12,12 @@ function accessPattern(v) {
   return "Uniform";
 }
 const onOff = (v) => (v === undefined ? "Off" : /^(yes|1|true)$/i.test(String(v)) ? "On" : "Off");
+// the reads and writes a config's read fraction asks for, as percentages: 0.8 is 80 reads to every 20 writes
+function readWriteMix(v) {
+  if (v === undefined) return "not set";
+  const r = Math.round(Number(v) * 100);
+  return Number.isFinite(r) ? `${r}/${100 - r}` : String(v);
+}
 // the commands a cell's command line runs, each once, in the order they appear: "GET {key} | SET {key} {value}"
 // is "GET | SET"
 function commandVerbs(v) {
@@ -33,6 +39,7 @@ const FACET_LABELS = [
   { path: "pipeline", label: "Pipeline", num: true },
   { path: "clients", label: "Clients", num: true },
   { path: "mix", label: "Mix" },
+  { leaf: "read_fraction", label: "R/W mix", fmt: readWriteMix, num: true },
   { leaf: "cluster-enabled", label: "Cluster mode", fmt: onOff, order: ["On", "Off"] },
   { leaf: "maxmemory-policy", label: "Eviction policy" },
   { leaf: "keyspacelen", label: "Keys", num: true },

@@ -575,6 +575,40 @@ def test_scenarios_derives_each_sources_dimensions_from_its_own_cells(tmp_path):
 
 
 @node
+def test_the_read_fraction_of_a_config_is_the_read_write_mix_dimension(tmp_path):
+    """A config's read_fraction is one dimension, R/W mix, whose values read as the reads and the writes in per
+    cent, listed by read share."""
+    d = copy.deepcopy(load(CI1))
+    d["run"]["id"] = "rw-mix"
+    configs = [
+        {"path": "configs/benchmark-config-arm.json", "inline": {"read_fraction": v}}
+        for v in (0.5, 0.8, 1)
+    ]
+    d["run"]["configs"] = {cells.config_key(c): c for c in configs}
+    keys = [cells.config_key(c) for c in configs]
+    for i, c in enumerate(d["cells"]):
+        c["config"] = keys[i % len(keys)]
+    files = write(tmp_path, schema.finish(d))
+    got = harness(
+        "scenarios",
+        {"x": shash("continuous", CI_SRC[:2] + [("run", "rw-mix")])},
+        *files,
+    )
+    facets = got["x"]["srcs"][0]["facets"]
+    mix = next(f for f in facets if f["key"] == "r-w-mix")
+    assert mix["label"] == "R/W mix" and mix["path"] == "config.read_fraction"
+    assert mix["values"] == ["50/50", "80/20", "100/0"]
+    assert mix["counts"] == [4, 4, 4]
+    # it names the lines it tells apart, the way the other dimensions do
+    assert got["x"]["labels"][0] == "string · 16 B · pipeline 1 · 50/50"
+    assert {l.rsplit(" · ", 1)[1] for l in got["x"]["labels"]} == {
+        "50/50",
+        "80/20",
+        "100/0",
+    }
+
+
+@node
 def test_scenarios_links_round_trip_and_a_single_source_link_reads_as_src0(tmp_path):
     files = two_sources(tmp_path)
     old = "#" + urllib.parse.urlencode(
