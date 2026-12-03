@@ -104,7 +104,7 @@ A field the run could not read is null.
 | `config` | The id of the cell's scenario config in `run.configs`. Two cells of one id compare only when they name the same config; a variant (`base`) is meant to differ from its base. |
 | `server_config` | The cell's server settings that not every cell of the run has with one value (`{}` when none). With `run.fingerprint.server_config` they are the cell's whole server config. |
 | `metrics` | Every metric a valid rep measured: `median`, `min`, `max` and `cv` of its valid reps. |
-| `reps` | Every rep: `rep` (1, 2, ...), `pair` (shared by the reps of builds made back to back on one host pair, else null: `matrix_runner.py` sets it per rotation, or per ABA group as `<cell>.<group>` when it ran ABA, `benchmark.py` from `--pair-id`, `scenario.py` per ABA group as `<base>.<group>`), `t` (start time), `ok`, `why` when `ok` is false, each metric's value and, when the server was sampled (`per_second_sampling`), `series`. |
+| `reps` | Every rep: `rep` (1, 2, ...), `pair` (shared by the reps of builds made back to back on one host pair, else null: `matrix_runner.py` sets it per rotation, or per ABA group as `<cell>.<group>` when it ran ABA, `benchmark.py` from `--pair-id`, `scenario.py` per ABA group as `<base>.<group>`), `t` (start time), `ok`, `why` when `ok` is false, each metric's value and, when the server was sampled (`per_second_sampling`), `series` and the optional `series_match`. |
 | `missing` | Why no rep is valid; null when `metrics` has any. |
 
 A rep's `series` holds its per-second readings of the server from the populate to the end of
@@ -113,6 +113,22 @@ since `t0`, rising), `phases` (the `t` each phase's readings start at: `populate
 `after_populate`, `warmup`, `run`) and a value or null per `t` for each series below, in the
 sections the pages group them into. A run whose `per_second_sampling` is null was taken with
 sampling off and its reps carry no per-second series.
+
+A rep that carries `series` may carry `series_match`, how those series were matched to the readings
+they were taken from, in the run file beside the marker and not in the series file, so a page knows
+it before it fetches a chart's series. It is one of:
+
+| `series_match` | The rep's series are |
+|---|---|
+| `exact` | the rep's own: the readings were recorded with its identity, or its cell's file held one rep per cell, read in rep order. The value when the field is absent. |
+| `rate` | matched to it by its published rate: the readings were read back over the cell's window and laid against the rep whose rate they are. |
+| `time-order` | matched to it by the order they were sampled in, which no rate confirms. |
+| `unmatched` | one of the cell's own reps, which rep not established: the readings could not be matched to any (a window the sampler left a hole in reads back as no rate), and took the rep left over. |
+
+`exact` and an absent field are a recorded match and the pages say nothing; a chart that draws a
+series of the other three says so (`web/series.js` `MATCH_NOTES`). `cells.py` `SERIES_MATCHES` holds
+the values the check accepts. `scripts/convert_series.py` writes `exact` for the reps it converts,
+since it reads the cell's own file in rep order.
 
 A rep of a perf matrix run (`matrix_runner.py`) is sampled through its measured window alone, so
 its series is all `run`: the sampler starts before the window's first INFO reading and stops after
@@ -292,6 +308,8 @@ fingerprint are two runs; their ids differ in the 8 hex the session adds.
   false, metric values and an optional `series` whose `t` rises and whose
   series each have a number or null per `t`, or `true` when the run names a
   `series_file`).
+- A rep's `series_match`, where it has one, is `exact`, `rate`, `time-order` or
+  `unmatched`, and the rep carries `series`.
 - A run naming a `series_file`: it is `<run id>.series.json`, it sits beside the
   run file, and it holds the series of exactly the reps marked `true`, each
   checked as above.

@@ -3310,3 +3310,96 @@ def test_a_page_fetches_the_series_file_of_a_run_that_names_one(tmp_path):
     assert got["fetched"][0] == ["ops"]
     assert got["fetched"][1] == [[-2, 50], [-1, 50], [0, 100], [1, 200], [2, 300]]
     assert got["again"] == [50, 50, 100, 200, 300]
+
+
+# ---------- how a rep's series were matched ----------
+def test_the_check_takes_the_four_series_matches_and_no_other(tmp_path):
+    """A rep that carries series may say how they were matched to the readings they were taken from, in the run
+    file beside the marker, and only in the four ways SCHEMA.md names."""
+    cid = load(CI1)["cells"][0]["id"]
+    for match in cells.SERIES_MATCHES:
+        doc = with_series(load(CI1), "ts-match")
+        for r in doc["cells"][0]["reps"]:
+            r["series_match"] = match
+        assert schema.check_doc(doc, match) == []
+        # the mark stays in the run file as the series move out beside it
+        run_doc, series_doc = series_file.split(doc)
+        reps = run_doc["cells"][0]["reps"]
+        assert [r["series_match"] for r in reps] == [match] * len(reps)
+        assert all("series_match" not in s for s in series_doc["cells"][cid].values())
+        assert schema.check_doc(run_doc, "split") == []
+        (tmp_path / "ts-match.json").write_text(json.dumps(run_doc))
+        (tmp_path / "ts-match.series.json").write_text(series_file.text(series_doc))
+        assert cli.main(["check", str(tmp_path)]) == 0
+
+    absent = with_series(load(CI1), "ts-match")  # absent is exact
+    assert schema.check_doc(absent, "absent") == []
+    bad = copy.deepcopy(absent)
+    bad["cells"][0]["reps"][0]["series_match"] = "by hand"
+    assert any(
+        "series_match 'by hand' is not one of" in e
+        for e in schema.check_doc(bad, "bad")
+    )
+    (tmp_path / "ts-match.json").write_text(json.dumps(bad))
+    (tmp_path / "ts-match.series.json").unlink()
+    assert cli.main(["check", str(tmp_path)]) == 1
+
+    plain = load(CI1)  # no rep of it carries series
+    plain["cells"][0]["reps"][0]["series_match"] = "rate"
+    assert any(
+        "series_match without series" in e for e in schema.check_doc(plain, "plain")
+    )
+
+
+def test_the_pages_word_every_inferred_match_where_they_chart_a_series():
+    """The pages word the three inferred matches and nothing else, and every view that charts a cell's series
+    draws it through one of the two chart builders, which show the note."""
+    js = (site.WEB / "series.js").read_text(encoding="utf-8")
+    assert re.findall(r'^  "?([a-z-]+)"?: "Per-second series', js, re.M) == [
+        m for m in cells.SERIES_MATCHES if m != "exact"
+    ]
+    for fn in (
+        "function cellCharts(cell) {",
+        "function cellTimeCharts(cs, ids, off) {",
+    ):
+        assert "matchNote(" in js[js.index(fn) :].split("\n}\n", 1)[0]
+    for t in ("cells", "compare", "scenarios", "single-run"):
+        page = (site.WEB / "templates" / f"{t}.js").read_text(encoding="utf-8")
+        assert "cellTimeCharts(" in page or "cellCharts(" in page, t
+
+
+@node
+def test_a_chart_says_when_its_series_were_not_matched_to_the_rep(tmp_path):
+    docs, q = [], {}
+    for match in (*cells.SERIES_MATCHES, "absent"):
+        run_id = f"ts-{match.replace('-', '')}"
+        doc = with_series(load(CI1), run_id)
+        for r in doc["cells"][0]["reps"]:
+            if match != "absent":
+                r["series_match"] = match
+        docs.append(doc)
+        # the sampled cell, then the cell of the same run whose reps carry no series
+        q[match] = (
+            f"getRun('{run_id}').then((d) => [matchNote([d.cells[0]]), matchNote([d.cells[1]])])"
+        )
+    got = harness("eval:cells", q, *write(tmp_path, *docs))
+    assert got["exact"] == [None, None] and got["absent"] == [None, None]
+    assert got["rate"] == ["Per-second series matched by rate, not recorded.", None]
+    assert got["time-order"] == [
+        "Per-second series matched by sampling-time order, not recorded.",
+        None,
+    ]
+    assert got["unmatched"] == [
+        "Per-second series not matched to a rep, not recorded: they are one of the cell's own reps.",
+        None,
+    ]
+    # cells drawn together say every inferred match among them, once each
+    both = harness(
+        "eval:cells",
+        {
+            "both": "Promise.all([getRun('ts-rate'), getRun('ts-timeorder')])"
+            ".then(([a, b]) => matchNote([a.cells[0], b.cells[0], a.cells[1]]))"
+        },
+        *write(tmp_path, docs[1], docs[2]),
+    )["both"]
+    assert both == f"{got['rate'][0]} {got['time-order'][0]}"

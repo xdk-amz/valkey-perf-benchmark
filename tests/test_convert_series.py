@@ -122,6 +122,8 @@ def test_convert_gives_the_reps_their_series_under_the_same_run_id(tmp_path, cap
         assert first["t0"] == raw_rows()[0]["sample_time"]
         assert second["t0"] == raw_rows()[3]["sample_time"]
         assert first["disk_read_iops"] == [None, 34710.0, 36260.0]
+    # the rows are the cell's own file in rep order, so each rep's series are marked as its own
+    assert [r["series_match"] for c in doc["cells"] for r in c["reps"]] == ["exact"] * 4
     assert schema.check_doc(doc, "written") == []
     assert series_file.check_doc(side, doc, "side") == []
     out = capsys.readouterr().out
@@ -178,9 +180,14 @@ def test_convert_keeps_the_series_a_rep_has_unless_replace_is_asked_for(tmp_path
     assert mod.main([str(HERE.parent), str(raw), str(f)]) == 0
     side = json.loads((tmp_path / "ts-convert.series.json").read_text())
     assert side["cells"]["zipf80-v512"]["1"]["ops"] == [1]  # kept
+    # the rep it left alone keeps whatever its series were matched by, the one it filled is its own
+    reps = json.loads(f.read_text())["cells"][0]["reps"]
+    assert [r.get("series_match") for r in reps] == [None, "exact"]
     assert mod.main([str(HERE.parent), str(raw), str(f), "--replace"]) == 0
     side = json.loads((tmp_path / "ts-convert.series.json").read_text())
     assert side["cells"]["zipf80-v512"]["1"]["t"] == [0.0, 1.0, 2.0]
+    reps = json.loads(f.read_text())["cells"][0]["reps"]
+    assert [r["series_match"] for r in reps] == ["exact", "exact"]
 
 
 def test_convert_writes_the_series_a_file_with_fewer_sources_allows(tmp_path, capsys):

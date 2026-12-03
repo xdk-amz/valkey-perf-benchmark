@@ -66,6 +66,23 @@ const SERIES_NOTE = "0 s is the start of the measured run; the populate and warm
   + "build with external storage on.";
 const PHASE_LABEL = { populate: "populate", after_populate: "after populate", warmup: "warmup", run: "run" };
 
+// What a rep's series were matched to its readings by, where that was not recorded (SCHEMA.md, series_match;
+// cells.py SERIES_MATCHES holds the same values). "exact" and no value at all are recorded matches and say
+// nothing; the three below are inferred, so the charts that draw such a series say how it was matched.
+const MATCH_NOTES = {
+  rate: "Per-second series matched by rate, not recorded.",
+  "time-order": "Per-second series matched by sampling-time order, not recorded.",
+  unmatched: "Per-second series not matched to a rep, not recorded: they are one of the cell's own reps.",
+};
+// The note for a set of cells whose series are drawn: a line per inferred match among the reps that carry
+// series, or null when every one of them was recorded. Every view that charts series goes through cellCharts or
+// cellTimeCharts below, which show it above their charts.
+function matchNote(cells) {
+  const marks = new Set((cells || []).filter(Boolean).flatMap((c) => c.reps).filter((r) => r.series).map((r) => r.series_match));
+  const said = Object.keys(MATCH_NOTES).filter((k) => marks.has(k));
+  return said.length ? said.map((k) => MATCH_NOTES[k]).join(" ") : null;
+}
+
 const hasSeries = (cell) => cell.reps.some((r) => r.series);
 const seriesIds = (cells) => SERIES_DEFS.filter((d) => cells.some((c) => c.reps.some((r) => r.series && r.series[d.id]))).map((d) => d.id);
 
@@ -176,13 +193,16 @@ function timeChart(def, lines, marks) {
   return fig(svg("svg", { class: "tseries", viewBox: `0 0 ${W} ${H}`, width: "100%" }, kids), readout);
 }
 
-// a cell's charts: each rep thin, their median per second thick, its phase marks
+// a cell's charts: each rep thin, their median per second thick, its phase marks, under how its series were
+// matched when that was inferred
 function cellCharts(cell) {
-  return h("div", { class: "panels" }, seriesIds([cell]).map((id) => {
+  const note = matchNote([cell]);
+  const panels = h("div", { class: "panels" }, seriesIds([cell]).map((id) => {
     const def = SERIES_DEFS.find((d) => d.id === id), l = cellLine(cell, id);
     const lines = l ? [...l.reps.map((r) => ({ pts: r.pts, color: LINE_COLORS[0], thin: true })), { label: "median", pts: l.med, color: LINE_COLORS[0] }] : [];
     return timeChart(def, lines, l ? l.phases.map(([name, x]) => ({ name, x })) : []);
   }));
+  return note ? h("div", {}, h("p", { class: "note" }, note), panels) : panels;
 }
 // the link to a set of cells over time: each named by its run and cell id, plus any more of that page's state
 const cellsHref = (keys, more) => `cells.html#${new URLSearchParams([...keys.map((k) => ["c", k]), ...(more || [])])}`;
@@ -217,14 +237,17 @@ function cellCards(cs) {
   return h("div", { class: "cards" }, xs.map(([c, l]) => h("div", { class: "card", style: `border-top-color: ${c.color}` },
     h("div", { class: "big" }, seriesFmt(runMedian(l.med), "ops/s")), h("div", { class: "sub" }, `median ops/s over the run · ${c.label}`))));
 }
-// one chart per series shown, a line per cell with its phase marks in the cell's colour
+// one chart per series shown, a line per cell with its phase marks in the cell's colour, under how the cells'
+// series were matched where that was inferred
 function cellTimeCharts(cs, ids, off) {
   const shown = ids.filter((id) => !off.has(id));
   if (!cs.length || !shown.length) return h("p", { class: "note" }, "None of the cells shown has per-second series.");
-  return h("div", { class: "panels" }, shown.map((id) => {
+  const note = matchNote(cs.map((c) => c.cell));
+  const panels = h("div", { class: "panels" }, shown.map((id) => {
     const def = SERIES_DEFS.find((d) => d.id === id);
     const ls = cs.map((c) => [c, cellLine(c.cell, id)]).filter(([, l]) => l);
     return timeChart(def, ls.map(([c, l]) => ({ label: c.label, color: c.color, pts: l.med })),
       ls.flatMap(([c, l]) => l.phases.map(([name, x]) => ({ name, x, color: c.color }))));
   }));
+  return note ? h("div", {}, h("p", { class: "note" }, note), panels) : panels;
 }

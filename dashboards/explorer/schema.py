@@ -290,6 +290,14 @@ def _check_cell(
             errors.append(f"{rw}: why is set exactly when ok is false")
         if "series" in r:
             errors += _check_series(r["series"], rw, split)
+        if "series_match" in r:
+            if not r.get("series"):
+                errors.append(f"{rw}: series_match without series")
+            elif r["series_match"] not in cells.SERIES_MATCHES:
+                errors.append(
+                    f"{rw}: series_match {r['series_match']!r} is not one of "
+                    f"{', '.join(cells.SERIES_MATCHES)}"
+                )
         for m, v in cells.rep_metrics(r).items():
             if m not in metrics:
                 errors.append(f"{rw}: metric {m} is not defined in metrics.json")

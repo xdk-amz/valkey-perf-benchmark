@@ -11,7 +11,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 METRICS_PATH = Path(__file__).resolve().parent / "metrics.json"
 METRICS_SCHEMA = "vpb-metrics"
-REP_KEYS = {"rep", "pair", "t", "ok", "why", "series"}
+REP_KEYS = {"rep", "pair", "t", "ok", "why", "series", "series_match"}
+# How a rep's series were matched to the readings they were taken from (SCHEMA.md, series_match): recorded with
+# the rep, or inferred from its rate, from the order the readings were sampled in, or not matched at all. Absent
+# is "exact". web/series.js MATCH_NOTES words the three inferred ones for the pages.
+SERIES_MATCHES = ("exact", "rate", "time-order", "unmatched")
 # an error that names the server's address says <server-ip>, as the reproduce line does
 IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 CELL_KEYS = (

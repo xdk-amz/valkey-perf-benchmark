@@ -466,7 +466,8 @@ function cellView(cell, want) {
 }
 // the session text of a cell's view: which session it shows, when it ran in several
 const sessionText = (r) => (r && r.pooled ? `session ${r.session} (1 of ${r.pooled.sessions}; pooled across all: ${r.pooled.n} reps)` : "");
-const REP_KEYS = new Set(["rep", "pair", "t", "ok", "why"]);
+// what a rep carries that is not a metric value (cells.py REP_KEYS)
+const REP_KEYS = new Set(["rep", "pair", "t", "ok", "why", "series", "series_match"]);
 
 // ---------- panels ----------
 // Set commands in the scenario's own order, with their written names.

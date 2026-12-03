@@ -13,6 +13,10 @@ The run keeps everything else: its id, its data set, its facts and its fingerpri
 opening. The series themselves are written to `<run id>.series.json` beside the run file (series_file.py). Reps
 that already carry series keep them unless --replace. A sampler file holds whatever sources the run turned on, so
 the series it can carry are the ones its sources allow and the rest are left out.
+
+A rep it converts takes `series_match: "exact"`: the rows are the cell's own file in rep order, so the series
+are that rep's own. Rows laid out some other way are matched by whoever laid them out, which marks the rep
+`rate`, `time-order` or `unmatched` instead (SCHEMA.md).
 """
 
 import argparse
@@ -140,6 +144,8 @@ def convert(
             if s is None:
                 continue
             rep["series"] = s
+            # the rows are the cell's own file read in rep order, so the series are the rep's own
+            rep["series_match"] = "exact"
             n += 1
         lines.append(
             f"{c['id']}: {n} of {len(have)} reps from {f.parent.name}, "
