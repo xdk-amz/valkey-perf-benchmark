@@ -579,3 +579,28 @@ def test_series_reads_the_spill_pipeline_when_the_build_reports_it():
     assert s["spill_inflight_bytes"] == [19840, None]
     # a build without external storage reports neither, so neither series is recorded
     assert [k for k in series([_row(0, 0), _row(1, 10)]) if k.startswith("spill")] == []
+
+
+def test_series_times_get_and_set_over_the_calls_between_readings():
+    rows = [
+        _row(0, 0, cmdstat_get="calls=0,usec=0", cmdstat_set="calls=0,usec=0"),
+        # 100 gets taking 500 us in all, 50 sets taking 400
+        _row(1, 100, cmdstat_get="calls=100,usec=500", cmdstat_set="calls=50,usec=400"),
+        # no get in this second, the sets go on: 40 more taking 280 us
+        _row(2, 100, cmdstat_get="calls=100,usec=500", cmdstat_set="calls=90,usec=680"),
+    ]
+    s = series(rows)
+    assert s["server_get_us"] == [None, 5.0, None]
+    assert s["server_set_us"] == [None, 8.0, 7.0]
+
+
+def test_series_has_no_command_time_across_a_reset_or_for_a_command_without_cmdstat():
+    # CONFIG RESETSTAT between the two readings takes the counters back
+    s = series(
+        [
+            _row(0, 200, cmdstat_get="calls=200,usec=800"),
+            _row(1, 10, cmdstat_get="calls=10,usec=40"),
+        ]
+    )
+    assert "server_get_us" not in s
+    assert "server_set_us" not in s  # the reading has no cmdstat_set

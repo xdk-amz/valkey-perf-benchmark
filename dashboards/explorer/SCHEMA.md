@@ -195,7 +195,7 @@ absent for a reading whose device changed or whose counters went backwards.
 | Series | Unit | From |
 |---|---|---|
 | `server_p50_us`, `server_p99_us` | µs | `LATENCY HISTOGRAM` over every command but the sampler's own, between two readings, interpolated inside its power-of-2 buckets: the server's time in the command, not the client's latency. |
-| `server_get_us`, `server_set_us` | µs | `cmdstat_get`, `cmdstat_set`: the change in `usec` over the change in `calls`. |
+| `server_get_us`, `server_set_us` | µs | `cmdstat_get`, `cmdstat_set`: the change in `usec` over the change in `calls`, so the server's mean time in that one command over the second. Null on the first tick, on a tick the command took no call in, and over a `CONFIG RESETSTAT`; absent when the workload never ran the command. |
 
 ### Not recorded
 
@@ -206,7 +206,7 @@ absent for a reading whose device changed or whose counters went backwards.
 | Disk | disk hit pct | `completion read ok` over `dram value hits`, and neither is reported. |
 | Throttle | throttle total throttled, as the framework counts it | `total_throttled_commands` counts every throttler, so `throttled_s` takes the external storage throttler's own counter instead. |
 | Spill Pipeline | spill submitted count, spill serialized count | Counts the build does not report. Its nearest readings are the spills in flight (`spilling_items`) and `ext_storage_num_items_spilling_unsized`, the ones not yet sized, neither of which counts how many were submitted or serialized. |
-| Latency (client) | client get latency, client set latency | The load generator reports one latency per rep, not a reading per second; a series would need it to report latency while it runs. A cell's `p50_ms` and `p99_ms` metrics carry the per-rep figures. |
+| Latency (client) | client get latency, client set latency | The load generator reports one latency per rep, not a reading per second: `valkey-benchmark --csv` prints its row once the rep ends, and memtier's `--json-out-file` holds the rep's totals and percentiles. memtier's progress line does carry a latency while it runs, but on stderr, which the matrix runner keeps only for the tail of a failure message, and with no timestamp to put a reading on a second. A series would need the generator asked for live latency (memtier `--realtime-latencies`, StatsD or its Prometheus endpoint) and a sampler source reading it. A cell's `p50_ms` and `p99_ms` metrics carry the per-rep figures; the server's own command time is the Latency (server) section. |
 
 A file written before December 2026 names `reps` `runs`. `check`, `build`,
 `publish`, `vpb_result.py` and the pages read both and write `reps`.

@@ -446,6 +446,35 @@ def _spill_series(vals: Dict[str, List[Any]], info: Dict[str, Any]) -> None:
         vals[k].append(_number(info.get(f)))
 
 
+# the commands the Latency (server) section times one by one, by series id
+SERIES_COMMAND_US = {"server_get_us": "get", "server_set_us": "set"}
+
+
+def _cmdstat(info: Dict[str, Any], cmd: str) -> Dict[str, int]:
+    """The calls and usec of one command's cmdstat_<cmd> field of an INFO reading, both cumulative; empty when
+    the reading has no such field, which is how a command with no call yet reads."""
+    out = {}
+    for part in str(info.get(f"cmdstat_{cmd}", "")).split(","):
+        name, _, number = part.partition("=")
+        if name in ("calls", "usec") and number.isdigit():
+            out[name] = int(number)
+    return out
+
+
+def _latency_server(
+    vals: Dict[str, List[Any]], info: Dict[str, Any], pinfo: Optional[Dict[str, Any]]
+) -> None:
+    """Append the server's mean time in µs in GET and in SET over the calls between two INFO readings: the
+    change in the command's cmdstat usec over the change in its calls. None on the first row, when the command
+    took no call in between, and across a stats reset."""
+    for key, cmd in SERIES_COMMAND_US.items():
+        after = _cmdstat(info, cmd) if pinfo is not None else {}
+        before = _cmdstat(pinfo, cmd) if pinfo is not None else {}
+        calls = after.get("calls", 0) - before.get("calls", 0)
+        usec = after.get("usec", 0) - before.get("usec", 0)
+        vals[key].append(round(usec / calls, 2) if calls > 0 and usec >= 0 else None)
+
+
 def series(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The per-second series of one rep from its sampled rows, in time order: t (seconds since the first row),
     phases (the t each phase's rows start at), and for each of SERIES_IDS a value per t, null where a reading is
@@ -497,6 +526,7 @@ def series(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         vals["ops"].append(ops)
         vals["server_p50_us"].append(p50)
         vals["server_p99_us"].append(p99)
+        _latency_server(vals, info, prev["valkey_info"] if prev is not None else None)
         for k, f in SERIES_INFO.items():
             v = info.get(f)
             vals[k].append(int(v) if v not in (None, "") else None)

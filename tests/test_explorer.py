@@ -2497,3 +2497,35 @@ def test_disk_and_spill_series_chart_in_their_own_sections(tmp_path):
         "640 B",
         "62.5 KiB",
     ]
+
+
+@node
+def test_the_server_command_times_chart_under_latency_server(tmp_path):
+    """A cell whose reps carry the per-command server times charts them, in the Latency (server) section and in
+    µs: a run of 3 s whose GET and SET times are read from the second tick on."""
+    d = load(CI1)
+    d["run"]["id"] = "ts-lat"
+    for r in d["cells"][0]["reps"]:
+        r["series"] = {
+            "t0": "2026-12-02T10:00:00+00:00",
+            "phases": {"run": 0.0},
+            "t": [0.0, 1.0, 2.0],
+            "server_get_us": [None, 0.31, 0.33],
+            "server_set_us": [None, 0.53, 0.55],
+        }
+    schema.finish(d)
+    got = harness(
+        "eval:cells",
+        {
+            "ids": "getRun('ts-lat').then((d) => seriesIds([d.cells[0]]))",
+            "groups": "[...new Set(SERIES_DEFS.filter((x) => ['server_get_us', 'server_set_us']"
+            ".includes(x.id)).map((x) => `${x.group} ${x.unit}`))]",
+            "line": "getRun('ts-lat').then((d) => cellLine(d.cells[0], 'server_set_us').med)",
+            "fmt": "seriesFmt(0.31, 'µs')",
+        },
+        *write(tmp_path, d),
+    )
+    assert got["ids"] == ["server_get_us", "server_set_us"]
+    assert got["groups"] == ["Latency (server) µs"]
+    assert got["line"] == [[1, 0.53], [2, 0.55]]
+    assert got["fmt"] == "0.31 µs"
