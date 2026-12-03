@@ -66,7 +66,7 @@ A field the run could not read is null.
 | `fingerprint.network_path` | `loopback`, `same host, non-loopback address` or `network, separate hosts`, with `, TLS` when on. |
 | `fingerprint.pinning` | CPUs the server and the client ran on. |
 | `fingerprint.io_threads`, `fingerprint.cores` | Server io-threads and the number of server CPUs. |
-| `reproduce` | One command that reruns the run. |
+| `reproduce` | One command that reruns the run. A config renamed after its runs were published (`scripts/rename_cells.py`) keeps the name it had in the harness commit this command checks out, so the config file it names can differ from `configs[].inline.scenario_model.config`. |
 | `order` | The order the run's reps were made in, on a run that ran ABA (`--order aba`): `scheme` `"aba"` and `rounds`, its groups of B per cell (one group means every cell ran A B A, so a reader counts only a B rep with an A rep on both sides). Absent on any other run, and in files written before it. Not a fingerprint field. |
 | `key_names` | The key names the run's config writes itself, from its `key_names` declaration: `prefixes` (each one or more segments ending in `:`, none naming an identifier such as `account:` or `id:`) and `index_digits` (the zero-padded index width, default 12), or null. The identifier scan passes a 12-digit number in this file only when its whole token is VPB's own key name or a declared prefix and an index of that width. Absent in files written before it. Not a fingerprint field. |
 

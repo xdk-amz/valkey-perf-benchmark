@@ -651,6 +651,27 @@ function diffRows(a, b) {
   const ma = new Map(a || []), mb = new Map(b || []);
   return [...new Set([...ma.keys(), ...mb.keys()])].map((k) => ({ key: k, a: ma.get(k), b: mb.get(k), same: ma.get(k) === mb.get(k) }));
 }
+// Rows of a config table: diffRows, with the server settings one side passes under custom-server-configs and the
+// other does not record at all (a tiering build's ext-storage-* keys against a build without them) collapsed into
+// one row keyed by custom-server-configs itself: each side's value is the keys only it has, as a JSON object, or
+// not recorded when it has none. A key both sides record keeps its own row and is marked when it differs. The
+// collapsed row is one key, so the counts and the "Differences only" toggle see it as one.
+const CUSTOM_CONFIGS = /^((?:.*\.)?custom-server-configs)\.(.+)$/;
+function configDiffRows(a, b) {
+  const groups = new Map(), seen = new Set();
+  const rows = diffRows(a, b).map((r) => {
+    const m = r.a !== undefined && r.b !== undefined ? null : CUSTOM_CONFIGS.exec(r.key);
+    if (!m) return r;
+    let g = groups.get(m[1]);
+    if (!g) groups.set(m[1], (g = { key: m[1], only: { a: [], b: [] }, same: false }));
+    for (const k of ["a", "b"]) if (r[k] !== undefined) g.only[k].push([m[2], r[k]]);
+    return g;
+  });
+  const obj = (xs) => (xs.length ? `{${xs.map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(", ")}}` : undefined);
+  // the collapsed row takes the place of the group's first key; a group neither side records at all says nothing
+  return rows.filter((r) => (!r.only ? true : seen.has(r) ? false : (seen.add(r), r.only.a.length || r.only.b.length)))
+    .map((r) => (r.only ? { key: r.key, a: obj(r.only.a), b: obj(r.only.b), same: false } : r));
+}
 // A table of key | A | B with the differing rows marked, and a toggle that hides the rest (on when any differ)
 function diffTable(rows, names = ["A", "B"]) {
   const nd = rows.filter((r) => !r.same).length;

@@ -15,6 +15,7 @@ import re
 import shutil
 import statistics
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -1520,6 +1521,152 @@ def test_a_b_tables_mark_what_differs():
         {"key": "new", "b": "3", "same": False},  # A has no such key
     ]
     assert got["fp"] == [["io_threads", "1", "9"]]
+
+
+def test_rename_cells_renames_the_config_a_cell_ran_under(tmp_path):
+    """scripts/rename_cells.py on a published run: the config's own name follows the cells, its id follows its
+    content, and the run's fingerprint, id and reproduce command stay as they were."""
+    d = renamed(load(CI1), "r-tiering")
+    entry = {
+        "path": None,
+        "inline": {
+            "scenario_model": {"config": "unif80-v128-hot20", "cell": "unif80-v128"}
+        },
+    }
+    key = cells.config_key(entry)
+    d["run"]["configs"] = {key: entry}
+    for c in d["cells"]:
+        c["config"] = key
+        c["id"] = c["id"] + "-tiering"
+        c["command"] = c["id"].lower()
+    d = schema.finish(d)
+    before = json.loads(json.dumps(d))
+    f = tmp_path / "r-tiering.json"
+    f.write_text(json.dumps(d, indent=1, ensure_ascii=False) + "\n")
+    out = subprocess.run(
+        [sys.executable, str(HERE.parent / "scripts" / "rename_cells.py"), str(HERE.parent), str(tmp_path), "-hot20", "-tiering"],
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    got = json.loads(f.read_text())
+    [new_key] = got["run"]["configs"]
+    assert (
+        got["run"]["configs"][new_key]["inline"]["scenario_model"]["config"]
+        == "unif80-v128-tiering"
+    )
+    assert new_key != key and new_key == cells.config_key(
+        got["run"]["configs"][new_key]
+    )
+    assert {c["config"] for c in got["cells"]} == {new_key}
+    assert "config unif80-v128-hot20 -> unif80-v128-tiering" in out.stdout
+    # the cells were renamed already: only the config moved, and nothing else in the run did
+    assert [c["id"] for c in got["cells"]] == [c["id"] for c in before["cells"]]
+    assert got["run"]["fingerprint"]["hash"] == before["run"]["fingerprint"]["hash"]
+    assert (got["run"]["id"], got["run"]["reproduce"]) == (
+        before["run"]["id"],
+        before["run"]["reproduce"],
+    )
+    assert schema.check_doc(got, "r-tiering") == []
+
+
+def custom_configs(doc, run_id, sha, name, custom, own):
+    """A grouped run file whose config passes custom-server-configs, with one cell's own server settings in the
+    cell: a tiering run against an unstable one."""
+    d = as_build(doc, run_id, sha, 1.0) if sha else renamed(doc, run_id)
+    entry = {
+        "path": None,
+        "inline": {
+            "scenario_model": {"config": name},
+            "custom-server-configs": custom,
+        },
+    }
+    key = cells.config_key(entry)
+    d["run"]["configs"] = {key: entry}
+    for c in d["cells"]:
+        c["config"] = key
+    d["cells"][0]["server_config"] = dict(own)
+    if (
+        own
+    ):  # one cell's own setting: what the cells share is the run's, and they share nothing
+        d["run"]["fingerprint"]["server_config"] = {}
+    return schema.finish(d)
+
+
+@node
+def test_config_table_collapses_the_settings_one_side_does_not_record(tmp_path):
+    """A tiering run's ext-storage-* overrides are one row against a run without them; the settings both record
+    keep their own rows."""
+    ci = load(CI1)
+    plain = custom_configs(
+        ci,
+        "u-plain",
+        None,
+        "unif80-v128",
+        {"maxmemory": "0", "maxmemory-policy": "noeviction"},
+        {},
+    )
+    tier = custom_configs(
+        ci,
+        "t-tiering",
+        "e" * 40,
+        "unif80-v128-tiering",
+        {
+            "activedefrag": "yes",
+            "maxmemory": "1072693248",
+            "maxmemory-policy": "allkeys-lru",
+            "ext-storage-enabled": "yes",
+            "ext-storage-engine": "flashcache",
+            "ext-storage-capacity": "8gb",
+        },
+        {"ext-storage-path": "/mnt/nvme/flashcache"},
+    )
+    assert schema.check_doc(tier, "t-tiering") == []
+    files = write(tmp_path, plain, tier)
+    got = harness(
+        "eval:compare",
+        {
+            "cfg": "(async () => { const a = await getRun('u-plain'), b = await getRun('t-tiering');"
+            " const rows = configDiffRows(cellLeaves(a, a.cells[0]), cellLeaves(b, b.cells[0]));"
+            " return { rows: rows.filter((r) => r.key.startsWith('config.custom-server-configs'))"
+            "   .map((r) => [r.key, r.a, r.b, r.same]),"
+            " keys: rows.length, differ: rows.filter((r) => !r.same).length }; })()"
+        },
+        *files,
+    )["cfg"]
+    keyed = {r[0]: r for r in got["rows"]}
+    # the four settings only the tiering side passes are one row, so the counts see them as one key
+    assert sorted(keyed) == [
+        "config.custom-server-configs",
+        "config.custom-server-configs.maxmemory",
+        "config.custom-server-configs.maxmemory-policy",
+    ]
+    one = keyed["config.custom-server-configs"]
+    assert one[1] is None and one[3] is False
+    assert one[2] == (
+        '{"activedefrag": "yes", "ext-storage-enabled": "yes", '
+        '"ext-storage-engine": "flashcache", "ext-storage-capacity": "8gb"}'
+    )
+    # a setting both sides record keeps its own row and is marked when it differs
+    assert keyed["config.custom-server-configs.maxmemory"][1:] == [
+        "0",
+        "1072693248",
+        False,
+    ]
+    assert keyed["config.custom-server-configs.maxmemory-policy"][1:] == [
+        "noeviction",
+        "allkeys-lru",
+        False,
+    ]
+    assert got["keys"] < 30 and got["differ"] <= got["keys"]
+    # the cell's own server setting is still a row of its own: it is what the server ran with
+    rows = harness(
+        "eval:compare",
+        {
+            "all": "(async () => { const b = await getRun('t-tiering');"
+            " return cellLeaves(b, b.cells[0]).map((x) => x[0]); })()"
+        },
+        *files,
+    )["all"]
+    assert "server_config.ext-storage-path" in rows
 
 
 def configured(doc, run_id, sha, name, big):

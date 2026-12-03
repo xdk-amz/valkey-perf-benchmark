@@ -544,7 +544,7 @@ function panelConfig(rows) {
   const settings = pairs.flatMap((c) => { const [sa, sb] = scs(c); return [sa && keySettingsLine(sa, names, "A server"), sb && keySettingsLine(sb, names, "B server")]; });
   return [...settings, ...pairs.map((c) => {
     const fa = c.da && fingerprint(c.da.run), fb = c.db && fingerprint(c.db.run);
-    const ds = diffRows(c.da && cellLeaves(c.da, c.ca), c.db && cellLeaves(c.db, c.cb));
+    const ds = configDiffRows(c.da && cellLeaves(c.da, c.ca), c.db && cellLeaves(c.db, c.cb));
     const nd = ds.filter((x) => !x.same).length;
     const more = fa && fb ? fingerprintDiff(fa, fb, BUILD_ONLY).filter((k) => !scen.has(k)) : [];
     const head = `Config: ${nd ? `${nd} of ${ds.length} keys differ` : "the same"}${more.length ? `; setups also differ in ${more.map(fieldName).join(", ")}` : ""}` +
@@ -637,7 +637,7 @@ function header(setups) {
     const fa = fingerprint(p.a.run), fb = fingerprint(p.b.run);
     // the binary and its version follow the commit
     const diff = fingerprintDiff(fa, fb, BUILD_ONLY);
-    const rows = diffRows(fingerprintLeaves(fa), fingerprintLeaves(fb));
+    const rows = configDiffRows(fingerprintLeaves(fa), fingerprintLeaves(fb));
     return h("div", { class: "fprun" }, id("A", p.a, S.a), id("B", p.b, S.b),
       fingerprintLine(fa, "A Benchmark Fingerprint"), fingerprintLine(fb, "B Benchmark Fingerprint"),
       h("p", { class: "fp-match" }, diff.length
