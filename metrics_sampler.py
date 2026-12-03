@@ -36,15 +36,23 @@ TICK_FIELDS = ("sample_time", "elapsed_sec")
 SOCKET_TIMEOUT_SEC = 10
 
 
-def create_client(host: str, port: int, tls_kwargs: Dict[str, Any]) -> valkey.Valkey:
+def create_client(
+    host: str,
+    port: int,
+    tls_kwargs: Dict[str, Any],
+    password: Optional[str] = None,
+) -> valkey.Valkey:
     """Return a client whose INFO replies are the raw text the server sent."""
+    kwargs = dict(tls_kwargs)
+    if password:
+        kwargs["password"] = password
     client = valkey.Valkey(
         host=host,
         port=port,
         decode_responses=True,
         socket_timeout=SOCKET_TIMEOUT_SEC,
         socket_connect_timeout=SOCKET_TIMEOUT_SEC,
-        **tls_kwargs,
+        **kwargs,
     )
     client.set_response_callback("INFO", lambda response, **options: response)
     return client
@@ -719,6 +727,7 @@ class MetricsSampler:
         cpu_range: Optional[str] = None,
         server_local: Optional[bool] = None,
         start_delay: float = 0.0,
+        password: Optional[str] = None,
     ):
         """Initialize the sampler.
 
@@ -735,6 +744,7 @@ class MetricsSampler:
                 from host when None
             start_delay: seconds to wait before the first sample, so an inline
                 benchmark warmup is not sampled
+            password: the server's password, when it runs with one
         """
         self.host = host
         self.server_local = (
@@ -754,6 +764,7 @@ class MetricsSampler:
             )
         self.cpu_range = cpu_range
         self.start_delay = start_delay
+        self.password = password
 
         self._client: Optional[valkey.Valkey] = None
         self._sources: List[SampleSource] = []
@@ -771,7 +782,9 @@ class MetricsSampler:
 
     def start(self) -> None:
         """Start sampling on a background thread."""
-        self._client = create_client(self.host, self.port, self.tls_kwargs)
+        self._client = create_client(
+            self.host, self.port, self.tls_kwargs, self.password
+        )
         self._sources = self._build_sources()
         self._stop_event.clear()
         self._sampler_thread = threading.Thread(target=self._sample_loop, daemon=True)

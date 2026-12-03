@@ -1000,11 +1000,13 @@ def run_doc(
     id_parts: List[str] = (),
     key_names: Optional[Dict[str, Any]] = None,
     order: Optional[Dict[str, Any]] = None,
+    sampling: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """A vpb-result run file. facts["server_config"] is the settings every cell shares; each cell carries its
     config's id in configs and its own other settings. run_id None: new_run_id(id_parts). key_names: the config's
     declaration of the key names it writes itself (keynames.declaration). order: the run's ABA order
     (matrix_order), on the run of a run that ran ABA so a reader judges its reps by the order they ran in.
+    sampling: the per-second sampling of a run that was sampled, its sources and the CPU the sampler thread took.
     """
     run = {
         "id": run_id,
@@ -1029,6 +1031,8 @@ def run_doc(
     }
     if order:
         run["order"] = dict(order)
+    if sampling:
+        run["sampling"] = dict(sampling)
     doc = schema.finish({"schema": schema.SCHEMA, "run": run, "cells": cells_})
     if run_id is None:
         doc["run"]["id"] = new_run_id(doc["run"], id_parts)
@@ -1533,6 +1537,7 @@ def matrix_runs(
     server_cpus: Dict[str, Optional[str]],
     client_cpus: Optional[str],
     network: str,
+    sampling: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """The run files of a matrix run, one session: one per build and setup. A cell's io-threads, generator and
     TLS are run-level facts, so cells that differ in them are in different runs; the server settings a run's cells
@@ -1542,7 +1547,8 @@ def matrix_runs(
     server's build and CONFIG GET (run_rep). Reps of one cell made in the same rotation share a pair id; in an
     ABA run (manifest["order"] "aba") the reps of a cell take the ABA pair ids of their run order instead
     (sequence_pairs over window_order_slot, the anchor manifest["builds"][0]), and the run records its order.
-    server_cpus: cell id -> the server's CPUs; network: network_path() of the run.
+    server_cpus: cell id -> the server's CPUs; network: network_path() of the run; sampling: the run's per-second
+    sampling (sources and the sampler thread's CPU), None when it was not sampled.
     """
     h = harness()
     fam = family(cfg)
@@ -1680,6 +1686,7 @@ def matrix_runs(
                 id_parts=[fam, g["label"], g["sha"][:9]],
                 key_names=cfg.get("key_names"),
                 order=order,
+                sampling=sampling,
             )
         )
     return out

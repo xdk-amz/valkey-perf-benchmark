@@ -478,9 +478,10 @@ values every cell starts from.
   features it needs (Zipf, hot keys, random TTLs, per-request random data, one-stream read/write mixes, multi-key
   commands in cluster mode); a cell whose generator lacks one is rejected before anything runs.
 - `server_mode` is `CME` (a single node owning every slot) or `CMD`.
-- `test_name`, `port`, `server_args`, `server_args_since`, `gates` and `verdict` are run-level: every config of a
-  run has the same. `server_args_since` maps a `major.minor` server version to start args that only builds at or
-  past it get, read from each build's `--version`, so a version matrix with 7.2 builds still starts.
+- `test_name`, `port`, `server_args`, `server_args_since`, `gates`, `verdict` and `per_second_sampling` are
+  run-level: every config of a run has the same. `server_args_since` maps a `major.minor` server version to
+  start args that only builds at or past it get, read from each build's `--version`, so a version matrix with
+  7.2 builds still starts.
 - A set lists cells in run order with the run's `reps` and the `instance_shapes` the runner checks the hosts
   against.
 
@@ -490,6 +491,13 @@ window. Gates mark a rep invalid with its reason: every planned client connected
 host's CPUs above `max_generator_busy_pct`, error replies under `max_error_reply_pct`, no generator error; a run
 refuses to start when the median PING round trip exceeds `rtt_gate_ms`. A cell gets a verdict from 2 valid reps per
 build (`verdict` block); otherwise it is MISSING with the reasons.
+
+Each rep's measured window is sampled once a second as well, with the same `per_second_sampling`
+block the scenarios `benchmark.py` runs take (run-level, on with every source unless a config sets
+`false`), into `<run>/timeseries.jsonl`. The sampler covers the window only, never the preload or
+the warm-up, and its thread takes the highest CPU the host it samples from leaves free of the
+server's and the generators' ranges, which the run files record under `run.sampling`. It reads the
+server with valkey-py: a host without it runs unsampled.
 
 ```bash
 # loopback, one host

@@ -31,8 +31,9 @@ before the window. A rep:
 3. Start the generator on every generator host, each with its exact share
    of the connections. Read INFO at the window's two edges (timed on this
    host's clock) and each generator host's CPU counters at the same moments.
-4. Throughput is server-side: the change in commandstats calls (without this
-   runner's INFO) over the change in server_time_usec.
+4. Throughput is server-side: the change in commandstats calls (without the
+   commands this runner and its sampler send themselves) over the change in
+   server_time_usec.
 
 Gates, from the config's ``gates`` block, mark a rep invalid with its reason:
 every planned client connected at the window end; no generator host's CPUs
@@ -40,6 +41,11 @@ above ``max_generator_busy_pct`` busy; no generator error. Before the first
 rep the median PING round trip from every generator host must be at most
 ``rtt_gate_ms``, or the run refuses to start; a rep whose p50 latency is less
 than ``1 / rtt_flag_fraction`` round trips is flagged ``rtt_bound``.
+
+Unless a config turns it off with ``per_second_sampling``, every rep's measured window is also
+sampled once a second (``metrics_sampler.py``, the sampler ``benchmark.py`` runs), from the window's
+first INFO reading to its last and never during the preload or the load's warm-up, on a CPU neither
+the server nor the generators are pinned to.
 
 Results: ``<results-dir>/<run>/metrics.json`` (rows for the static dashboard
 and ``push_to_postgres.py``), ``vpb-runs/<run id>.json`` (the same reps as
@@ -53,7 +59,9 @@ the run to a JSON list of cell ids, or of ``{"id", "builds", "reps"}`` entries
 that also limit which builds and how many reps run in that cell. A file named
 STOP in the run directory stops the run between reps.
 
-Standard library only, so it runs on bench hosts with only Python 3.9.
+Standard library only, so it runs on bench hosts with only Python 3.9. The one exception is the
+per-second sampler, which reads the server with valkey-py: a host without it runs unsampled, which
+the runner logs and the run files say by carrying no sampling and no series.
 """
 
 import argparse
@@ -76,7 +84,19 @@ from typing import Any, Dict, List, Optional, Tuple
 import generators
 import vpb_result
 
-RUNNER_COMMANDS = ("info", "auth")
+try:  # the per-second sampler is the one part of this runner that is not standard library
+    from metrics_sampler import MetricsSampler, append_jsonl
+    from samplers import DEFAULT_SOURCES, SOURCES
+
+    SAMPLER_MISSING = None
+except ImportError as e:  # a host without valkey-py runs unsampled
+    MetricsSampler = None
+    DEFAULT_SOURCES, SOURCES = (), {}
+    SAMPLER_MISSING = str(e)
+
+# Commands this runner and its sampler send the server themselves, left out of the window's ops/s.
+RUNNER_COMMANDS = ("info", "auth", "latency|histogram", "config|get")
+TIMESERIES_FILENAME = "timeseries.jsonl"
 PASSWORD_ENV = "VPB_MATRIX_PASSWORD"
 DEFAULT_GATES = {
     "require_all_clients": True,
@@ -493,6 +513,21 @@ class Runner:
         self.rows = (
             json.loads(self.rows_path.read_text()) if self.rows_path.exists() else []
         )
+        # per-second sampling of each rep's measured window; absent means on with every source
+        self.sampling = cfg.get("per_second_sampling", True)
+        if self.sampling_on() and MetricsSampler is None:
+            logging.warning(
+                f"per-second sampling needs valkey-py, which this host does not "
+                f"have ({SAMPLER_MISSING}); the run is not sampled"
+            )
+        elif self.sampling_on():
+            # a source the sampler does not have would only surface mid-run, as a rep without samples
+            unknown = sorted(set(self.sampling_sources()) - set(SOURCES))
+            if unknown:
+                raise SystemExit(
+                    f"per_second_sampling names unknown source(s) {', '.join(unknown)}; "
+                    f"sources: {', '.join(sorted(SOURCES))}"
+                )
         self.recorded = load_recorded(getattr(args, "recorded", None) or [])
         self.plan = load_cell_plan(getattr(args, "cells_file", None))
         self.rtt_ms: Optional[float] = None
@@ -767,6 +802,113 @@ class Runner:
             )
         return self.build_facts[label], vpb_result.server_config(conf, keys)
 
+    # ---- per-second sampling
+    def sampling_on(self) -> bool:
+        """Whether this run samples the server every second through each rep's measured window."""
+        return self.sampling is True or isinstance(self.sampling, dict)
+
+    def sampling_options(self) -> Dict[str, Any]:
+        """The per_second_sampling object, empty when it is a bool."""
+        return self.sampling if isinstance(self.sampling, dict) else {}
+
+    def sampling_sources(self) -> Dict[str, Dict[str, Any]]:
+        """Source name to its options, every default source when the run names none."""
+        configured = self.sampling_options().get("sources")
+        return {
+            name: dict(options)
+            for name, options in (
+                configured or {name: {} for name in DEFAULT_SOURCES}
+            ).items()
+        }
+
+    def measured_cpu_ranges(self) -> List[str]:
+        """Every CPU range this run pins its server threads or its generators to."""
+        ranges = [self.cpus_for(c) for c in self.cells()] if self.layout else []
+        return [value for value in ranges + [self.args.generator_cpus] if value]
+
+    def sampler_cpu_range(self) -> Optional[str]:
+        """The CPU the sampler thread is pinned to, one for the whole run.
+
+        The config's own ``per_second_sampling.cpu_range`` wins. Otherwise the
+        sampler takes the highest CPU this host leaves free of every range the
+        run pins its server threads and its generators to, so its INFO, LATENCY
+        HISTOGRAM and /proc reads stay off a measured CPU; this is the rule
+        ``valkey_benchmark.ClientRunner._sampler_cpu_range`` follows. A run that
+        pins neither side, and one whose ranges cover every CPU this host has,
+        leave the thread unpinned. The ranges of a host this runner is not on
+        are counted too, which only narrows the choice.
+        """
+        explicit = self.sampling_options().get("cpu_range")
+        if explicit:
+            return explicit
+        taken: set = set()
+        for value in self.measured_cpu_ranges():
+            taken.update(cpu_list(value) or [])
+        if not taken:
+            return None
+        getaffinity = getattr(os, "sched_getaffinity", None)
+        host = getaffinity(0) if getaffinity else set(range(os.cpu_count() or 0))
+        free = sorted(set(host) - taken)
+        return str(free[-1]) if free else None
+
+    def sampling_record(self) -> Optional[Dict[str, Any]]:
+        """What the run files say about the sampling: the sources it read and the CPU its thread
+        took. None when the run is not sampled, so its reps carry no series either."""
+        if not self.sampling_on() or MetricsSampler is None:
+            return None
+        return {
+            "sources": sorted(self.sampling_sources()),
+            "cpu": self.sampler_cpu_range(),
+        }
+
+    def start_sampler(self, cell, label, sha, rep, slot):
+        """A sampler of this rep's measured window, started, or None when the run is not sampled.
+
+        Its rows carry the rep's identity under benchmark.py's own field names, so a reader can give
+        the rep of the run file its series. Sampling is observability: a failure is logged, never
+        raised, and the rep stands without it.
+        """
+        if not self.sampling_on() or MetricsSampler is None:
+            return None
+        try:
+            sampler = MetricsSampler(
+                host=self.target,
+                port=self.port,
+                password=self.password,
+                context={
+                    "commit": sha,
+                    "build": label,
+                    "scenario": cell["id"],
+                    "group": cell["group"],
+                    "run": rep + 1,
+                    "kind": getattr(self.args, "kind", "other"),
+                    "order_slot": slot,
+                    "order_rep": rep,
+                },
+                sources=self.sampling_sources(),
+                cpu_range=self.sampler_cpu_range(),
+                # this runner started the server itself, so the host sources
+                # (process_cpu, disk) describe it only when it started it here
+                server_local=self.server.local,
+            )
+            sampler.start()
+            return sampler
+        except Exception as e:  # noqa: BLE001 - sampling never fails a rep
+            logging.warning(
+                f"Per-second sampling disabled for {cell['id']} {label} r{rep + 1}: {e}"
+            )
+            return None
+
+    def stop_sampler(self, sampler) -> None:
+        """Stop a sampler and append its rows to the run's timeseries.jsonl."""
+        if sampler is None:
+            return
+        try:
+            sampler.stop()
+            append_jsonl(self.out / TIMESERIES_FILENAME, sampler.rows)
+        except Exception as e:  # noqa: BLE001 - the rep stands without its samples
+            logging.warning(f"Failed to finalize per-second samples: {e}")
+
     # ---- one rep
     def run_rep(self, cell, label, sha, binary, rep, slot) -> Dict[str, Any]:
         gen = generators.get(cell["generator"])
@@ -846,6 +988,9 @@ class Runner:
                 t.start()
             w0, w1 = cell["window"]
             time.sleep(max(0.0, t0 + w0 - time.time()))
+            # the measured window, and the only phase sampled: the sampler starts before the
+            # window's first reading and stops after its last
+            sampler = self.start_sampler(cell, label, sha, rep, slot)
             info0, cpu0 = self.info(ic), {
                 h.target: self.proc_stat(h) for h in self.gen_hosts
             }
@@ -853,6 +998,7 @@ class Runner:
             info1, cpu1 = self.info(ic), {
                 h.target: self.proc_stat(h) for h in self.gen_hosts
             }
+            self.stop_sampler(sampler)
             for t in threads_:
                 t.join()
             ic.close()
@@ -956,6 +1102,7 @@ class Runner:
                 vpb_result.loopback(self.target),
                 any(c["point"].get("tls") for c in cells),
             ),
+            sampling=self.sampling_record(),
         )
         paths = {vpb_result.write_run(self.out, d, merge=False) for d in docs}
         for stale in self.run_files - paths:

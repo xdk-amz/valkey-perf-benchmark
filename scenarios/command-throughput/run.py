@@ -47,6 +47,7 @@ RUN_FIELDS = (
     "server_args_since",
     "gates",
     "verdict",
+    "per_second_sampling",
 )
 DEFAULTS: Dict[str, Any] = {}
 FIELDS = set(PARAMETERS) | {"template"} | set(RUN_FIELDS)
@@ -506,6 +507,37 @@ def check(cfg: Dict[str, Any], where: str) -> None:
     for k in cfg:
         if k in PARAMETERS and PARAMETERS[k].get("scope") == "run":
             raise ValueError(f"{where}: {k} is a run setting; set it in the set file")
+    if "per_second_sampling" in cfg:
+        _check_sampling(cfg["per_second_sampling"], where)
+
+
+def _check_sampling(value: Any, where: str) -> None:
+    """``per_second_sampling``, the shape benchmark.py's configs take: true or false, or an object with
+    ``sources`` (source name to its options) and ``cpu_range``. The source names themselves are checked by
+    matrix_runner.py, which has the sampler; this module stays standard library only."""
+    if isinstance(value, bool):
+        return
+    if not isinstance(value, dict):
+        raise ValueError(f"{where}: per_second_sampling must be a boolean or an object")
+    unsupported = sorted(set(value) - {"sources", "cpu_range"})
+    if unsupported:
+        raise ValueError(
+            f"{where}: per_second_sampling does not support {', '.join(unsupported)}"
+        )
+    sources = value.get("sources", {})
+    if "sources" in value and (
+        not isinstance(sources, dict)
+        or not sources
+        or not all(isinstance(o, dict) for o in sources.values())
+    ):
+        raise ValueError(
+            f"{where}: per_second_sampling.sources must be a non-empty object "
+            "mapping source names to their options"
+        )
+    if "cpu_range" in value and not (
+        isinstance(value["cpu_range"], str) and value["cpu_range"]
+    ):
+        raise ValueError(f"{where}: per_second_sampling.cpu_range must be a CPU range")
 
 
 def vpb_cells(cfg: Dict[str, Any]) -> List[Dict[str, Any]]:

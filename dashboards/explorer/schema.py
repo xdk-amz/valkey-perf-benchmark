@@ -27,6 +27,7 @@ BUILD_KEYS = {"repo", "ref", "sha", "time", "version", "source_date_epoch"}
 ORDER_KEYS = {"scheme", "rounds"}
 ORDER_SCHEMES = ("aba",)
 HARNESS_KEYS = {"repo", "sha"}
+SAMPLING_KEYS = {"sources", "cpu"}
 CONFIG_KEYS = {"path", "inline"}
 HOST_KEYS = (
     "instance_type",
@@ -122,16 +123,39 @@ def _check_order(order: Any, name: str) -> List[str]:
     return errors
 
 
+def _check_sampling(sampling: Any, name: str) -> List[str]:
+    """run.sampling, the per-second sampling of a run whose reps carry series: the sources it read,
+    and the CPU its thread was pinned to (null when it ran unpinned)."""
+    if sampling is None:
+        return []
+    errors = _keys(sampling, SAMPLING_KEYS, f"{name} run.sampling")
+    if errors:
+        return errors
+    sources = sampling["sources"]
+    if (
+        not isinstance(sources, list)
+        or not sources
+        or not all(isinstance(s, str) and s for s in sources)
+    ):
+        errors.append(f"{name}: run.sampling.sources is not a list of source names")
+    if sampling["cpu"] is not None and not isinstance(sampling["cpu"], str):
+        errors.append(f"{name}: run.sampling.cpu is not a CPU range")
+    return errors
+
+
 def _check_run(run: Dict[str, Any], name: str) -> List[str]:
-    # order came after the other fields, and only a run that ran ABA records one; series_file is there only in a
-    # written file whose reps' series sit beside it (series_file.py)
+    # order and sampling came after the other fields, and only a run that ran ABA or was sampled has one;
+    # series_file is there only in a written file whose reps' series sit beside it (series_file.py)
     want = RUN_KEYS | {
-        k for k in ("order", "series_file") if isinstance(run, dict) and k in run
+        k
+        for k in ("order", "sampling", "series_file")
+        if isinstance(run, dict) and k in run
     }
     errors = _keys(run, want, f"{name} run")
     if errors:
         return errors
     errors += _check_order(run.get("order"), name)
+    errors += _check_sampling(run.get("sampling"), name)
     if "series_file" in run and run["series_file"] != series_file.file_name(
         str(run["id"])
     ):

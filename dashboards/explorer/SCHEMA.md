@@ -68,6 +68,7 @@ A field the run could not read is null.
 | `fingerprint.io_threads`, `fingerprint.cores` | Server io-threads and the number of server CPUs. |
 | `reproduce` | One command that reruns the run. A config renamed after its runs were published (`scripts/rename_cells.py`) keeps the name it had in the harness commit this command checks out, so the config file it names can differ from `configs[].inline.scenario_model.config`. |
 | `order` | The order the run's reps were made in, on a run that ran ABA (`--order aba`): `scheme` `"aba"` and `rounds`, its groups of B per cell (one group means every cell ran A B A, so a reader counts only a B rep with an A rep on both sides). Absent on any other run, and in files written before it. Not a fingerprint field. |
+| `sampling` | The per-second sampling of a run that was sampled: `sources` (`valkey_info`, `latency_histogram`, `process_cpu`, `disk`) and `cpu`, the CPU the sampler thread was pinned to, or null when it ran unpinned. Absent on a run with no `series`, and in files written before it. Not a fingerprint field. |
 | `series_file` | The file beside this one holding the reps' per-second series, `<run id>.series.json` (below). Absent in a run with no sampled rep, and in memory, where a run holds its series itself. Not a fingerprint field. |
 | `key_names` | The key names the run's config writes itself, from its `key_names` declaration: `prefixes` (each one or more segments ending in `:`, none naming an identifier such as `account:` or `id:`) and `index_digits` (the zero-padded index width, default 12), or null. The identifier scan passes a 12-digit number in this file only when its whole token is VPB's own key name or a declared prefix and an index of that width. Absent in files written before it. Not a fingerprint field. |
 
@@ -112,6 +113,14 @@ since `t0`, rising), `phases` (the `t` each phase's readings start at: `populate
 `after_populate`, `warmup`, `run`) and a value or null per `t` for each series below, in the
 sections the pages group them into. A run whose `per_second_sampling` is null was taken with
 sampling off and its reps carry no per-second series.
+
+A rep of a perf matrix run (`matrix_runner.py`) is sampled through its measured window alone, so
+its series is all `run`: the sampler starts before the window's first INFO reading and stops after
+its last, never during the preload or the load's warm-up. Its thread takes the CPU named by
+`run.sampling.cpu`: the config's own `per_second_sampling.cpu_range`, or else the highest CPU the
+host it samples from leaves free of every range the run pins its server threads and its generators
+to, so its own reads stay off a measured CPU. A run that pins neither side, and one whose ranges
+cover every CPU of that host, sample unpinned.
 
 ## Series file (`vpb-series`)
 
