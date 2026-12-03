@@ -1868,6 +1868,21 @@ def test_a_config_summary_says_the_config_and_the_build_header_the_args(tmp_path
         ["BUILD_TLS=no", False],
         ["BUILD_EXT_STORAGE=yes", False],
     ]
+    # the top of the page states both builds, each with its own args and only the differing one marked
+    top = harness(
+        "eval:compare",
+        {
+            "top": "(async () => { S = parseHash('#a=u-plain&b=t-tiering');"
+            " const { docs } = await compareState(); const parts = buildLineParts(setupsOf(docs));"
+            " return ['a', 'b'].map((k) => [parts[k].build.repo, parts[k].build.ref, parts[k].build.sha.slice(0, 7), parts[k].args]); })()"
+        },
+        *write(tmp_path, plain, tier, same),
+    )["top"]
+    assert [x[3] for x in top] == [
+        [["BUILD_TLS=no", False]],
+        [["BUILD_TLS=no", False], ["BUILD_EXT_STORAGE=yes", True]],
+    ]
+    assert all(repo and ref and len(sha) == 7 for repo, ref, sha, _ in top)
 
 
 def configured(doc, run_id, sha, name, big):

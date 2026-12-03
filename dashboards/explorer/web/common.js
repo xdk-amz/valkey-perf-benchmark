@@ -747,6 +747,12 @@ function buildArgMarks(fp, other) {
   const theirs = other ? new Map(buildArgsList(other).map((a) => [name(a), a])) : null;
   return buildArgsList(fp).map((a) => [a, !!theirs && theirs.get(name(a)) !== a]);
 }
+// a build's args as words, each one the other build does not pass the same way marked
+function buildArgsNodes(fp, other) {
+  const args = buildArgMarks(fp, other);
+  return args.length ? args.map(([a, differs], i) => [i ? " " : null, differs ? diffMark() : null, h("span", { class: "mono" }, a)])
+    : h("span", { class: "nr" }, "not recorded");
+}
 // the mark a differing value carries, for a reader and for a screen reader
 const diffMark = () => [h("span", { class: "mark", "aria-hidden": "true" }, "\u2260\u00a0"), h("span", { class: "sr" }, "differs: ")];
 // A table of key | A | B with the differing rows marked, and a toggle that hides the rest (on when any differ)

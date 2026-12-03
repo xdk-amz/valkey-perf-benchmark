@@ -614,18 +614,38 @@ const seriesLabel = (side) => {
 };
 // a run in the Single run view
 const runHref = (f, id) => `index.html#${new URLSearchParams({ s: f, run: id })}`;
+// The two builds the comparison is of, at the top of the page: each side's repository, ref, commit and the args
+// it was built with, the ones the other build does not pass the same way marked. One line a side, off the pair of
+// runs the page compares; the Fingerprint section states every pair of runs in full.
+function buildLineParts(setups) {
+  const pick = (k) => { const p = setups.find((x) => x.a && x.b) || setups.find((x) => x[k]); return p && p[k]; };
+  const a = pick("a"), b = pick("b");
+  if (!a || !b) return null;
+  const fa = fingerprint(a.run), fb = fingerprint(b.run);
+  const part = (doc, own, other) => ({ build: doc.run.build, fp: own, args: buildArgMarks(own, other) });
+  return { a: part(a, fa, fb), b: part(b, fb, fa) };
+}
+function buildLines(setups) {
+  const parts = buildLineParts(setups);
+  if (!parts) return null;
+  const line = (name, side, other) => {
+    const d = side.build;
+    return h("p", { class: "ids" }, `${name}: `, h("a", { href: `https://github.com/${d.repo}/tree/${d.ref}` }, `${d.repo} ${d.ref}`),
+      " · ", h("a", { href: `https://github.com/${d.repo}/commit/${d.sha}`, class: "mono" }, d.sha.slice(0, 7)),
+      " · build args ", buildArgsNodes(side.fp, other.fp));
+  };
+  return h("div", { class: "builds" }, line("A", parts.a, parts.b), line("B", parts.b, parts.a));
+}
 // each setup both series ran on: the two runs' identity and fingerprints, and the fields they differ in, A against
 // B in a fold
 function header(setups) {
   // each build arg is its own word, and the ones the other build does not pass the same way carry the mark
   const id = (name, doc, sd, otherFp) => {
     const b = doc.run.build;
-    const args = buildArgMarks(fingerprint(doc.run), otherFp);
     return h("p", { class: "ids" }, `${name}: `, h("a", { href: `https://github.com/${b.repo}/tree/${b.ref}` }, `${b.repo} ${b.ref}`), " ",
       h("a", { href: `https://github.com/${b.repo}/commit/${b.sha}`, class: "mono" }, b.sha.slice(0, 9)),
       sd.sl ? ` · ${sliceOf(sd.f).label(sd.sl)}` : "", " · run ", h("a", { href: runHref(sd.f, doc.run.id), target: "_self", class: "mono" }, doc.run.id),
-      " · build args ", args.length ? args.map(([a, differs], i) => [i ? " " : null, differs ? diffMark() : null, h("span", { class: "mono" }, a)])
-        : h("span", { class: "nr" }, "not recorded"));
+      " · build args ", buildArgsNodes(fingerprint(doc.run), otherFp));
   };
   // a differing slice is named once; a scenario without slices has none to name
   const sl = sliceOf(S.a.f) || sliceOf(S.b.f);
@@ -852,6 +872,7 @@ async function render() {
   out.replaceChildren(...[h("section", { class: "block", id: "summary" },
     h("h2", { class: "run-title" }, `${seriesLabel(S.a)} vs ${seriesLabel(S.b)}`),
     noticeBlock(notes),
+    buildLines(setups),
     tabBar(S.m, (tab) => { S.m = tab; S.bar = [null, null]; S.cell = ""; commit(); })),
     tally(cells, m), panels(cells, m), notOnBoth(cells),
     h("section", { class: "block", id: "fingerprint" }, h("h2", {}, "Fingerprint"), header(setups))].filter(Boolean));
