@@ -4,14 +4,16 @@
 |---|---|
 | rep | One measurement of a cell. |
 | cell | One config of a scenario (`mixed-rw` `zipf80-v5120-tiering`) on given hardware, branch and commit, with its reps. |
-| run | The cells run for a scenario on the same hardware, branch, commit and session. One file. |
+| run | The cells run for a scenario on the same host pair, branch, commit and session. One file. |
 | session | One sitting of the harness: a `scenario.py` or `benchmark.py` invocation, or a matrix run. |
 
 One file per run. What every cell of the run shares is the run's: the build, the
-hosts, the load generator, network path, pinning, io-threads, the harness commit,
-the scenario and the server settings every cell has with one value. What a cell
-has of its own is the cell's: its scenario config, its other server settings, its
-keyspace, value size and clients. In a same-host A/B the two builds are two runs,
+hosts, the load generator, network path, the harness commit, the scenario, the
+server settings every cell has with one value, and the io-threads, pinning and
+cores every cell has with one value. What a cell has of its own is the cell's:
+its scenario config, its other server settings, its own io-threads, pinning and
+cores when the run's cells differ in them (a perf matrix sweeps io-threads in one
+session), its keyspace, value size and clients. In a same-host A/B the two builds are two runs,
 two files, whose reps share pair ids. `vpb_result.py` writes them,
 `<results>/<commit or build label>/vpb-runs/<run id>.json`; each write of a
 session joins the run file of its build there.
@@ -64,8 +66,8 @@ A field the run could not read is null.
 | `fingerprint.server_config` | The server settings every cell has with one value: `CONFIG GET` of the performance settings and every setting the run set; secrets, paths and addresses are never asked for. |
 | `fingerprint.load_generator` | The load generator's `--version`. |
 | `fingerprint.network_path` | `loopback`, `same host, non-loopback address` or `network, separate hosts`, with `, TLS` when on. |
-| `fingerprint.pinning` | CPUs the server and the client ran on. |
-| `fingerprint.io_threads`, `fingerprint.cores` | Server io-threads and the number of server CPUs. |
+| `fingerprint.pinning` | CPUs the server and the client ran on, the value every cell has; null when the run's cells differ in it, as for io-threads. |
+| `fingerprint.io_threads`, `fingerprint.cores` | Server io-threads and the number of server CPUs, the value every cell has; null when the run's cells differ in it, and then each cell's `setup` carries its own. |
 | `reproduce` | One command that reruns the run. A config renamed after its runs were published (`scripts/rename_cells.py`) keeps the name it had in the harness commit this command checks out, so the config file it names can differ from `configs[].inline.scenario_model.config`. |
 | `order` | The order the run's reps were made in, on a run that ran ABA (`--order aba`): `scheme` `"aba"` and `rounds`, its groups of B per cell (one group means every cell ran A B A, so a reader counts only a B rep with an A rep on both sides). Absent on any other run, and in files written before it. Not a fingerprint field. |
 | `sampling` | The per-second sampling of a run that was sampled: `sources` (`valkey_info`, `latency_histogram`, `process_cpu`, `disk`) and `cpu`, the CPU the sampler thread was pinned to, or null when it ran unpinned. Absent on a run with no `series`, and in files written before it. Not a fingerprint field. |
@@ -103,6 +105,7 @@ A field the run could not read is null.
 | `keyspace` | The keys the cell works on, from its config; null when the config does not say. |
 | `config` | The id of the cell's scenario config in `run.configs`. Two cells of one id compare only when they name the same config; a variant (`base`) is meant to differ from its base. |
 | `server_config` | The cell's server settings that not every cell of the run has with one value (`{}` when none). With `run.fingerprint.server_config` they are the cell's whole server config. |
+| `setup` | Optional: the cell's own `io_threads`, `pinning` and `cores`, the ones not every cell of the run has with one value. With `run.fingerprint` they are the cell's whole setup. Absent on a cell that shares all three, and in files written before it. |
 | `metrics` | Every metric a valid rep measured: `median`, `min`, `max` and `cv` of its valid reps. |
 | `reps` | Every rep: `rep` (1, 2, ...), `pair` (shared by the reps of builds made back to back on one host pair, else null: `matrix_runner.py` sets it per rotation, or per ABA group as `<cell>.<group>` when it ran ABA, `benchmark.py` from `--pair-id`, `scenario.py` per ABA group as `<base>.<group>`), `t` (start time), `ok`, `why` when `ok` is false, each metric's value and, when the server was sampled (`per_second_sampling`), `series` and the optional `series_match`. |
 | `missing` | Why no rep is valid; null when `metrics` has any. |
@@ -279,8 +282,9 @@ A file written before December 2026 names `reps` `runs`. `check`, `build`,
 
 `fingerprint-fields.json` (`vpb-fingerprint-fields/4`, fingerprint v6)
 names every field and its path in `run`: the build, the scenario, the server
-settings every cell shares, io-threads, load generator, network path, pinning,
-cores, every host fact of the server and the client, and the harness commit. The
+settings every cell shares, the io-threads, pinning and cores every cell
+shares, load generator, network path, every host fact of the server and the
+client, and the harness commit. The
 hash is sha256 over the canonical JSON (keys sorted, no whitespace, UTF-8) of
 `{field: value}` over every field, null included. Two sessions on one
 fingerprint are two runs; their ids differ in the 8 hex the session adds.
@@ -292,7 +296,7 @@ fingerprint are two runs; their ids differ in the 8 hex the session adds.
 | `data/<data set directory>/<run id>.json` | One run. `official-ci/`, `curated/<owner>/`, `community/`, `fork/<owner>/<repo>/`, or the published data set's name. |
 | `data/<data set directory>/<run id>.series.json` | That run's per-second series, when its reps have any (`vpb-series`, above). |
 | `metrics.json` | `{"schema": "vpb-metrics", "metrics": {<id>: {"name", "unit", "better", "bar"}}}`, every metric the runs use. |
-| `data/redirects.json` | `{"schema": "vpb-redirects", "runs": {<old run id>: {"run": <run id>, "cell": <cell id or null>}}}`: where each run id no longer published went when its files joined into one run (`scripts/convert_runs.py`), and for a one-cell file its cell. The pages open the run, and its cell. |
+| `data/redirects.json` | `{"schema": "vpb-redirects", "runs": {<old run id>: {"run": <run id>, "cell": <cell id or null>}}}`: where each run id no longer published went when its files joined into one run (`scripts/convert_runs.py`, `scripts/regroup_runs.py`), and for a one-cell file its cell. The pages open the run, and its cell. |
 
 | Metric | Name | Unit | Worse | Bar |
 |---|---|---|---|---|

@@ -319,7 +319,7 @@ function renderCell(run, cell) {
     h("h2", { style: "margin-top: 12px", tabindex: "-1", class: "cell-title", "data-ui": "Cell Title" }, [cell.row, shapeLabel(cell.shape), sec.head ? `${sec.head}: ${MIX_LABEL[cell.mix] || cell.mix}` : sec.title].filter(Boolean).join(" · ")),
     h("dl", { class: "kv", "data-ui": "Cell Facts" }, [
       ["Scenario", S.s], ["Run", r.id], ["Branch", `${r.build.repo} ${r.build.ref}`], ["Commit", r.build.sha],
-      ["Mix id", c.mix], ["Pipeline", c.pipeline], ["Clients", c.clients], ["io-threads", fp.io_threads ?? "not recorded"],
+      ["Mix id", c.mix], ["Pipeline", c.pipeline], ["Clients", c.clients], ["io-threads", cellSetup(r, c).io_threads ?? "not recorded"],
       ["Server", fp.server.instance_type || "not recorded"], ["Client host", fp.client.instance_type || "not recorded"],
       ["Cell id", c.id], ["Command sent", c.command_line || "not recorded"],
       ["Harness", `${r.harness.repo} ${r.harness.sha || "not recorded"}`], ["Data set", r.data_set],

@@ -64,9 +64,11 @@ const shapeOrder = (a, b) => {
 const mixOrder = (a, b) => { const i = MIX_ORDER.indexOf(a), j = MIX_ORDER.indexOf(b); return (i < 0 ? 99 : i) - (j < 0 ? 99 : j) || a.localeCompare(b); };
 // throughput first, then latency, then memory; client ops/s only when the server-side rate is absent
 const METRIC_ORDER = ["server_ops", "ops", "p50_ms", "p99_ms", "p999_ms", "bytes_per_key"];
-// fields that can vary inside one run besides command, shape and mix; they extend the row label
-// (io-threads, cores and hardware are run-level, in the run's fingerprint)
+// fields that can vary inside one run besides command, shape and mix; they extend the row label. A cell's
+// io-threads is its own (cells[].setup) only in a run whose cells differ in it, which is where the row has to
+// say it; the hardware is run-level, in the run's fingerprint
 const ROW_DIMS = [
+  ["io_threads", "io-threads", (c) => (c.setup || {}).io_threads],
   ["pipeline", "pipeline", (c) => c.pipeline],
   ["clients", "clients", (c) => c.clients],
 ];
@@ -829,6 +831,13 @@ function fingerprintDiff(a, b, ignore) {
 // The server config a cell ran under: the settings every cell of the run shares (fingerprint.server_config) with
 // the cell's own (server_config) over them. The config table is where a reader compares them.
 const serverConfig = (run, cell) => ({ ...((run.fingerprint && run.fingerprint.server_config) || {}), ...((cell && cell.server_config) || {}) });
+// The setup a cell ran on, the same way: io-threads, pinning and cores from the run, with the cell's own
+// (setup) over them. One matrix session sweeps io-threads, so its cells differ in all three.
+const SETUP_KEYS = ["io_threads", "pinning", "cores"];
+const cellSetup = (run, cell) => {
+  const fp = run.fingerprint || {}, own = (cell && cell.setup) || {};
+  return Object.fromEntries(SETUP_KEYS.map((k) => [k, own[k] !== undefined ? own[k] : fp[k]]));
+};
 // a cell's scenario config, {path, inline}, from its run's configs
 const cellConfig = (run, cell) => (run.configs || {})[cell.config] || { path: null, inline: null };
 

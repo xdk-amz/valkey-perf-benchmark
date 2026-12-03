@@ -1078,6 +1078,61 @@ def as_build(doc, run_id, sha, factor, **client):
     return schema.finish(d)
 
 
+def swept(doc, run_id, at, factor=1.0, sha=None):
+    """A matrix session's run: one file whose cells ran at several io-threads values, so each carries its own
+    setup and the run's io-threads, pinning and cores are null."""
+    d = scaled(doc, run_id, {"ops": factor})
+    if sha:
+        d["run"]["build"].update(sha=sha, ref="9.2.0")
+    fp = d["run"]["fingerprint"]
+    for i, c in enumerate(d["cells"]):
+        n = at[i % len(at)]
+        c["setup"] = {
+            "io_threads": n,
+            "pinning": f"server CPUs 0-{n - 1}, client CPUs 16-31",
+            "cores": n,
+        }
+        c["server_config"] = dict(c["server_config"], **{"io-threads": str(n)})
+    fp["server_config"] = {
+        k: v for k, v in (fp["server_config"] or {}).items() if k != "io-threads"
+    }
+    for k in cells.SETUP_KEYS:
+        fp[k] = None
+    return schema.finish(d)
+
+
+@node
+def test_compare_pairs_every_cell_of_a_matrix_session_and_says_its_io_threads(tmp_path):
+    """One run per build holding every io-threads value: a Compare link of the two pairs all of their cells."""
+    ci = load(CI1)
+    a = swept(ci, "matrix-a", (1, 9))
+    b = swept(ci, "matrix-b", (1, 9), factor=1.5, sha="e" * 40)
+    got = harness("compare", {"x": "#a=matrix-a&b=matrix-b"}, *write(tmp_path, a, b))[
+        "x"
+    ]
+    assert got["matched"] == len(ci["cells"])  # every cell, not one io-threads value's
+    assert got["counts"] == {
+        "fail": 0,
+        "pass": 0,
+        "exceed": len(ci["cells"]),
+        "few": 0,
+        "noisy": 0,
+        "nodata": 0,
+        "notOnBoth": 0,
+    }
+    # each row says the io-threads its cell ran at, which the run can no longer say for all of them
+    assert sorted({r.split(" · ")[1] for r in got["rows"]}) == [
+        "io-threads 1",
+        "io-threads 9",
+    ]
+    assert got["diff"] == []  # one setup: the fingerprints differ only in the build
+    # and the run's own page tells its cells apart by it, so none of them is averaged with another
+    files = write(tmp_path, a, b)
+    one = harness("single-run", {"x": f"#s=continuous&run=matrix-a&m=ops"}, *files)["x"]
+    assert one["cells"] == len(ci["cells"])
+    assert all("io-threads" in row for row, *_ in one["values"])
+
+
 def split_run(doc, run_id, keep, **client):
     """The cells keep() picks, as their own run on another client."""
     d = copy.deepcopy(doc)

@@ -254,6 +254,33 @@ def _check_series(s: Any, where: str, split: bool = False) -> List[str]:
     return errors
 
 
+def _check_setup(setup: Any, where: str) -> List[str]:
+    """A cell's setup, the setup facts its run's cells do not all share: any of io_threads, pinning and cores,
+    each of the type the run's fingerprint gives it. Absent on a cell that shares every one of them.
+    """
+    if setup is None:
+        return []
+    if not isinstance(setup, dict) or not setup:
+        return [f"{where}: setup is not the cell's own setup facts"]
+    errors = []
+    for k in setup:
+        if k not in cells.SETUP_KEYS:
+            errors.append(
+                f"{where}: setup {k} is not one of {', '.join(cells.SETUP_KEYS)}"
+            )
+    for k in ("io_threads", "cores"):
+        v = setup.get(k)
+        if (
+            k in setup
+            and v is not None
+            and (not isinstance(v, int) or isinstance(v, bool))
+        ):
+            errors.append(f"{where}: setup.{k} is not an integer")
+    if "pinning" in setup and not isinstance(setup["pinning"], (str, type(None))):
+        errors.append(f"{where}: setup.pinning is not CPUs")
+    return errors
+
+
 def _check_cell(
     c: Dict[str, Any], where: str, metrics: Dict[str, Any], split: bool = False
 ) -> List[str]:
@@ -275,6 +302,7 @@ def _check_cell(
         errors.append(f"{where}: keyspace is not an integer")
     if not isinstance(c["server_config"], dict):
         errors.append(f"{where}: server_config is not an object")
+    errors += _check_setup(c.get("setup"), where)
     if not isinstance(c["reps"], list) or not c["reps"]:
         return errors + [f"{where}: no reps"]
     reps = set()
@@ -379,6 +407,21 @@ def _check_grouping(doc: Dict[str, Any], name: str) -> List[str]:
     if shared != want or any(c["server_config"] != o for c, o in zip(cs, own)):
         errors.append(
             f"{name}: run.fingerprint.server_config is not exactly the settings every cell has with one value"
+        )
+    setups = [
+        {
+            **{k: run["fingerprint"][k] for k in cells.SETUP_KEYS},
+            **(c.get("setup") or {}),
+        }
+        for c in cs
+    ]
+    want_setup, own_setup = cells.split_setup(setups)
+    if any(run["fingerprint"][k] != want_setup.get(k) for k in cells.SETUP_KEYS) or any(
+        (c.get("setup") or {}) != o for c, o in zip(cs, own_setup)
+    ):
+        errors.append(
+            f"{name}: run.fingerprint {', '.join(cells.SETUP_KEYS)} are not exactly the setup facts every "
+            "cell has with one value"
         )
     return errors
 

@@ -739,12 +739,17 @@ def with_server_facts(facts: Dict[str, Any], entry: Dict[str, Any]) -> Dict[str,
     host = dict(entry["host"])
     if host.get("instance_type") is None:
         host["instance_type"] = facts["server_host"].get("instance_type")
-    return dict(
-        facts,
-        server_host=host,
-        server_cpus=entry["cpus"] or facts.get("server_cpus"),
-        build_info=b,
-    )
+    cpus = entry["cpus"] or facts.get("server_cpus")
+    out = dict(facts, server_host=host, server_cpus=cpus, build_info=b)
+    if facts.get("setup") is not None and cpus != facts.get("server_cpus"):
+        # the entry names the CPUs the server really ran on, so the pinning and cores the run's cells share
+        # follow them; one the cells do not share is null here and each cell's own, and stays as it is
+        fresh = setup_of(out)
+        out["setup"] = {
+            k: fresh[k] if v is not None and k in ("pinning", "cores") else v
+            for k, v in facts["setup"].items()
+        }
+    return out
 
 
 def local_info(port: int, host: str = "127.0.0.1") -> Dict[str, str]:
@@ -992,9 +997,21 @@ def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9.]+", "-", str(text).lower()).strip("-.") or "x"
 
 
+def setup_of(facts: Dict[str, Any]) -> Dict[str, Any]:
+    """A cell's setup facts (cells.SETUP_KEYS) from the facts it was measured with."""
+    return {
+        "io_threads": facts.get("io_threads"),
+        "pinning": pinning(facts.get("server_cpus"), facts.get("client_cpus")),
+        "cores": cpu_count(facts.get("server_cpus")),
+    }
+
+
 def fingerprint_of(facts: Dict[str, Any]) -> Dict[str, Any]:
-    """The run-level fingerprint object (its hash is set by schema.finish)."""
+    """The run-level fingerprint object (its hash is set by schema.finish). facts["setup"], when given, is the
+    setup facts every cell has with one value (cells.split_setup); each other cell carries its own.
+    """
     b = facts["build_info"]
+    setup = facts["setup"] if facts.get("setup") is not None else setup_of(facts)
     return {
         "hash": None,
         "build": {k: b.get(k) for k in schema.BUILD_FACT_KEYS},
@@ -1003,9 +1020,9 @@ def fingerprint_of(facts: Dict[str, Any]) -> Dict[str, Any]:
         "server_config": facts["server_config"],
         "load_generator": facts["load_generator"],
         "network_path": facts["network_path"],
-        "pinning": pinning(facts.get("server_cpus"), facts.get("client_cpus")),
-        "io_threads": facts.get("io_threads"),
-        "cores": cpu_count(facts.get("server_cpus")),
+        "pinning": setup.get("pinning"),
+        "io_threads": setup.get("io_threads"),
+        "cores": setup.get("cores"),
     }
 
 
@@ -1116,11 +1133,18 @@ def merge_key_names(a: Optional[Dict[str, Any]], b: Optional[Dict[str, Any]]):
     return dict(a, prefixes=list(dict.fromkeys(a["prefixes"] + b["prefixes"])))
 
 
+# the fingerprint fields that split between a run and its cells, so two writes that differ only in them are
+# still one run: the server settings, and the setup facts a session can set per cell (cells.SETUP_KEYS, named
+# cpu_pinning in the fingerprint spec)
+PER_CELL_FIELDS = ("server_config", "io_threads", "cores", "cpu_pinning")
+
+
 def group_key(run: Dict[str, Any]) -> str:
-    """What makes two writes one run: the data set, the session and every fingerprint field but the server
-    settings, which split between the run and its cells."""
+    """What makes two writes one run: the data set, the session and every fingerprint field but the ones that
+    split between the run and its cells (PER_CELL_FIELDS)."""
     f = fingerprint.fields(run)
-    f.pop("server_config")
+    for k in PER_CELL_FIELDS:
+        f.pop(k, None)
     return fingerprint.canonical(
         {"fields": f, "session": run["session"], "data_set": run["data_set"]}
     )
@@ -1131,20 +1155,35 @@ def canonical_order(run: Dict[str, Any]) -> str:
     return fingerprint.canonical(run.get("order") or None)
 
 
+def cell_setup(run: Dict[str, Any], cell: Dict[str, Any]) -> Dict[str, Any]:
+    """A cell's whole setup: its run's facts, with the cell's own over them."""
+    return {
+        **{k: run["fingerprint"][k] for k in cells.SETUP_KEYS},
+        **(cell.get("setup") or {}),
+    }
+
+
 def regroup(docs: List[Dict[str, Any]]) -> Dict[str, Any]:
     """One run file of several writes of one run (group_key): every cell once, the reps of a cell in more than one
-    joined, the run's server settings the ones every cell has with one value and each cell's own the rest, the
-    order they all ran in. One write keeps its id, several take new_run_id."""
+    joined, the run's server settings and setup facts the ones every cell has with one value and each cell's own
+    the rest, the order they all ran in. One write keeps its id, several take new_run_id.
+    """
     docs = sorted(docs, key=lambda d: d["run"]["started"] or "")
     if len({group_key(d["run"]) for d in docs}) != 1:
         raise ValueError("regroup: the writes are not of one run")
     if len({canonical_order(d["run"]) for d in docs}) != 1:
         raise ValueError("regroup: the writes ran in different orders")
     seen: Dict[str, str] = {}
+    setups: Dict[str, Dict[str, Any]] = {}
     for d in docs:
         for c in d["cells"]:
             if seen.setdefault(c["id"], c["config"]) != c["config"]:
                 raise ValueError(f"regroup: cell {c['id']} ran under two configs")
+            # one cell measured on two setups (a CI run at io-threads 1 and at 9) is two runs, not one cell's
+            # reps: a run holds every cell once
+            eff = cell_setup(d["run"], c)
+            if setups.setdefault(c["id"], eff) != eff:
+                raise ValueError(f"regroup: cell {c['id']} ran on two setups")
     merged: List[Dict[str, Any]] = []
     for d in docs:
         shared = d["run"]["fingerprint"]["server_config"]
@@ -1155,10 +1194,18 @@ def regroup(docs: List[Dict[str, Any]]) -> Dict[str, Any]:
                 if shared is None and not c["server_config"]
                 else {**(shared or {}), **c["server_config"]}
             )
+            # every cell carries its whole setup while the writes merge; split again below
+            c["setup"] = cell_setup(d["run"], c)
         merged = cells.merge_cells(merged, own)
     shared, own = cells.split_server_config([c["server_config"] for c in merged])
     for c, o in zip(merged, own):
         c["server_config"] = o
+    setup, own_setup = cells.split_setup([c["setup"] for c in merged])
+    for c, o in zip(merged, own_setup):
+        if o:
+            c["setup"] = o
+        else:
+            c.pop("setup", None)
     run = copy.deepcopy(docs[0]["run"])
     for d in docs[1:]:
         r = d["run"]
@@ -1170,6 +1217,8 @@ def regroup(docs: List[Dict[str, Any]]) -> Dict[str, Any]:
     run["started"] = min(times) if times else None
     run["finished"] = max(ends) if ends else None
     run["fingerprint"]["server_config"] = shared
+    for k in cells.SETUP_KEYS:
+        run["fingerprint"][k] = setup.get(k)
     doc = schema.finish({"schema": schema.SCHEMA, "run": run, "cells": merged})
     if len(docs) > 1:
         b = run["build"]
@@ -1199,6 +1248,9 @@ def facts_of(run: Dict[str, Any]) -> Dict[str, Any]:
         "load_generator": fp["load_generator"],
         "network_path": fp["network_path"],
         "io_threads": fp["io_threads"],
+        # the setup facts the run's cells share, read back as they stand: a run whose cells differ in one of
+        # them has it null here and in each cell's own setup
+        "setup": {k: fp[k] for k in cells.SETUP_KEYS},
     }
 
 
@@ -1586,9 +1638,9 @@ def matrix_runs(
     network: str,
     sampling: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """The run files of a matrix run, one session: one per build and setup. A cell's io-threads, generator and
-    TLS are run-level facts, so cells that differ in them are in different runs; the server settings a run's cells
-    do not all share are each cell's own.
+    """The run files of a matrix run, one session: one per build, holding every cell that build ran. The server
+    settings and the setup facts (io-threads, pinning, cores) a run's cells do not all share are each cell's own;
+    a cell's generator and TLS are run-level facts, so cells that differ in them are in different runs.
 
     manifest["vpb_hosts"] holds the server's and each generator host's facts (preflight), and each rep row its
     server's build and CONFIG GET (run_rep). Reps of one cell made in the same rotation share a pair id; in an
@@ -1647,6 +1699,9 @@ def matrix_runs(
             keyspace=spec["point"].get("keys"),
             config=config_id,
             server_config=conf,
+            setup=setup_of(
+                facts
+            ),  # its whole setup; split below into the run's and the cell's own
             metrics={},
             missing=None,
         )
@@ -1672,9 +1727,18 @@ def matrix_runs(
             )
             for r in sorted(reps, key=lambda r: r["run"])
         ]
+        # one run per build and setup, the server settings and the per-cell setup facts left out of the key:
+        # they split between the run and its cells, so a build's cells are one run however they differ in them
         key = (
             label,
-            json.dumps(dict(fingerprint_of(facts), server_config=None), sort_keys=True),
+            json.dumps(
+                dict(
+                    fingerprint_of(facts),
+                    server_config=None,
+                    **dict.fromkeys(cells.SETUP_KEYS),
+                ),
+                sort_keys=True,
+            ),
         )
         g = runs.setdefault(
             key,
@@ -1702,7 +1766,13 @@ def matrix_runs(
         )
         for c, o in zip(g["cells"], own):
             c["server_config"] = o
-        g["facts"] = dict(g["facts"], server_config=shared)
+        setup, own_setup = cells.split_setup([c["setup"] for c in g["cells"]])
+        for c, o in zip(g["cells"], own_setup):
+            if o:
+                c["setup"] = o
+            else:
+                c.pop("setup", None)
+        g["facts"] = dict(g["facts"], server_config=shared, setup=setup)
         reproduce = (
             f"git clone https://github.com/{h['repo']} vpb && cd vpb && git checkout {h['sha'] or '<harness commit>'}"
             f" && git clone https://github.com/{g['repo']} ../valkey && git -C ../valkey checkout {g['sha']}"
@@ -1810,9 +1880,15 @@ def write_run(results_dir: Path, doc: Dict[str, Any], merge: bool = True) -> Pat
                 continue
             try:
                 doc, old_path = regroup([old, doc]), f
-            except ValueError as e:  # a cell id under another config: its own run file
+            except (
+                ValueError
+            ) as e:  # a cell id under another config or setup: its own run file
                 logging.warning(f"vpb-result: {e}, written apart")
-                doc["run"]["id"] = f"{doc['run']['id']}-{doc['cells'][0]['config'][:6]}"
+                # another setup is another fingerprint, so only a run of the same one needs the config in its id
+                if (folder / f"{doc['run']['id']}.json").exists():
+                    doc["run"][
+                        "id"
+                    ] = f"{doc['run']['id']}-{doc['cells'][0]['config'][:6]}"
             break
     path = folder / f"{doc['run']['id']}.json"
     _dump(path, doc)

@@ -473,7 +473,7 @@
   },
   "Cell Facts": {
    "purpose": "What the cell ran, so its numbers can be read in context.",
-   "fields": "cells[] {id, mix, pipeline, clients, command_line}, run {id, data_set, build, harness, fingerprint}",
+   "fields": "cells[] {id, mix, pipeline, clients, command_line, setup}, run {id, data_set, build, harness, fingerprint}",
    "format": "a list: Scenario, Run, Branch, Commit, Mix id, Pipeline, Clients, io-threads, Server, Client host, Cell id, Command sent, Harness, Data set; on Compare, Scenario, A, B and Command sent",
    "hidden": "with the cell view",
    "pages": ["Single run", "Compare"]

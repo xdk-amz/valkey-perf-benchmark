@@ -18,7 +18,7 @@ import pytest
 import benchmark
 import matrix_runner
 import vpb_result
-from dashboards.explorer import cells, fingerprint, idscan, schema
+from dashboards.explorer import cells, cli, fingerprint, idscan, schema
 from process_metrics import MetricsProcessor
 from scenarios import lib
 
@@ -284,7 +284,13 @@ def matrix_docs(
     checkout=CHECKOUT,
     repository=None,
     ref=None,
+    cpus_per_io_thread=False,
+    per_io_thread_runs=False,
 ):
+    """The run files of one matrix session. cpus_per_io_thread: the server takes a CPU per io thread, as a
+    matrix run does, so the pinning and cores follow a cell's io-threads. per_io_thread_runs: write the
+    session's cells in one call per io-threads value, the files published data was split into.
+    """
     cfg = matrix_runner.load("command-throughput", "@iot4-p1")
     cells_ = [c for g in cfg["test_groups"] for c in g["scenarios"]]
     for c, n in zip(cells_, io_threads or []):
@@ -324,10 +330,20 @@ def matrix_docs(
         ]
         manifest["order"], manifest["aba_rounds"] = "aba", aba_rounds
         manifest["builds"] = [{"label": label, "sha": sha} for label, sha in BUILDS]
-    docs = vpb_result.matrix_runs(cfg, cells_, rows, manifest, data_set="community",
-                                  repository=repository, ref=ref,
-                                  server_cpus={c["id"]: "1-6" for c in cells_}, client_cpus="16-31",
-                                  network="network, separate hosts")  # fmt: skip
+    server_cpus = {
+        c["id"]: f"0-{c['io_threads'] - 1}" if cpus_per_io_thread else "1-6"
+        for c in cells_
+    }
+    write = lambda cs: vpb_result.matrix_runs(  # noqa: E731
+        cfg, cs, [r for r in rows if r["scenario_id"] in {c["id"] for c in cs}],
+        manifest, data_set="community", repository=repository, ref=ref,
+        server_cpus=server_cpus, client_cpus="16-31",
+        network="network, separate hosts")  # fmt: skip
+    if not per_io_thread_runs:
+        return write(cells_), cells_
+    docs = []
+    for n in sorted({c["io_threads"] for c in cells_}):
+        docs += write([c for c in cells_ if c["io_threads"] == n])
     return docs, cells_
 
 
@@ -377,13 +393,87 @@ def test_matrix_run_writes_one_file_per_build_and_fingerprint():
     )
 
 
-def test_matrix_cells_with_other_io_threads_are_other_runs():
-    docs, cells_ = matrix_docs(io_threads=[4, 4, 8] + [4] * 20)
-    assert len(docs) == 4
-    eight = [d for d in docs if d["run"]["fingerprint"]["io_threads"] == 8]
-    assert len(eight) == 2 and all(
-        [c["id"] for c in d["cells"]] == [cells_[2]["id"]] for d in eight
+def test_a_matrix_session_is_one_run_per_build_whatever_its_cells_io_threads():
+    # the sweep a perf matrix runs: a cell's io-threads, and the server CPUs that follow them, are its own
+    docs, cells_ = matrix_docs(io_threads=[4, 4, 8] + [4] * 20, cpus_per_io_thread=True)
+    assert len(docs) == 2  # one per build, holding every cell
+    for d in docs:
+        assert schema.check_doc(d, d["run"]["id"]) == []
+        assert [c["id"] for c in d["cells"]] == [c["id"] for c in cells_]
+    # Compare pairs cell by cell, so both sides hold the same cells
+    a, b = docs
+    assert {c["id"] for c in a["cells"]} == {c["id"] for c in b["cells"]}
+
+
+def test_a_matrix_sessions_cells_keep_the_io_threads_they_ran_at():
+    docs, cells_ = matrix_docs(io_threads=[4, 4, 8] + [4] * 20, cpus_per_io_thread=True)
+    d = docs[0]
+    fp = d["run"]["fingerprint"]
+    # no value every cell has: the run's are null and every cell carries its own
+    assert (fp["io_threads"], fp["pinning"], fp["cores"]) == (None, None, None)
+    want = {c["id"]: c["io_threads"] for c in cells_}
+    assert {c["id"]: c["setup"]["io_threads"] for c in d["cells"]} == want
+    eight = next(c for c in d["cells"] if c["setup"]["io_threads"] == 8)
+    four = next(c for c in d["cells"] if c["setup"]["io_threads"] == 4)
+    assert eight["setup"]["cores"] == 8 and four["setup"]["cores"] == 4
+    assert eight["setup"]["pinning"] == "server CPUs 0-7, client CPUs 16-31"
+    # the server settings still split the same way: io-threads is one of them too
+    assert eight["server_config"]["io-threads"] == "8"
+    assert "io-threads" not in (fp["server_config"] or {})
+
+
+def test_matrix_cells_that_share_their_io_threads_keep_them_in_the_run():
+    docs, _ = matrix_docs()
+    for d in docs:
+        fp = d["run"]["fingerprint"]
+        assert (fp["io_threads"], fp["cores"]) == (4, 6)
+        assert all("setup" not in c for c in d["cells"])
+
+
+def test_regroup_joins_the_files_of_a_matrix_session_split_by_io_threads():
+    """Published data: a session written as one file per io-threads value joins into one run per build."""
+    split, cells_ = matrix_docs(
+        io_threads=[4, 4, 8] + [4] * 20,
+        cpus_per_io_thread=True,
+        per_io_thread_runs=True,
     )
+    assert len(split) == 4  # two builds at two io-threads values each
+    for ref in ("unstable", "a-candidate-branch"):
+        parts = [d for d in split if d["run"]["build"]["ref"] == ref]
+        assert len({vpb_result.group_key(d["run"]) for d in parts}) == 1
+        doc = vpb_result.regroup(parts)
+        assert schema.check_doc(doc, doc["run"]["id"]) == []
+        assert {c["id"] for c in doc["cells"]} == {c["id"] for c in cells_}
+        assert {c["setup"]["io_threads"] for c in doc["cells"]} == {4, 8}
+        # the joined run takes a new id, so the ids of the files it replaces redirect to it
+        assert doc["run"]["id"] not in {d["run"]["id"] for d in parts}
+
+
+def one_config_at(io_threads, session):
+    """A leg of one mixed-rw config in a session, its server at io_threads."""
+    cfg = load("mixed-rw/zipf80")[0]
+    f = copy.deepcopy(FACTS)
+    f["io_threads"] = io_threads
+    f["server_cpus"] = f"0-{io_threads - 1}"
+    f["server_config"] = dict(f["server_config"], **{"io-threads": str(io_threads)})
+    return vpb_result.benchmark_run(
+        cfg,
+        invocations(cfg),
+        data_set="community",
+        build=BUILD,
+        config=vpb_result.harness_config(cfg, cfg["scenario_model"]["path"]),
+        facts=f,
+        session=session,
+    )
+
+
+def test_regroup_refuses_one_cell_measured_on_two_setups():
+    """A CI run of one config at io-threads 1 and at 9 is two runs, not one cell's reps."""
+    session = "2026-12-01T21:00:00+00:00"
+    a, b = one_config_at(1, session), one_config_at(9, session)
+    assert vpb_result.group_key(a["run"]) == vpb_result.group_key(b["run"])
+    with pytest.raises(ValueError, match="two setups"):
+        vpb_result.regroup([a, b])
 
 
 def test_matrix_rotation_reps_keep_the_rotation_pair_ids():
@@ -1134,7 +1224,15 @@ def test_facts_of_reads_back_the_facts_a_run_was_written_from():
         "sampler-smoke.json",
         load("write-read/sampler-smoke")[0],
     )
-    assert vpb_result.facts_of(doc["run"]) == FACTS
+    # with the setup facts the run's cells share, which a run of mixed setups has null and its cells carry
+    assert vpb_result.facts_of(doc["run"]) == {
+        **FACTS,
+        "setup": {
+            "io_threads": 4,
+            "pinning": "server CPUs 0-3, client CPUs 4-7",
+            "cores": 4,
+        },
+    }
 
 
 def test_server_facts_command_adds_one_build_to_the_file(tmp_path, monkeypatch):
@@ -1304,6 +1402,74 @@ def test_one_session_on_one_build_is_one_run(tmp_path):
         tmp_path, session_doc("zipf80", "0", "2026-12-02T09:00:00+00:00")
     )
     assert len(list((tmp_path / "vpb-runs").glob("*.json"))) == 2
+
+
+def regroup_module():
+    """scripts/regroup_runs.py as a module."""
+    path = Path(__file__).resolve().parent.parent / "scripts" / "regroup_runs.py"
+    spec = importlib.util.spec_from_file_location("regroup_runs", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def published(data: Path, docs):
+    """The docs written where a results repo keeps them, data/<data set>/<run id>.json with their series."""
+    mod = regroup_module()
+    for d in docs:
+        folder = data / schema.data_set_dir(d["run"]["data_set"])
+        folder.mkdir(parents=True, exist_ok=True)
+        mod.write(d, folder / f"{d['run']['id']}.json", True)
+    return data
+
+
+def test_regroup_runs_joins_published_split_files_and_redirects_their_ids(tmp_path):
+    split, cells_ = matrix_docs(
+        io_threads=[4, 4, 8] + [4] * 20,
+        cpus_per_io_thread=True,
+        per_io_thread_runs=True,
+        rows_extra={"series": None},
+    )
+    data = published(tmp_path / "data", split)
+    before, after = regroup_module().regroup_dir(data)
+    assert (before["community"], after["community"]) == (4, 2)
+    files = sorted((data / "community").glob("*.json"))
+    assert len(files) == 2
+    joined = {f.stem: json.loads(f.read_text()) for f in files}
+    for doc in joined.values():
+        assert schema.check_doc(doc, doc["run"]["id"]) == []
+        assert {c["id"] for c in doc["cells"]} == {c["id"] for c in cells_}
+        assert {c["setup"]["io_threads"] for c in doc["cells"]} == {4, 8}
+    moved = json.loads((data / schema.REDIRECTS_FILE).read_text())
+    assert moved["schema"] == schema.REDIRECTS
+    # every old id opens the run its cells are now part of
+    assert {d["run"]["id"] for d in split} == set(moved["runs"])
+    assert {t["run"] for t in moved["runs"].values()} == set(joined)
+    assert schema.check_redirects(moved, "redirects", joined) == []
+    # and the files pass the explorer's own check where they sit
+    assert cli.main(["check", str(data), "--data-root", str(data)]) == 0
+
+
+def test_regroup_runs_leaves_two_runs_of_one_cell_on_two_setups_apart(tmp_path):
+    """Published CI data: one config at io-threads 1 and at 9 in one session is two runs and stays two files."""
+    session = "2026-12-01T21:00:00+00:00"
+    docs = [one_config_at(1, session), one_config_at(9, session)]
+    data = published(tmp_path / "data", docs)
+    was = sorted(f.name for f in (data / "community").glob("*.json"))
+    before, after = regroup_module().regroup_dir(data)
+    assert (before["community"], after["community"]) == (2, 2)
+    assert sorted(f.name for f in (data / "community").glob("*.json")) == was
+    assert not (data / schema.REDIRECTS_FILE).exists()
+
+
+def test_regroup_runs_leaves_a_run_that_is_one_file_alone(tmp_path):
+    docs, _ = matrix_docs()
+    data = published(tmp_path / "data", docs)
+    was = sorted(f.name for f in (data / "community").glob("*.json"))
+    before, after = regroup_module().regroup_dir(data)
+    assert (before["community"], after["community"]) == (2, 2)
+    assert sorted(f.name for f in (data / "community").glob("*.json")) == was
+    assert not (data / schema.REDIRECTS_FILE).exists()
 
 
 def convert_module(data_dir):

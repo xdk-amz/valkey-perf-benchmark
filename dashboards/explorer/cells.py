@@ -100,8 +100,13 @@ SERIES_IDS = (
     "server_set_p50_us",
     "server_set_p99_us",
 )
-# a cell may also name its base: the cell of another config it is a variant of (a config that extends it)
-CELL_OPTIONAL = ("base",)
+# a cell may also name its base: the cell of another config it is a variant of (a config that extends it), and
+# its setup, the facts below that not every cell of its run has with one value
+CELL_OPTIONAL = ("base", "setup")
+# Setup facts that can differ between the cells of one run, because one session sets them per cell (a perf
+# matrix sweeps io-threads, and the server's CPUs with it). The run's fingerprint holds the value every cell
+# has; a cell whose value is not that one carries it in "setup", as it carries its own server settings.
+SETUP_KEYS = ("io_threads", "pinning", "cores")
 
 
 def with_reps(doc: Dict[str, Any]) -> Dict[str, Any]:
@@ -133,6 +138,21 @@ def split_server_config(
     es = [e or {} for e in effective]
     shared = {k: v for k, v in es[0].items() if all(k in e and e[k] == v for e in es)}
     return shared, [{k: v for k, v in e.items() if k not in shared} for e in es]
+
+
+def split_setup(
+    effective: List[Optional[Dict[str, Any]]],
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """(the setup facts every cell has with one value, each cell's other facts) from each cell's whole setup
+    (SETUP_KEYS). A fact the cells do not agree on is null in the run and each cell's own.
+    """
+    es = [e or {} for e in effective]
+    if not es:
+        return {}, []
+    shared = {
+        k: es[0].get(k) for k in SETUP_KEYS if all(e.get(k) == es[0].get(k) for e in es)
+    }
+    return shared, [{k: e.get(k) for k in SETUP_KEYS if k not in shared} for e in es]
 
 
 def load_metrics(path: Path = METRICS_PATH) -> Dict[str, Dict[str, Any]]:
