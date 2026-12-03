@@ -759,10 +759,11 @@ function buildArgMarks(fp, other) {
   const theirs = other ? new Map(buildArgsList(other).map((a) => [name(a), a])) : null;
   return buildArgsList(fp).map((a) => [a, !!theirs && theirs.get(name(a)) !== a]);
 }
-// a build's args as words, each one the other build does not pass the same way marked
+// A build's args as words, " / " between them, each one the other build does not pass the same way marked. The
+// separator comes before the mark, so the mark reads with the arg it marks and not with the arg before it.
 function buildArgsNodes(fp, other) {
   const args = buildArgMarks(fp, other);
-  return args.length ? args.map(([a, differs], i) => [i ? " " : null, differs ? diffMark() : null, h("span", { class: "mono" }, a)])
+  return args.length ? args.map(([a, differs], i) => [i ? " / " : null, differs ? diffMark() : null, h("span", { class: "mono" }, a)])
     : h("span", { class: "nr" }, "not recorded");
 }
 // the mark a differing value carries, for a reader and for a screen reader

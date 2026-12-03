@@ -1902,6 +1902,18 @@ def test_a_config_summary_says_the_config_and_the_build_header_the_args(tmp_path
     assert all(repo and ref and len(sha) == 7 for repo, ref, sha, _ in top)
 
 
+def test_the_build_arg_mark_sits_with_the_arg_it_marks():
+    """A build line reads "BUILD_TLS=no / ≠ BUILD_EXT_STORAGE=yes": " / " separates the args, and the mark comes
+    after the separator, with the arg it marks."""
+    js = (site.WEB / "common.js").read_text(encoding="utf-8")
+    pieces = re.search(
+        r"function buildArgsNodes\(.*?args\.map\(\(\[a, differs\], i\) => \[(.*?)\]\)",
+        js,
+        re.S,
+    ).group(1)
+    assert pieces.index('" / "') < pieces.index("diffMark()") < pieces.index('"mono"')
+
+
 @node
 def test_a_key_a_collapsed_set_holds_is_not_a_row_as_well(tmp_path):
     """The settings a tiering run passes under custom-server-configs are the settings its cell then reports: the
