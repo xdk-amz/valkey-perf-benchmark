@@ -509,3 +509,73 @@ def test_series_leaves_out_memory_and_tiering_series_a_build_does_not_report():
     s = series([_row(0, 0), _row(1, 100)])
     absent = ("maxmemory", "mem_frag_ratio", "spilled_s", "fetched_s", "spilling_items")
     assert [k for k in absent if k in s] == []
+
+
+# ---------- Disk and Spill Pipeline series ----------
+# /sys/block/<dev>/stat, in its own order: reads completed, merged, sectors, ms; the same four for writes;
+# requests in flight; ms the disk was busy; ms requests spent in its queue
+_STAT = [100, 5, 4096, 20, 50, 2, 2048, 100, 7, 500, 1500]
+
+
+def _disk_row(sec, stat, device="nvme0n1", **info):
+    """A row carrying a `disk` reading of device, on top of what _row gives."""
+    return dict(_row(sec, 0, **info), disk={"device": device, "stat": list(stat)})
+
+
+def test_series_derives_disk_rates_from_the_block_device_counters():
+    first = _disk_row(0, [0] * 8 + [3, 0, 0])
+    s = series([first, _disk_row(1, _STAT)])
+    assert s["disk_read_iops"] == [None, 100.0] and s["disk_write_iops"] == [None, 50.0]
+    # 4096 sectors of 512 B is 2 MiB, 2048 is 1 MiB
+    assert s["disk_read_mb"] == [None, 2.0] and s["disk_write_mb"] == [None, 1.0]
+    assert s["disk_read_merges_s"] == [None, 5.0]
+    assert s["disk_write_merges_s"] == [None, 2.0]
+    # 20 ms over 100 reads, 100 ms over 50 writes
+    assert s["disk_r_await_ms"] == [None, 0.2] and s["disk_w_await_ms"] == [None, 2.0]
+    assert s["disk_aqu_sz"] == [None, 1.5]  # 1500 ms in queue over a second
+    assert s["disk_util_pct"] == [None, 50.0]  # busy 500 ms of the second
+    assert s["disk_in_flight"] == [3, 7]  # a gauge, so the first row has it too
+    # 6144 sectors of 512 B over the 150 requests that completed
+    assert s["disk_req_sz_kb"] == [None, 20.48]
+
+
+def test_series_caps_disk_utilization_at_a_hundred_percent():
+    busy = list(_STAT)
+    busy[9] = 1500  # busy longer than the second between the readings
+    s = series([_disk_row(0, [0] * 11), _disk_row(1, busy)])
+    assert s["disk_util_pct"] == [None, 100.0]
+
+
+def test_series_leaves_a_disk_rate_missing_without_a_pair_to_compare():
+    rows = [
+        _disk_row(0, [0] * 11),
+        _disk_row(1, _STAT),
+        _disk_row(2, [n * 2 for n in _STAT], device="nvme1n1"),  # another disk
+        _disk_row(3, [0] * 8 + [1, 0, 0]),  # counters backwards: the device was swapped
+    ]
+    s = series(rows)
+    assert s["disk_read_iops"] == [None, 100.0, None, None]
+    assert s["disk_req_sz_kb"] == [None, 20.48, None, None]
+    assert s["disk_in_flight"] == [0, 7, 14, 1]
+    # no reading at all leaves every disk series out, the in-flight gauge included
+    none = series([_row(0, 0), _row(1, 100)])
+    assert [k for k in none if k.startswith("disk_")] == []
+
+
+def test_series_reads_an_idle_disk_as_zero_with_no_time_per_request():
+    s = series([_disk_row(0, [0] * 11), _disk_row(1, [0] * 11)])
+    assert s["disk_read_iops"] == [None, 0.0] and s["disk_util_pct"] == [None, 0.0]
+    # no request completed, so there is no time or size per request and neither is recorded
+    assert "disk_r_await_ms" not in s and "disk_req_sz_kb" not in s
+
+
+def test_series_reads_the_spill_pipeline_when_the_build_reports_it():
+    spilling = {
+        "ext_storage_spilling_mean_bytes": "640",
+        "ext_storage_spilling_bytes": "19840",
+    }
+    s = series([_row(0, 0, **spilling), _row(1, 10)])
+    assert s["spill_mean_bytes"] == [640, None]
+    assert s["spill_inflight_bytes"] == [19840, None]
+    # a build without external storage reports neither, so neither series is recorded
+    assert [k for k in series([_row(0, 0), _row(1, 10)]) if k.startswith("spill")] == []

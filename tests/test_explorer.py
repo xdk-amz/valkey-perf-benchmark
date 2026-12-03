@@ -2437,3 +2437,63 @@ def test_memory_and_tiering_series_chart_in_their_sections(tmp_path):
     # the first second has no rate, and a rate of 0 is a reading like any other
     assert got["spilled"] == [[-1, 38772], [0, 31448], [1, 22165], [2, 22060]]
     assert got["fmt"] == ["1 GiB", "1.38", "31.4k", "0", "20%"]
+
+
+# the Disk and Spill Pipeline series of a cell, one value per t of with_series
+DISK_SPILL = {
+    "disk_read_iops": [0, 0, 20000.0, 23000.0, 39080.0],
+    "disk_write_iops": [0, 0, 160.0, 162.0, 296.8],
+    "disk_read_mb": [0, 0, 95.0, 109.0, 181.4],
+    "disk_write_mb": [0, 0, 18.0, 18.07, 33.11],
+    "disk_read_merges_s": [0, 0, 0, 0, 0],
+    "disk_write_merges_s": [0, 0, 0, 0, 0.02664],
+    "disk_r_await_ms": [None, None, 0.0882, 0.0907, 1.012],
+    "disk_w_await_ms": [None, None, 0.2284, 0.2353, 0.268],
+    "disk_aqu_sz": [0, 0, 2.0, 2.127, 4.124],
+    "disk_util_pct": [0, 0, 50.0, 53.01, 73.97],
+    "disk_in_flight": [0, 0, 2, 3, 13],
+    "disk_req_sz_kb": [None, None, 5.483, 5.598, 94.94],
+    "spill_mean_bytes": [640, 640, 640, 640, 640],
+    "spill_inflight_bytes": [0, 0, 12800, 19840, 64000],
+}
+
+
+@node
+def test_disk_and_spill_series_chart_in_their_own_sections(tmp_path):
+    """A cell carrying the Disk and Spill Pipeline series charts every one of them, in those two sections, each
+    value in its own unit."""
+    d = with_series(load(CI1), "ts-disk")
+    for r in d["cells"][0]["reps"]:
+        r["series"].update({k: list(v) for k, v in DISK_SPILL.items()})
+    schema.finish(d)
+    ids = "seriesIds([d.cells[0]])"
+    got = harness(
+        "eval:cells",
+        {
+            "ids": f"getRun('ts-disk').then((d) => {ids})",
+            "groups": f"getRun('ts-disk').then((d) => [...new Set(SERIES_DEFS.filter("
+            f"(s) => {ids}.includes(s.id)).map((s) => s.group))])",
+            "util": "getRun('ts-disk').then((d) => cellLine(d.cells[0], 'disk_util_pct').med)",
+            # a missing reading is left out of the line, so the awaits start at the run
+            "await": "getRun('ts-disk').then((d) => cellLine(d.cells[0], 'disk_r_await_ms').med)",
+            "fmt": "[['disk_read_iops', 23000], ['disk_read_mb', 109], ['disk_r_await_ms', 0.0907],"
+            " ['disk_aqu_sz', 2.127], ['disk_in_flight', 13], ['disk_req_sz_kb', 5.598],"
+            " ['spill_mean_bytes', 640], ['spill_inflight_bytes', 64000]]"
+            ".map(([id, v]) => seriesFmt(v, SERIES_DEFS.find((s) => s.id === id).unit))",
+        },
+        *write(tmp_path, d),
+    )
+    assert got["ids"] == ["ops", *DISK_SPILL]
+    assert got["groups"] == ["Throughput", "Disk", "Spill Pipeline"]
+    assert got["util"] == [[-2, 0], [-1, 0], [0, 50.0], [1, 53.01], [2, 73.97]]
+    assert got["await"] == [[0, 0.0882], [1, 0.0907], [2, 1.012]]
+    assert got["fmt"] == [
+        "23k",
+        "109",
+        "0.091",
+        "2.13",
+        "13",
+        "5.6",
+        "640 B",
+        "62.5 KiB",
+    ]

@@ -158,7 +158,9 @@ run whose server is on another host has the INFO series and not these three.
 ### Disk
 
 Every disk series comes from the `stat` of the whole disk backing the server's data directory
-(`disk.stat`, `/sys/block/<dev>/stat`), over the seconds between two readings.
+(`disk.stat`, `/sys/block/<dev>/stat`), over the seconds between two readings. The source reads
+`/sys`, so a run whose server is on another machine has no Disk series at all, and a rate is
+absent for a reading whose device changed or whose counters went backwards.
 
 | Series | Unit | From |
 |---|---|---|
@@ -203,7 +205,7 @@ Every disk series comes from the `stat` of the whole disk backing the server's d
 | Promotion | total transient promotions, transient promotion clients served, permanent promotions | The build reports no promotion counter; the whole section is absent. |
 | Disk | disk hit pct | `completion read ok` over `dram value hits`, and neither is reported. |
 | Throttle | throttle total throttled, as the framework counts it | `total_throttled_commands` counts every throttler, so `throttled_s` takes the external storage throttler's own counter instead. |
-| Spill Pipeline | spill submitted count, spill serialized count | Storage-engine counters the build does not report. `spilling_items` is the nearest reading: the spills in flight, not how many were submitted or serialized. |
+| Spill Pipeline | spill submitted count, spill serialized count | Counts the build does not report. Its nearest readings are the spills in flight (`spilling_items`) and `ext_storage_num_items_spilling_unsized`, the ones not yet sized, neither of which counts how many were submitted or serialized. |
 | Latency (client) | client get latency, client set latency | The load generator reports one latency per rep, not a reading per second; a series would need it to report latency while it runs. A cell's `p50_ms` and `p99_ms` metrics carry the per-rep figures. |
 
 A file written before December 2026 names `reps` `runs`. `check`, `build`,

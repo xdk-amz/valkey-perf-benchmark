@@ -363,6 +363,89 @@ def _tiering_series(
     )
 
 
+# The /sys/block/<dev>/stat counters the Disk series read (a `disk` reading's `stat`), by position: reads and
+# writes completed, merged, their sectors and the milliseconds spent on them, the milliseconds the disk was busy
+# and the milliseconds requests spent in its queue. Position 8, requests in flight, is a gauge, not a counter.
+DISK_COUNTERS = {
+    "read_ios": 0,
+    "read_merges": 1,
+    "read_sectors": 2,
+    "read_ms": 3,
+    "write_ios": 4,
+    "write_merges": 5,
+    "write_sectors": 6,
+    "write_ms": 7,
+    "io_ms": 9,
+    "queue_ms": 10,
+}
+DISK_IN_FLIGHT = 8
+SECTOR_BYTES = 512
+# INFO fields the Spill Pipeline series take as they are, each a gauge only a build with external storage reports
+SERIES_SPILL = {
+    "spill_mean_bytes": "ext_storage_spilling_mean_bytes",
+    "spill_inflight_bytes": "ext_storage_spilling_bytes",
+}
+
+
+def _disk_series(
+    vals: Dict[str, List[Any]], prev: Optional[Dict[str, Any]], r: Dict[str, Any]
+) -> None:
+    """Append the Disk series of one row: every rate and time from the change in the `disk` stat counters since the
+    row before, over the seconds between the two INFO readings, and the requests in flight as read. A rate is None
+    on the first row, when the sampler took no `disk` reading (the server does not run on this machine, or the
+    source is off), when the device changed between the two rows, or when a counter went backwards, which is a
+    device that was swapped under us or a counter that wrapped."""
+    reading = lambda row: row.get("disk") if isinstance(row.get("disk"), dict) else {}
+    now, was = reading(r), reading(prev or {})
+    stat, before = now.get("stat") or [], was.get("stat") or []
+    size = max(*DISK_COUNTERS.values(), DISK_IN_FLIGHT) + 1
+    d: Dict[str, int] = {}
+    secs = 0.0
+    if (
+        len(stat) >= size
+        and len(before) >= size
+        and now.get("device") == was.get("device")
+    ):
+        secs = _interval_sec(r["valkey_info"], (prev or {}).get("valkey_info")) or 0.0
+        d = {name: stat[i] - before[i] for name, i in DISK_COUNTERS.items()}
+        if secs <= 0 or any(n < 0 for n in d.values()):
+            d, secs = {}, 0.0
+    sig = lambda n: float(f"{n:.4g}")
+    rate = lambda name: sig(d[name] / secs) if d else None
+    # a time per request, undefined when no request completed between the two readings
+    per = lambda name, over: (sig(d[name] / d[over]) if d and d[over] > 0 else None)
+    mb = lambda name: sig(d[name] * SECTOR_BYTES / 2**20 / secs) if d else None
+    vals["disk_read_iops"].append(rate("read_ios"))
+    vals["disk_write_iops"].append(rate("write_ios"))
+    vals["disk_read_mb"].append(mb("read_sectors"))
+    vals["disk_write_mb"].append(mb("write_sectors"))
+    vals["disk_read_merges_s"].append(rate("read_merges"))
+    vals["disk_write_merges_s"].append(rate("write_merges"))
+    vals["disk_r_await_ms"].append(per("read_ms", "read_ios"))
+    vals["disk_w_await_ms"].append(per("write_ms", "write_ios"))
+    vals["disk_aqu_sz"].append(sig(d["queue_ms"] / (secs * 1000)) if d else None)
+    vals["disk_util_pct"].append(
+        sig(min(100.0, d["io_ms"] / (secs * 10))) if d else None
+    )
+    vals["disk_in_flight"].append(
+        stat[DISK_IN_FLIGHT] if len(stat) > DISK_IN_FLIGHT else None
+    )
+    sectors, ios = ("read_sectors", "write_sectors"), ("read_ios", "write_ios")
+    vals["disk_req_sz_kb"].append(
+        sig(sum(d[k] for k in sectors) * SECTOR_BYTES / 1024 / sum(d[k] for k in ios))
+        if d and sum(d[k] for k in ios) > 0
+        else None
+    )
+
+
+def _spill_series(vals: Dict[str, List[Any]], info: Dict[str, Any]) -> None:
+    """Append the Spill Pipeline series of one row: the mean size of a value being spilled and the memory the
+    spills in flight hold, both read as they are. None where the build reports no such field.
+    """
+    for k, f in SERIES_SPILL.items():
+        vals[k].append(_number(info.get(f)))
+
+
 def series(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The per-second series of one rep from its sampled rows, in time order: t (seconds since the first row),
     phases (the t each phase's rows start at), and for each of SERIES_IDS a value per t, null where a reading is
@@ -427,6 +510,8 @@ def series(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         _throttle_series(vals, r, prev)
         _memory_series(info, vals)
         _tiering_series(prev["valkey_info"] if prev is not None else None, info, vals)
+        _disk_series(vals, prev, r)
+        _spill_series(vals, info)
         prev = r
     out.update({k: v for k, v in vals.items() if any(x is not None for x in v)})
     return out
