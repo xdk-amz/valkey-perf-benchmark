@@ -248,10 +248,13 @@ function cellsOf(docs, setups = setupsOf(docs)) {
     // a cell id is one cell per setup (the full setup text, so cell links keep opening); one run file a side keeps
     // its old key, so its cell links still open. Cells of one id compare only when their configs match; a variant
     // is meant to differ from its base
-    const key = `${x.c.family}\u0001${unslice(x.mid, S[x.side].sl)}${x.variant ? `\u0001${x.variant}` : `\u0002${x.c.config}`}${x.setup ? `\u0001${x.setup}` : ""}`;
+    const id = `${x.c.family}\u0001${unslice(x.mid, S[x.side].sl)}`, tail = x.setup ? `\u0001${x.setup}` : "";
+    // before a run held every config's cells, the key named no config: that key still opens the cell (cellAt)
+    const was = `${id}${x.variant ? `\u0001${x.variant}` : ""}${tail}`;
+    const key = x.variant ? was : `${id}\u0002${x.c.config}${tail}`;
     const k = `${key}\u0001${x.g}`;
     let y = cells.get(k);
-    if (!y) { y = { key, hash: fnv(key), row: base(x), own: x.own, shape: shapeKey(x.c), a: null, b: null, ca: null, cb: null, da: null, db: null }; cells.set(k, y); }
+    if (!y) { y = { key, hash: fnv(key), was: fnv(was), row: base(x), own: x.own, shape: shapeKey(x.c), a: null, b: null, ca: null, cb: null, da: null, db: null }; cells.set(k, y); }
     // shortcut: two runs of one side on one setup holding the same cell keep the first; merge their reps if
     // such runs are ever published apart (a run is every cell of a scenario one build ran in one session)
     if (y[x.side]) continue;
@@ -642,6 +645,9 @@ function header(setups) {
 }
 
 // ---------- cell detail ----------
+// The cell a cell= link names. A link made before a run held every config's cells names the key without the
+// config, which is one cell of a run still, since a run holds a cell id under one config only.
+const cellAt = (cells, hash) => [...cells.values()].find((c) => c.hash === hash) || [...cells.values()].find((c) => c.was === hash);
 // A cell opens as the Cells over time view of the two cells the comparison matched, A and B both checked: the same
 // charts and the same off= and hide= state that page has. A cell whose runs carry no per-second series has no line
 // to draw, so it keeps the reps and verdict tables below.
@@ -828,7 +834,7 @@ async function render() {
   if (S.cell) {
     const fresh = shownCell !== S.cell;
     shownCell = S.cell;
-    out.replaceChildren(...renderCell(m, [...cells.values()].find((c) => c.hash === S.cell)).filter(Boolean));
+    out.replaceChildren(...renderCell(m, cellAt(cells, S.cell)).filter(Boolean));
     // the title takes the focus when the cell opens, not on the renders the view's own checkboxes make
     const t = fresh && out.querySelector(".cell-title");
     if (t) t.focus({ preventScroll: true });

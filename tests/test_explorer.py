@@ -2081,6 +2081,7 @@ def test_compare_opens_a_cell_as_the_cells_over_time_view(tmp_path):
     assert "&off=used_memory" in hsh and hide in hsh and stable
     assert "off=" not in got["closed"] and "hide=" not in got["closed"]
 
+
 # ---------- one run per session ----------
 def test_check_holds_a_run_to_what_its_cells_share():
     good = load(CI1)
@@ -2160,3 +2161,109 @@ def test_a_link_to_a_joined_run_opens_its_cell_in_the_run_it_joined(tmp_path):
     q = f"(() => {{ const s = parseHash('#s=continuous&run={old}&m=ops'); return [s.r, s.cell, fnv('{cid}')]; }})()"
     one = harness("eval:single-run", {"x": q}, CI1, moved)["x"]
     assert one[0] == CI1_ID and one[1] == one[2]
+
+
+# ---------- a grouped run on the Compare pages ----------
+def grouped(doc, run_id, sha, factor):
+    """A copy of a run as one grouped run file: every cell under the run's own config, and its first cell again
+    under a second config, with that config's own maxmemory and its id suffixed, as one build's one session.
+    """
+    d = as_build(doc, run_id, sha, factor) if sha else renamed(doc, run_id)
+    entry = {"path": "configs/benchmark-config-big.json", "inline": None}
+    key = cells.config_key(entry)
+    d["run"]["configs"][key] = entry
+    d["run"]["fingerprint"]["server_config"] = {}
+    big = copy.deepcopy(d["cells"][0])
+    big.update(
+        id=big["id"] + "-big", config=key, server_config={"maxmemory": "1073741824"}
+    )
+    d["cells"].append(big)
+    return schema.finish(d)
+
+
+@node
+def test_compare_opens_a_cell_over_time_on_grouped_runs(tmp_path):
+    a = grouped(with_series(load(CI1), "g-a"), "g-a", None, 1.0)
+    b = grouped(with_series(load(CI1), "g-b", 2.0), "g-b", "e" * 40, 2.0)
+    assert len(a["run"]["configs"]) == 2 and len(a["cells"]) == 13
+    files = write(tmp_path, a, b)
+    cid = a["cells"][0]["id"]
+    got = harness(
+        "eval:compare",
+        {
+            "cell": "(async () => { S = parseHash('#a=g-a&b=g-b');"
+            " const st = await compareState();"
+            " const of = (id) => [...st.cells.values()].find((x) => x.ca && x.ca.id === id);"
+            f" const base = of('{cid}'), big = of('{cid}-big'), cs = overTimeCells(big);"
+            " S.cell = big.hash;"
+            " return { runs: [st.docs.a.length, st.docs.b.length], keys: cs.map((x) => [x.name, x.key]),"
+            " colours: new Set(cs.map((x) => x.color)).size, ids: seriesIds(cs.map((x) => x.cell)),"
+            " series: cs.map((x) => hasSeries(x.cell)), configs: [base.ca.config, big.ca.config],"
+            " apart: base.hash !== big.hash, hash: toHash(S), picked: cellAt(st.cells, big.hash).ca.id,"
+            " href: cellsHref(cs.map((x) => x.key)) }; })()",
+            # the view's own state, on a grouped run as on any other
+            "state": f"(() => {{ const s = parseHash('#a=g-a&b=g-b&cell=abcdef12&off=used_memory&hide=g-b%2F{cid}-big');"
+            " return [[...s.off], [...s.hide], toHash(parseHash(toHash(s))) === toHash(s)]; })()",
+        },
+        *files,
+    )
+    c = got["cell"]
+    # one run file a side, each holding both configs' cells; the cell matched inside it, A then B, both checked
+    assert c["runs"] == [1, 1]
+    assert c["keys"] == [["A", f"g-a/{cid}-big"], ["B", f"g-b/{cid}-big"]]
+    assert c["colours"] == 2 and c["ids"] == ["ops"] and c["series"] == [True, True]
+    # the two configs' cells of one run are two cells, each addressed by its own hash
+    assert c["configs"][0] != c["configs"][1] and c["apart"]
+    assert c["picked"] == f"{cid}-big"
+    assert f"cell={c['hash'].split('cell=')[1][:8]}" in c["hash"]
+    assert c["href"] == f"cells.html#c=g-a%2F{cid}-big&c=g-b%2F{cid}-big"
+    off, hidden, stable = got["state"]
+    assert (off, hidden, stable) == (["used_memory"], [f"g-b/{cid}-big"], True)
+
+
+@node
+def test_a_compare_cell_link_made_before_grouping_opens_the_cell(tmp_path):
+    """A cell= link sent before a run held every config's cells names the key without the config id. The run ids
+    it names redirect to the runs they joined, and the cell opens on them."""
+    a = grouped(with_series(load(CI1), "g-a"), "g-a", None, 1.0)
+    b = grouped(with_series(load(CI1), "g-b", 2.0), "g-b", "e" * 40, 2.0)
+    old_a, old_b = f"{CI1_ID}-was-a", f"{CI1_ID}-was-b"
+    moved = tmp_path / "redirects.json"
+    moved.write_text(
+        json.dumps(
+            {
+                "schema": schema.REDIRECTS,
+                "runs": {
+                    old_a: {"run": "g-a", "cell": None},
+                    old_b: {"run": "g-b", "cell": None},
+                },
+            }
+        )
+    )
+    files = [*write(tmp_path, a, b), moved]
+    cid = a["cells"][0]["id"]
+    sent = f"#a={old_a}&b={old_b}"
+    got = harness(
+        "eval:compare",
+        {
+            "x": f"(async () => {{ S = parseHash('{sent}');"
+            " const st = await compareState();"
+            " const of = (id) => [...st.cells.values()].find((x) => x.ca && x.ca.id === id);"
+            f" const base = of('{cid}'), big = of('{cid}-big');"
+            f" const was = (id) => fnv('continuous\\u0001' + id);"
+            " const at = (hash) => { const y = cellAt(st.cells, hash); return y ? y.ca.id : null; };"
+            " return { sides: [S.a.r, S.b.r], notes: notes.length,"
+            f" wasBase: was('{cid}'), hashBase: base.hash, wasBig: was('{cid}-big'), hashBig: big.hash,"
+            f" oldBase: at(was('{cid}')), oldBig: at(was('{cid}-big')),"
+            f" newBase: at(base.hash), newBig: at(big.hash), none: at('00000000') }}; }})()",
+        },
+        *files,
+    )["x"]
+    # the link's run ids are gone: each side opens the run it joined, and says so
+    assert got["sides"] == ["g-a", "g-b"] and got["notes"] == 2
+    # the old key named no config, so the hash in the link is not the cell's hash now
+    assert got["wasBase"] != got["hashBase"] and got["wasBig"] != got["hashBig"]
+    # both forms open the same cell, and a hash of neither form opens none
+    assert got["oldBase"] == cid and got["newBase"] == cid
+    assert got["oldBig"] == f"{cid}-big" and got["newBig"] == f"{cid}-big"
+    assert got["none"] is None
