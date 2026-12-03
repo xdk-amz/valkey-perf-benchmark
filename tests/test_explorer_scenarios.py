@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from dashboards.explorer import series_file
+
 HERE = Path(__file__).resolve().parent
 PUBLISHED = (
     Path(os.environ.get("VPB_PUBLISHED_DATA", ""))
@@ -62,6 +64,18 @@ published = pytest.mark.skipif(
 )
 
 
+def served(files):
+    """Every run file with the series file beside it, where there is one: the view charts the runs checked, so
+    it fetches their series, and the site serves the pair (series_file.py)."""
+    out = []
+    for f in map(Path, files):
+        out.append(f)
+        side = series_file.beside(f, f.stem)
+        if side.exists():
+            out.append(side)
+    return out
+
+
 def harness(query, *files):
     out = subprocess.run(
         [
@@ -69,7 +83,7 @@ def harness(query, *files):
             str(HERE / "explorer_harness.js"),
             "scenarios",
             json.dumps(query),
-            *map(str, files),
+            *map(str, served(files)),
         ],
         capture_output=True,
         text=True,
@@ -273,17 +287,21 @@ def test_a_pick_without_a_run_opens_the_newest_one():
 
 
 # ---------- cells no dimension tells apart ----------
-def cells_alike(tmp_path: Path) -> Path:
-    """A run file whose cells differ in nothing but their id."""
+def alike_doc(
+    rid: str = "2026-12-01-alike-unstable-abcdef123-01234567",
+    repo: str = "valkey-io/valkey",
+    branch: str = "unstable",
+) -> dict:
+    """A run of the `alike` scenario whose cells differ in nothing but their id."""
     doc = {
         "schema": "vpb-result",
         "run": {
-            "id": "2026-12-01-alike-unstable-abcdef123-01234567",
+            "id": rid,
             "data_set": "alike",
             "started": "2026-12-01T00:00:00+00:00",
             "build": {
-                "repo": "valkey-io/valkey",
-                "ref": "unstable",
+                "repo": repo,
+                "ref": branch,
                 "sha": "abcdef123456789abcdef123456789abcdef1234",
                 "time": "2026-12-01T00:00:00+00:00",
             },
@@ -323,9 +341,76 @@ def cells_alike(tmp_path: Path) -> Path:
                 "reps": [],
             }
         )
+    return doc
+
+
+def cells_alike(tmp_path: Path) -> Path:
+    """A run file whose cells differ in nothing but their id."""
+    doc = alike_doc()
     f = tmp_path / f"{doc['run']['id']}.json"
     f.write_text(json.dumps(doc), encoding="utf-8")
     return f
+
+
+def alike_with_series(tmp_path: Path, rid: str, repo: str, branch: str) -> Path:
+    """One source's run of `alike`, written the way a published run is: the run file, and the series of its reps
+    in the file beside it (series_file.py)."""
+    doc = alike_doc(rid, repo, branch)
+    for cell in doc["cells"]:
+        cell["reps"] = [
+            {
+                "rep": 1,
+                "t": "2026-12-01T00:00:00+00:00",
+                "ok": True,
+                "series": {
+                    "t0": "2026-12-01T00:00:00+00:00",
+                    "phases": {"run": 0.0},
+                    "t": [0.0, 1.0],
+                    "ops": [100, 200],
+                },
+            }
+        ]
+    run_doc, series = series_file.split(doc)
+    run_file = tmp_path / f"{rid}.json"
+    run_file.write_text(json.dumps(run_doc), encoding="utf-8")
+    side = tmp_path / series_file.file_name(rid)
+    side.write_text(series_file.text(series), encoding="utf-8")
+    return run_file
+
+
+@node
+def test_every_checked_run_of_every_source_loads_its_series(tmp_path):
+    """Both sources chart their checked runs, so each fetches that run's own series file; a run file alone
+    carries markers and no series to chart."""
+    files = [
+        alike_with_series(
+            tmp_path,
+            "2026-12-01-alike-unstable-abcdef123-01234567",
+            "valkey-io/valkey",
+            "unstable",
+        ),
+        alike_with_series(
+            tmp_path,
+            "2026-12-02-alike-tiering-abcdef123-89abcdef",
+            "dubey02/valkey-data-tiering",
+            "data-tiering-unstable",
+        ),
+    ]
+    got = harness(
+        {
+            "both": "#s=alike&src0.repo=valkey-io/valkey&src0.branch=unstable"
+            "&src0.run=2026-12-01-alike-unstable-abcdef123-01234567"
+            "&src1.repo=dubey02/valkey-data-tiering&src1.branch=data-tiering-unstable"
+            "&src1.run=2026-12-02-alike-tiering-abcdef123-89abcdef"
+        },
+        *files,
+    )["both"]
+    assert [s["name"] for s in got["srcs"]] == [
+        "valkey unstable",
+        "data-tiering-unstable",
+    ]
+    assert [s["series"] for s in got["srcs"]] == [["ops"], ["ops"]]
+    assert got["matched"] == 4
 
 
 @node

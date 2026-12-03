@@ -113,6 +113,7 @@ const SCENARIOS = `(async () => {
       keys: view.all.map((l) => l.key), ids: view.all.map((l) => l.cell.id),
       srcs: view.srcs.map((v) => ({ repo: v.m.repo, branch: v.m.branch, name: v.m.name, runs: v.m.picked,
         cells: v.items.length, byId: v.byId, sel: v.sel, matched: v.lines.length,
+        series: seriesIds(v.lines.map((l) => l.cell)),
         facets: v.facets.map((f) => ({ key: f.key, label: f.label, path: f.path, values: f.values.map((x) => x.value),
           counts: f.values.map((x) => x.n) })),
         shared: v.shared.map((g) => g.map((i) => v.items[i].cell.id)) })) };
