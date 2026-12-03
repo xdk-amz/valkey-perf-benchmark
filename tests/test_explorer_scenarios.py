@@ -39,12 +39,25 @@ MATRIX = (
     if PUBLISHED
     else []
 )
+UNSTABLE_SIZES = PUBLISHED and (
+    PUBLISHED
+    / "baseline-mixed-rw-tiering-sizes-unstable-2026-12-01"
+    / "2026-12-01-mixed-rw-unstable-1c6c8818e-4c18ed66.json"
+)
+UNSTABLE_5120 = PUBLISHED and (
+    PUBLISHED
+    / "baseline-mixed-rw-tiering-v5120-unstable-2026-12-02"
+    / "2026-12-02-mixed-rw-unstable-1c6c8818e-5a4758d6.json"
+)
 MIXED = "#repo=dubey02/valkey-data-tiering&branch=data-tiering-unstable&s=mixed-rw"
 MATRIX_AT = "#repo=valkey-io/valkey&branch=unstable&s=perf matrix"
 
 node = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 published = pytest.mark.skipif(
-    not MATRIX or not MIXED_SIZES.exists() or not MIXED_5120.exists(),
+    not MATRIX
+    or not all(
+        f.exists() for f in (MIXED_SIZES, MIXED_5120, UNSTABLE_SIZES, UNSTABLE_5120)
+    ),
     reason="VPB_PUBLISHED_DATA does not name published run files",
 )
 
@@ -65,8 +78,14 @@ def harness(query, *files):
     return json.loads(out.stdout)
 
 
+def flat(got):
+    """What the view draws, with its first source's own numbers at the top level: the shape a link naming one
+    source draws, and what these tests read."""
+    return {**got, **got["srcs"][0]}
+
+
 def one(hash_, *files):
-    return harness({"x": hash_}, *files)["x"]
+    return flat(harness({"x": hash_}, *files)["x"])
 
 
 def facets(got):
@@ -162,6 +181,7 @@ def test_a_facet_is_or_within_it_and_and_across_facets():
         MIXED_SIZES,
         MIXED_5120,
     )
+    got = {k: flat(v) for k, v in got.items()}
     assert got["none"]["matched"] == 20  # nothing ticked does not filter
     assert got["uniform"]["matched"] == 10
     assert sorted(got["uniform_on"]["ids"]) == [
@@ -200,9 +220,48 @@ def test_the_hash_round_trips():
     assert got["roundTrip"]
     assert one(got["hash"], MIXED_SIZES, MIXED_5120)["hash"] == got["hash"]
     assert got["hash"].startswith(
-        "#repo=dubey02%2Fvalkey-data-tiering&branch=data-tiering-unstable&s=mixed-rw"
+        "#s=mixed-rw&src0.repo=dubey02%2Fvalkey-data-tiering&src0.branch=data-tiering-unstable"
     )
-    assert "f.access-pattern=Uniform" in got["hash"] and "f.tiering=On" in got["hash"]
+    assert (
+        "src0.f.access-pattern=Uniform" in got["hash"]
+        and "src0.f.tiering=On" in got["hash"]
+    )
+
+
+@node
+@published
+def test_two_sources_draw_one_scenario_from_two_repositories():
+    # the fork's tiering cells and valkey-io/valkey's own cells of the same scenario, access pattern and value
+    # size, on the same charts
+    fork = (
+        "&src0.repo=dubey02/valkey-data-tiering&src0.branch=data-tiering-unstable"
+        f"&src0.run={MIXED_5120.stem}&src0.run={MIXED_SIZES.stem}"
+        "&src0.f.tiering=On&src0.f.access-pattern=Zipfian&src0.f.data-size=1024 B"
+    )
+    ci = (
+        "&src1.repo=valkey-io/valkey&src1.branch=unstable"
+        f"&src1.run={UNSTABLE_5120.stem}&src1.run={UNSTABLE_SIZES.stem}"
+        "&src1.f.access-pattern=Zipfian&src1.f.data-size=1024 B"
+    )
+    files = (MIXED_SIZES, MIXED_5120, UNSTABLE_SIZES, UNSTABLE_5120)
+    got = harness({"both": "#s=mixed-rw" + fork + ci}, *files)["both"]
+    assert got["roundTrip"] and got["settled"]
+    assert [s["name"] for s in got["srcs"]] == [
+        "data-tiering-unstable",
+        "valkey unstable",
+    ]
+    # valkey-io/valkey only ever ran with tiering off, so that source has no Tiering list and the value copied
+    # into it does not filter it away
+    assert [[f["key"] for f in s["facets"]] for s in got["srcs"]] == [
+        ["access-pattern", "tiering", "data-size"],
+        ["access-pattern", "data-size"],
+    ]
+    assert got["labels"] == [
+        "data-tiering-unstable · Zipfian · tiering on · 1024 B",
+        "valkey unstable · Zipfian · 1024 B",
+    ]
+    assert got["ids"] == ["zipf80-v1024-tiering", "zipf80-v1024"]
+    assert len({c.split()[-1] for c in got["colors"]}) == 2  # a colour family a source
 
 
 @node

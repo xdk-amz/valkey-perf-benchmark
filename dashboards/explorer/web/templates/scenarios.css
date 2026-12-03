@@ -1,4 +1,10 @@
-/* Scenarios: the dimensions as a row of value lists; the chips, sidebar, cards and charts are the shared view in app.css */
+/* Scenarios: a block per source, each its own levels, runs and row of value lists; the chips, sidebar, cards and
+   charts are the shared view in app.css */
+.sources { display: grid; gap: var(--s3); }
+.source { display: grid; gap: var(--s2); }
+/* with several sources each carries its own colour family, as a rule down its side in that family's colour */
+.source.many { border-left: 3px solid var(--hair); padding-left: var(--s3); }
+.add-source { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s3); align-items: baseline; }
 .facets { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s5); align-items: start; }
 .facets .facet { border: 0; margin: 0; padding: 0; display: grid; gap: 2px; min-width: 0; font-size: var(--step--1); }
 .facets .facet > legend { font-weight: 650; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-2); padding: 0; margin-bottom: 2px; }

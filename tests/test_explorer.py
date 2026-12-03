@@ -16,6 +16,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -453,7 +454,164 @@ def test_scenarios_settles_the_default_run_before_it_draws():
     got = harness("scenarios", q, CI1, CI9)
     for name in q:
         assert got[name]["settled"], name
-        assert got[name]["runs"] == [CI1_ID] and got[name]["matched"] == 12
+        assert got[name]["srcs"][0]["runs"] == [CI1_ID] and got[name]["matched"] == 12
+
+
+FORK_REPO, FORK_REF = "a-fork/valkey-tiering", "tiering-unstable"
+FORK_ID = "fork-tiering"
+
+
+def forked(doc, run_id, repo, ref, sha, clients=None):
+    """A copy of a run as another repository and branch, with each cell measured at a second client count as
+    well when one is given (cells no run of the other repository has)."""
+    d = copy.deepcopy(doc)
+    d["run"]["id"] = run_id
+    d["run"]["build"].update(repo=repo, ref=ref, sha=sha)
+    if clients is not None:
+        d["cells"] += [
+            {
+                **copy.deepcopy(c),
+                "id": c["id"].replace(f"c{c['clients']}", f"c{clients}"),
+                "clients": clients,
+            }
+            for c in d["cells"]
+        ]
+    return schema.finish(d)
+
+
+def two_sources(tmp_path):
+    """The CI run on valkey-io/valkey unstable, and its cells on a fork branch that measured 800 clients too."""
+    fork = forked(load(CI1), FORK_ID, FORK_REPO, FORK_REF, "a" * 40, clients=800)
+    return [CI1, *write(tmp_path, fork)]
+
+
+def shash(s, *srcs, **rest):
+    """A Scenarios hash: the scenario, then a group of parameters per source, then what the sources share."""
+    items = [("s", s)]
+    for i, src in enumerate(srcs):
+        items += [(f"src{i}.{k}", v) for k, v in src]
+    return "#" + urllib.parse.urlencode(items + list(rest.items()))
+
+
+def hue(color):
+    """An oklch colour's hue, the part a source's own colour family keeps."""
+    return color.split()[-1]
+
+
+D16P1 = [("f.shape", "string · 16 B"), ("f.pipeline", "1")]
+FORK_SRC = [("repo", FORK_REPO), ("branch", FORK_REF), ("run", FORK_ID)]
+CI_SRC = [("repo", "valkey-io/valkey"), ("branch", "unstable"), ("run", CI1_ID)]
+
+
+@node
+def test_scenarios_draws_each_source_with_its_own_name_and_colours(tmp_path):
+    files = two_sources(tmp_path)
+    # the same scenario, shape and pipeline on two branches: the fork measured 800 clients as well, so it has
+    # four matching cells where valkey-io/valkey has two
+    got = harness(
+        "scenarios",
+        {
+            "both": shash("continuous", FORK_SRC + D16P1, CI_SRC + D16P1),
+            "fork": shash("continuous", FORK_SRC + D16P1),
+        },
+        *files,
+    )
+    both, fork = got["both"], got["fork"]
+    assert [s["name"] for s in both["srcs"]] == ["tiering-unstable", "valkey unstable"]
+    assert [s["matched"] for s in both["srcs"]] == [4, 2] and both["matched"] == 6
+    # every line names its source, then the values it differs in, then its cell id where the dimensions leave
+    # two cells together
+    assert both["labels"] == [
+        "tiering-unstable · string · 16 B · pipeline 1 · clients 800 · GET-d16-p1-c800",
+        "tiering-unstable · string · 16 B · pipeline 1 · clients 800 · SET-d16-p1-c800",
+        "tiering-unstable · string · 16 B · pipeline 1 · clients 1600 · GET-d16-p1-c1600",
+        "tiering-unstable · string · 16 B · pipeline 1 · clients 1600 · SET-d16-p1-c1600",
+        "valkey unstable · string · 16 B · pipeline 1 · GET-d16-p1-c1600",
+        "valkey unstable · string · 16 B · pipeline 1 · SET-d16-p1-c1600",
+    ]
+    # a colour family per source: one hue for every line of a source, a step of lightness apart
+    assert len({hue(c) for c in both["colors"][:4]}) == 1
+    assert len({hue(c) for c in both["colors"][4:]}) == 1
+    assert hue(both["colors"][0]) != hue(both["colors"][4])
+    assert len(set(both["colors"][:4])) == 4
+    # the second source's lines keep their own keys, and one source alone reads as it did before
+    assert both["keys"][4:] == [
+        f"s1/{CI1_ID}/GET-d16-p1-c1600",
+        f"s1/{CI1_ID}/SET-d16-p1-c1600",
+    ]
+    assert both["keys"][0] == f"{FORK_ID}/GET-d16-p1-c800"
+    assert fork["labels"] == [l.split(" · ", 1)[1] for l in both["labels"][:4]]
+
+
+@node
+def test_scenarios_derives_each_sources_dimensions_from_its_own_cells(tmp_path):
+    files = two_sources(tmp_path)
+    # Clients is a dimension of the fork source only: valkey-io/valkey measured one client count, so it has no
+    # Clients list. A value copied into a source that lacks the dimension does not filter it away.
+    got = harness(
+        "scenarios",
+        {
+            "both": shash("continuous", FORK_SRC + D16P1, CI_SRC + D16P1),
+            "copied": shash(
+                "continuous",
+                FORK_SRC + D16P1 + [("f.clients", "800")],
+                CI_SRC + D16P1 + [("f.clients", "800")],
+            ),
+        },
+        *files,
+    )
+    fork, ci = (s["facets"] for s in got["both"]["srcs"])
+    assert [f["key"] for f in fork] == ["shape", "pipeline", "clients"]
+    assert fork[2]["values"] == ["800", "1600"]
+    assert [f["key"] for f in ci] == ["shape", "pipeline"]
+    copied = got["copied"]
+    assert [s["sel"].get("clients") for s in copied["srcs"]] == [["800"], None]
+    assert [s["matched"] for s in copied["srcs"]] == [2, 2]
+    assert copied["labels"][2:] == [
+        "valkey unstable · string · 16 B · pipeline 1 · GET-d16-p1-c1600",
+        "valkey unstable · string · 16 B · pipeline 1 · SET-d16-p1-c1600",
+    ]
+
+
+@node
+def test_scenarios_links_round_trip_and_a_single_source_link_reads_as_src0(tmp_path):
+    files = two_sources(tmp_path)
+    old = "#" + urllib.parse.urlencode(
+        [
+            ("repo", FORK_REPO),
+            ("branch", FORK_REF),
+            ("s", "continuous"),
+            ("run", FORK_ID),
+        ]
+        + D16P1
+    )
+    got = harness(
+        "scenarios",
+        {
+            "both": shash(
+                "continuous",
+                FORK_SRC + D16P1,
+                CI_SRC + D16P1,
+                off="used_memory",
+                hide=f"s1/{CI1_ID}/GET-d16-p1-c1600",
+            ),
+            "old": old,
+            "new": shash("continuous", FORK_SRC + D16P1),
+        },
+        *files,
+    )
+    for name in got:
+        assert got[name]["roundTrip"] and got[name]["settled"], name
+    # a link written before the view held several sources opens as that one source
+    assert got["old"]["hash"] == got["new"]["hash"]
+    assert got["old"]["srcs"] == got["new"]["srcs"]
+    assert got["both"]["hash"].startswith(
+        "#s=continuous&src0.repo=a-fork%2Fvalkey-tiering"
+    )
+    assert "&src1.repo=valkey-io%2Fvalkey" in got["both"]["hash"]
+    assert got["both"]["hash"].endswith(
+        f"&off=used_memory&hide=s1%2F{CI1_ID}%2FGET-d16-p1-c1600"
+    )
 
 
 @node

@@ -92,22 +92,23 @@ const HISTORY = `(async () => {
 })()`;
 const SCENARIOS = `(async () => {
   const out = {};
-  const flat = (st) => JSON.stringify({ pos: st.pos, runs: st.runs, f: st.f, off: [...st.off], hide: [...st.hide] });
+  const flat = (st) => JSON.stringify({ s: st.s, srcs: st.srcs, off: [...st.off], hide: [...st.hide] });
   for (const [name, hash] of Object.entries(__query)) {
     S = parseHash(hash);
-    const m = pickerModel(S.pos, S.runs);
-    // the state render takes its stale check from must already name what the picker reads, or it draws nothing
-    const settled = JSON.stringify([S.pos, S.runs]) === JSON.stringify([{ repo: m.repo, branch: m.branch, s: m.s }, m.picked]);
-    const items = await scenarioCells(m);
-    const { facets, byId, shared } = deriveFacets(items);
-    const sel = cleanFacetSel(S.f, facets);
-    const lines = linesOf(items, facets, byId, shared, m.picked, sel);
-    out[name] = { repo: m.repo, branch: m.branch, s: m.s, runs: m.picked, cells: items.length, byId, sel,
-      facets: facets.map((f) => ({ key: f.key, label: f.label, path: f.path, values: f.values.map((v) => v.value),
-        counts: f.values.map((v) => v.n) })),
-      shared: shared.map((g) => g.map((i) => items[i].cell.id)),
-      matched: lines.length, cap: FACET_MAX_LINES, labels: lines.map((l) => l.label), ids: lines.map((l) => l.cell.id),
-      hash: toHash(S), settled, roundTrip: flat(parseHash(toHash(S))) === flat(S) };
+    const sm = scenarioModel(S.s), ms = S.srcs.map((src) => sourceModel(sm.s, src));
+    // the state render takes its stale check from must already name what the pickers read, or it draws nothing
+    const settled = JSON.stringify([S.s, S.srcs.map((x) => [x.repo, x.branch, x.runs])])
+      === JSON.stringify([sm.s, ms.map((m) => [m.repo, m.branch, m.picked])]);
+    const view = await viewOf(sm, ms);
+    out[name] = { s: sm.s, settled, hash: toHash(S), roundTrip: flat(parseHash(toHash(S))) === flat(S),
+      cap: FACET_MAX_LINES, matched: view.all.length, drawn: view.drawn.length,
+      labels: view.all.map((l) => l.label), colors: view.all.map((l) => l.color),
+      keys: view.all.map((l) => l.key), ids: view.all.map((l) => l.cell.id),
+      srcs: view.srcs.map((v) => ({ repo: v.m.repo, branch: v.m.branch, name: v.m.name, runs: v.m.picked,
+        cells: v.items.length, byId: v.byId, sel: v.sel, matched: v.lines.length,
+        facets: v.facets.map((f) => ({ key: f.key, label: f.label, path: f.path, values: f.values.map((x) => x.value),
+          counts: f.values.map((x) => x.n) })),
+        shared: v.shared.map((g) => g.map((i) => v.items[i].cell.id)) })) };
   }
   return JSON.stringify(out);
 })()`;
