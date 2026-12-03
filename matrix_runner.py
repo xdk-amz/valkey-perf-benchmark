@@ -1100,6 +1100,7 @@ class Runner:
             self.manifest,
             data_set=getattr(self.args, "data_set", None) or "community",
             repository=getattr(self.args, "repository", None),
+            ref=getattr(self.args, "ref", None),
             server_cpus={
                 c["id"]: (
                     self.cpus_for(c)
@@ -1497,7 +1498,8 @@ def add_order_arguments(p) -> None:
         action="append",
         default=[],
         help="label=sha:path to valkey-server on the server host; the first is the baseline "
-        "(benchmark.py: the build's tree is the binary's ../..)",
+        "(benchmark.py: the build's tree is the binary's ../..; a binary with no checkout names its "
+        f"repository and branch in a {vpb_result.BUILD_INFO_FILE} beside it)",
     )
     p.add_argument(
         "--order",
@@ -1588,11 +1590,11 @@ def main() -> None:
     p.add_argument(
         "--repository",
         default=None,
-        help="owner/name the builds come from, for the run files, used only when a build's checkout on the "
-        "server host cannot say (its origin remote); a run file whose build has no repository or branch is "
-        "not written",
+        help="owner/name the builds come from, for the run files, used only when neither a build's checkout "
+        f"on the server host (its origin remote) nor a {vpb_result.BUILD_INFO_FILE} beside its binary can "
+        "say; a run file whose build has no repository or branch is not written",
     )
-    vpb_result.add_arguments(p, ref=False)
+    vpb_result.add_arguments(p, benchmark=False)
     add_arguments(p)
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")

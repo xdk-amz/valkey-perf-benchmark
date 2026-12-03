@@ -13,12 +13,30 @@ both runners:
 | Option | Records |
 |---|---|
 | `--data-set` | `official-ci`, `community` (default), `curated:<owner>`, `fork:<owner>/<repo>`, or a published data set name (below) |
-| `--ref` | the branch or tag of the commits (`benchmark.py`; defaults to a `--commits` value that is not a SHA, else the checkout's branch) |
+| `--ref` | the branch or tag the builds come from, used only when neither the build's own checkout nor a `build-info.json` beside its binary can say (below); on `benchmark.py` a `--commits` value that is not a SHA answers too |
 | `--server-ssh` | the ssh target of a server on another host, so its host facts and binary are read there (`benchmark.py`; `matrix_runner.py` uses `--server-host`) |
 | `--server-instance-type` | the type of a server on another host when it cannot be read there (`benchmark.py`) |
-| `--repository` | the builds' `owner/name` |
+| `--repository` | the builds' `owner/name`, used only when neither the build's own checkout nor a `build-info.json` beside its binary can say (below) |
 | `--server-facts` | a server-facts file for a server on a host the client cannot ssh to: its entry for the commit gives the server's host facts, CPUs, binary sha256 and make arguments (`benchmark.py`) |
 | `--pair-id` | the pair id of the invocation's reps, the same for every build run back to back on one host pair (`benchmark.py`; with `--runs N` the reps get `<id>.<rep>`; `matrix_runner.py` pairs the reps of a rotation itself) |
+
+A build names the repository and branch it came from itself: the writer reads
+them in the build's own checkout, the tree the binary sits in (`--build
+label=sha:path`, the binary's `../..`). A binary shipped as a bare file --
+copied to the server host with no clone beside it -- has no checkout to ask, so
+whoever installs it writes a `build-info.json` next to the binary:
+
+```json
+{"repo": "<owner>/<name>", "ref": "<branch or tag>"}
+```
+
+Both keys are optional and must be non-empty strings; a file that is not JSON,
+not an object, or holds anything else is logged as an error and ignored. The
+writer takes the first source that answers, per field: the checkout, then
+`build-info.json`, then `--repository` / `--ref`. A build's own identity wins
+because it is read where the build is, while the flags are one value for every
+build on the command line. A run whose build still has no repository or branch
+is not written at all.
 
 A server-facts file is written on the server's host at setup, once per build
 with that build's server running as it will for the benchmark:

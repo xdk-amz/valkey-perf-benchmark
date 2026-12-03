@@ -39,6 +39,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from dashboards.explorer import cells, fingerprint, idscan, keynames, schema
 
 RUNS_DIR = "vpb-runs"
+# what an installed binary that is not part of a checkout says it was built from, beside the binary
+BUILD_INFO_FILE = "build-info.json"
 HARNESS_REPO = "valkey-io/valkey-perf-benchmark"
 BUILD_REPO = "valkey-io/valkey"
 ROOT = Path(__file__).resolve().parent
@@ -763,8 +765,10 @@ def local_info(port: int, host: str = "127.0.0.1") -> Dict[str, str]:
 
 
 # ---------------------------------------------------------------- run facts
-def add_arguments(p, ref: bool = True) -> None:
-    """The options every runner takes for its run files."""
+def add_arguments(p, benchmark: bool = True) -> None:
+    """The options every runner takes for its run files. benchmark: also the options only benchmark.py takes
+    (matrix_runner.py names its server host, reads its builds and pairs its reps itself).
+    """
     p.add_argument(
         "--data-set",
         default="community",
@@ -773,7 +777,14 @@ def add_arguments(p, ref: bool = True) -> None:
         "fork:<owner>/<repo> or a published data set name (dashboards/explorer/README.md) "
         "(default community)",
     )
-    if ref:
+    p.add_argument(
+        "--ref",
+        default=None,
+        help="branch or tag the builds come from, for the run file, used only when neither the build's "
+        f"checkout (its own branch, or a branch at the commit) nor a {BUILD_INFO_FILE} beside the binary "
+        "can say; else, on benchmark.py, a --commits value that is not a SHA",
+    )
+    if benchmark:
         p.add_argument(
             "--server-ssh",
             default=None,
@@ -785,12 +796,6 @@ def add_arguments(p, ref: bool = True) -> None:
             default=None,
             type=_instance_type,
             help="instance type of a server on another host when it cannot be read there",
-        )
-        p.add_argument(
-            "--ref",
-            default=None,
-            help="branch or tag the commits come from, for the run file, used only when the checkout cannot "
-            "say (its own branch, or a branch at the commit); else a --commits value that is not a SHA",
         )
         p.add_argument(
             "--server-facts",
@@ -885,6 +890,47 @@ def checkout_ref(run: Optional[Run], tree: Optional[str], sha: str) -> Optional[
         if names:
             return sorted(names, key=lambda n: (len(n), n))[0]
     return None
+
+
+def installed_build(run: Optional[Run], executable: Optional[str]) -> Dict[str, str]:
+    """What a binary that is not part of a checkout says it was built from: the build-info.json beside it,
+    read over run so a binary on the server's host is read there. A build shipped as a bare file (copied to
+    the host, no clone) has no checkout to ask, so whoever installs it writes
+
+        {"repo": "<owner>/<name>", "ref": "<branch or tag>"}
+
+    beside the binary. Both keys are optional and must be non-empty strings; a file that is not JSON, not an
+    object, or holds anything else is logged as an error and ignored. Empty when there is no such file.
+    """
+    if not run or not executable:
+        return {}
+    path = os.path.join(os.path.dirname(executable), BUILD_INFO_FILE)
+    rc, out, _ = run(f"cat {shlex.quote(path)}", 10)
+    if rc != 0 or not out.strip():
+        return {}
+    try:
+        doc = json.loads(out)
+    except ValueError as e:
+        logging.error(f"vpb-result: {path} is not JSON, ignored: {e}")
+        return {}
+    if not isinstance(doc, dict):
+        logging.error(f"vpb-result: {path} is not a JSON object, ignored")
+        return {}
+    said = {}
+    for key in ("repo", "ref"):
+        value = doc.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value.strip():
+            logging.error(
+                f"vpb-result: {path}: {key} is not a non-empty string, ignored"
+            )
+            continue
+        said[key] = value.strip()
+    if "repo" in said and not GITHUB_REMOTE.search(f"github.com/{said['repo']}"):
+        logging.error(f"vpb-result: {path}: repo is not <owner>/<name>, ignored")
+        del said["repo"]
+    return said
 
 
 @lru_cache(maxsize=1)
@@ -1534,6 +1580,7 @@ def matrix_runs(
     *,
     data_set: str,
     repository: Optional[str],
+    ref: Optional[str] = None,
     server_cpus: Dict[str, Optional[str]],
     client_cpus: Optional[str],
     network: str,
@@ -1635,10 +1682,11 @@ def matrix_runs(
                 "label": label,
                 "sha": sha,
                 "time": built.get("time"),
-                # the repository and branch the build's own checkout names, never the --build label or a
-                # default; --repository is used only when the checkout could not be read
+                # the repository and branch the build itself names (its checkout, else the build-info file
+                # beside its binary), never the --build label or a default; --repository and --ref are used
+                # only when neither of those could be read
                 "repo": built.get("repo") or repository,
-                "ref": built.get("ref"),
+                "ref": built.get("ref") or ref,
                 "facts": facts,
                 "cells": [],
                 "t": [],
@@ -1696,14 +1744,17 @@ def server_build(
     info: Dict[str, Any], run: Optional[Run], executable: Optional[str], sha: str
 ) -> Dict[str, Any]:
     """A matrix rep's record of its server build: build_info, the commit time, and the repository and branch
-    its checkout was cloned from (the tree the binary sits in, read on the server's host).
+    it was built from -- what its checkout says (the tree the binary sits in, read on the server's host),
+    else the build-info.json beside the binary (installed_build), for a binary shipped as a bare file.
     """
     tree = os.path.dirname(os.path.dirname(executable)) if executable else None
+    repo, ref = checkout_repo(run, tree), checkout_ref(run, tree, sha)
+    said = installed_build(run, executable) if not (repo and ref) else {}
     return {
         "info": build_info(info, run, executable, sha),
         "time": commit_time(run, tree, sha),
-        "repo": checkout_repo(run, tree),
-        "ref": checkout_ref(run, tree, sha),
+        "repo": repo or said.get("repo"),
+        "ref": ref or said.get("ref"),
     }
 
 
@@ -1732,7 +1783,8 @@ def check_build(run: Dict[str, Any]) -> None:
     if missing:
         raise ValueError(
             f"run {run.get('id')}: the build's {', '.join(missing)} is not known "
-            "(the checkout's origin remote and branch); no run file written"
+            f"(its checkout's origin remote and branch, a {BUILD_INFO_FILE} beside its binary, "
+            "or --repository/--ref); no run file written"
         )
 
 

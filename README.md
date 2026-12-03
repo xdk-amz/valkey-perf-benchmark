@@ -537,9 +537,15 @@ each cell with every rep, and the same facts for every scenario: the build
 the server's and client's host (instance type, CPU, memory, NIC,
 virtualization, OS, kernel and its settings), read at run time (see
 `dashboards/explorer/SCHEMA.md`).
-`--data-set` and `--ref` name the data set and branch, `--server-ssh` lets
+`--data-set` names the data set, `--server-ssh` lets
 `benchmark.py` read a remote server's host, and `--server-instance-type`
 gives its type when that host cannot.
+A build's repository and branch come from the build's own checkout (the tree
+its binary sits in); for a binary shipped to the server host as a bare file,
+from a `build-info.json` beside it (`{"repo": "<owner>/<name>", "ref":
+"<branch or tag>"}`); else from `--repository` and `--ref`, in that order. A
+run whose build has neither is not written
+(`dashboards/explorer/README.md`).
 `python -m dashboards.explorer build results/ --out site/` turns any
 results directory into the static Single run and Compare views.
 

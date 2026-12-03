@@ -277,14 +277,21 @@ CHECKOUT = {
 }
 
 
-def matrix_docs(io_threads=None, rows_extra=None, aba_rounds=None):
+def matrix_docs(
+    io_threads=None,
+    rows_extra=None,
+    aba_rounds=None,
+    checkout=CHECKOUT,
+    repository=None,
+    ref=None,
+):
     cfg = matrix_runner.load("command-throughput", "@iot4-p1")
     cells_ = [c for g in cfg["test_groups"] for c in g["scenarios"]]
     for c, n in zip(cells_, io_threads or []):
         c["io_threads"] = n
 
     def built(label):
-        repo, ref = CHECKOUT[label]
+        repo, ref = checkout.get(label, (None, None))
         return {"info": FACTS["build_info"], "time": "2026-11-19T10:00:00+00:00",
                 "repo": repo, "ref": ref}  # fmt: skip
 
@@ -317,7 +324,8 @@ def matrix_docs(io_threads=None, rows_extra=None, aba_rounds=None):
         ]
         manifest["order"], manifest["aba_rounds"] = "aba", aba_rounds
         manifest["builds"] = [{"label": label, "sha": sha} for label, sha in BUILDS]
-    docs = vpb_result.matrix_runs(cfg, cells_, rows, manifest, data_set="community", repository=None,
+    docs = vpb_result.matrix_runs(cfg, cells_, rows, manifest, data_set="community",
+                                  repository=repository, ref=ref,
                                   server_cpus={c["id"]: "1-6" for c in cells_}, client_cpus="16-31",
                                   network="network, separate hosts")  # fmt: skip
     return docs, cells_
@@ -784,6 +792,87 @@ def test_a_checkout_that_cannot_say_leaves_the_build_unidentified(tmp_path):
     ):
         assert f(vpb_result.local_run, str(tmp_path / "plain")) is None
         assert f(None, str(tmp_path / "plain")) is None
+
+
+def a_bare_binary(path: Path, info=None) -> str:
+    """A valkey-server installed as a bare file, no checkout anywhere above it; info, when given, is the
+    build-info.json written beside it (a string is written as it is, so a bad file can be tested).
+    """
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "valkey-server").write_text("#!/bin/sh\n")
+    if info is not None:
+        (path / vpb_result.BUILD_INFO_FILE).write_text(
+            info if isinstance(info, str) else json.dumps(info)
+        )
+    return str(path / "valkey-server")
+
+
+def test_a_bare_binary_names_its_build_in_the_file_beside_it(tmp_path):
+    exe = a_bare_binary(
+        tmp_path / "builds" / ("a" * 40), {"repo": "o/valkey", "ref": "my-branch"}
+    )
+    said = vpb_result.installed_build(vpb_result.local_run, exe)
+    assert said == {"repo": "o/valkey", "ref": "my-branch"}
+    build = vpb_result.server_build({}, vpb_result.local_run, exe, "a" * 40)
+    assert (build["repo"], build["ref"]) == ("o/valkey", "my-branch")
+    # a checkout answers first: it is read where the build is, the file only says what it was told
+    tree = tmp_path / "valkey"
+    sha = a_checkout(tree, "https://github.com/o/fork", "checkout-branch")
+    in_tree = a_bare_binary(tree / "src", {"repo": "o/valkey", "ref": "my-branch"})
+    build = vpb_result.server_build({}, vpb_result.local_run, in_tree, sha)
+    assert (build["repo"], build["ref"]) == ("o/fork", "checkout-branch")
+
+
+def test_a_build_info_file_that_says_nothing_usable_is_ignored(tmp_path, caplog):
+    for n, info in enumerate(
+        (
+            None,  # no file at all
+            "{not json",
+            '["o/valkey"]',
+            {"repo": 7, "ref": ""},
+            {"repo": "not-a-repo", "ref": "my-branch"},
+        )
+    ):
+        exe = a_bare_binary(tmp_path / f"b{n}", info)
+        said = vpb_result.installed_build(vpb_result.local_run, exe)
+        assert "repo" not in said, info
+        if n == 4:  # a bad repo does not take the ref down with it
+            assert said == {"ref": "my-branch"}
+        elif n:
+            assert said == {} and caplog.records, info
+        caplog.clear()
+    assert (
+        vpb_result.installed_build(None, str(tmp_path / "b0" / "valkey-server")) == {}
+    )
+
+
+def test_the_matrix_flags_name_the_build_no_other_source_can(tmp_path):
+    docs, _ = matrix_docs(checkout={}, repository="o/valkey", ref="my-branch")
+    for d in docs:
+        assert (d["run"]["build"]["repo"], d["run"]["build"]["ref"]) == (
+            "o/valkey",
+            "my-branch",
+        )
+        assert schema.check_doc(d, d["run"]["id"]) == []
+        assert vpb_result.write_run(tmp_path, d).exists()
+    # build.ref is no fingerprint field: the same run under another branch keeps its id
+    other, _ = matrix_docs(checkout={}, repository="o/valkey", ref="other-branch")
+    assert [d["run"]["id"] for d in other] == [d["run"]["id"] for d in docs]
+    # and the checkout still wins over the flags
+    docs, _ = matrix_docs(repository="o/valkey", ref="my-branch")
+    assert sorted(d["run"]["build"]["ref"] for d in docs) == [
+        "a-candidate-branch",
+        "unstable",
+    ]
+
+
+def test_a_matrix_run_no_source_can_name_is_not_written(tmp_path):
+    docs, _ = matrix_docs(checkout={})
+    for d in docs:
+        assert (d["run"]["build"]["repo"], d["run"]["build"]["ref"]) == (None, None)
+        with pytest.raises(ValueError, match="build's repo, ref"):
+            vpb_result.write_run(tmp_path, d)
+    assert not (tmp_path / "vpb-runs").exists()
 
 
 def test_a_run_whose_build_is_not_identified_is_not_written(tmp_path):
