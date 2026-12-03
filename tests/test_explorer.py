@@ -2281,21 +2281,21 @@ def test_a_variant_cell_pairs_with_the_base_cell_of_another_build(tmp_path):
     assert any(r.split(" · ")[0].endswith("-tier") for r in g["g"]["rows"])
     # a link to the two run files pairs them by the base too
     assert g["run"]["counts"]["fail"] == 12 and g["run"]["counts"]["notOnBoth"] == 0
-    # each side's key server settings, the on/off setting named for both
+    # each side's server settings are rows of the config table, the one place that states them
     s = harness(
         "eval:compare",
         {
             "k": "(async () => { const a = (await getRun('"
             + CI1_ID
             + "')), b = await getRun('b-on');"
-            " const sa = serverConfig(a.run, a.cells[0]), sb = serverConfig(b.run, b.cells[0]);"
-            " const n = keySettingNames([sa, sb]); return [n, keySettings(sa, n), keySettings(sb, n)]; })()"
+            " const rows = configDiffRows(cellLeaves(a, a.cells[0]), cellLeaves(b, b.cells[0]));"
+            " return rows.filter((r) => !r.same).map((r) => [r.key, r.a, r.b]); })()"
         },
         *files,
     )["k"]
-    assert "ext-storage-enabled" in s[0] and "maxmemory" in s[0]
-    assert "ext-storage-enabled no" in s[1] and "ext-storage-enabled yes" in s[2]
-    assert "maxmemory 1 GiB" in s[2]
+    keyed = {r[0]: r for r in s}
+    assert keyed["server_config.maxmemory"][1:] == [None, "1073741824"]
+    assert keyed["server_config.ext-storage-enabled"][1:] == [None, "yes"]
     # the format takes base only as another cell's id
     bad = copy.deepcopy(on)
     bad["cells"][0]["base"] = bad["cells"][0]["id"]

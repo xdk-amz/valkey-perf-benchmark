@@ -87,7 +87,6 @@ function runHeader(run) {
       b.time ? ` (${b.time.slice(0, 10)})` : "",
       r.started ? ` · run ${r.started.slice(0, 10)}` : "",
       ` · valkey-perf-benchmark `, h("span", { class: "mono" }, (r.harness.sha || "").slice(0, 7))),
-    keySettingsLine(serverConfig(r), keySettingNames([serverConfig(r)])),
     fingerprintLine(fingerprint(r)),
     h("p", { class: "note" }, h("a", { href: `compare.html#${new URLSearchParams({ a: r.id })}`, target: "_self" }, "Compare this run with another")),
   ];
@@ -323,7 +322,6 @@ function renderCell(run, cell) {
       ["Server", fp.server.instance_type || "not recorded"], ["Client host", fp.client.instance_type || "not recorded"],
       ["Cell id", c.id], ["Command sent", c.command_line || "not recorded"],
       ["Harness", `${r.harness.repo} ${r.harness.sha || "not recorded"}`], ["Data set", r.data_set],
-      ...keySettingNames([serverConfig(r, c)]).map((k) => [`Server ${k}`, settingValue(k, serverConfig(r, c)[k])]),
     ].map(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))])),
     h("h3", {}, "Values"),
     sessionText(cell.by[run.m]) ? h("p", { class: "note" }, `Each value is ${sessionText(cell.by[run.m])}; every session is below.`) : null,

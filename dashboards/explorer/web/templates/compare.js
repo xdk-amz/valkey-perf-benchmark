@@ -547,10 +547,7 @@ function panelConfig(rows) {
   const key = (d, c) => (d ? `${d.run.id}\u0002${c.config}` : "");
   const pairs = [...new Map(rows.map((r) => [`${key(r.cell.da, r.cell.ca)}\u0001${key(r.cell.db, r.cell.cb)}`, r.cell])).values()];
   const scen = new Set(FP.fields.filter((f) => f.group === "scenario").map((f) => f.field));
-  const scs = (c) => [c.da && serverConfig(c.da.run, c.ca), c.db && serverConfig(c.db.run, c.cb)];
-  const names = keySettingNames(pairs.flatMap((c) => scs(c).filter(Boolean)));
-  const settings = pairs.flatMap((c) => { const [sa, sb] = scs(c); return [sa && keySettingsLine(sa, names, "A server"), sb && keySettingsLine(sb, names, "B server")]; });
-  return [...settings, ...pairs.map((c) => {
+  return pairs.map((c) => {
     const fa = c.da && fingerprint(c.da.run), fb = c.db && fingerprint(c.db.run);
     const ds = configDiffRows(c.da && cellLeaves(c.da, c.ca), c.db && cellLeaves(c.db, c.cb));
     const nd = ds.filter((x) => !x.same).length;
@@ -558,7 +555,7 @@ function panelConfig(rows) {
     const head = `Config: ${nd ? `${nd} of ${ds.length} keys differ` : "the same"}${more.length ? `; setups also differ in ${more.map(fieldName).join(", ")}` : ""}` +
       (pairs.length > 1 ? ` (${(c.da || c.db).run.id})` : "");
     return lazyDetails(head, () => diffTable(ds), { class: "cfg" });
-  })];
+  });
 }
 
 const onBoth = (c) => c.a && c.b;
@@ -717,8 +714,6 @@ function renderCellReps(m, cell, back) {
     h("h2", { style: "margin-top: 12px", tabindex: "-1", class: "cell-title" }, cellTitle(cell)),
     h("dl", { class: "kv" }, [
       ["Scenario", any.family], ["A", seriesLabel(S.a)], ["B", seriesLabel(S.b)], ["Command sent", any.command_line || "not recorded"],
-      ...((sa, sb) => ((names) => [sa && ["A server", keySettings(sa, names)], sb && ["B server", keySettings(sb, names)]].filter(Boolean))(
-        keySettingNames([sa, sb].filter(Boolean))))(cell.da && serverConfig(cell.da.run, cell.ca), cell.db && serverConfig(cell.db.run, cell.cb)),
     ].map(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))])),
     h("div", { class: "scroll" }, h("table", {},
       h("thead", {}, h("tr", {}, [mm === m ? mlabel(m) : "Client throughput (ops/s)", "A", "B", "Change", "Absolute", "Pairs", "Verdict"].map((x, i) => h("th", { scope: "col", class: i && i < 5 ? "num" : "" }, x)))),

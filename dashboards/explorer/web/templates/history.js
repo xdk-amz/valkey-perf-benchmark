@@ -184,7 +184,7 @@ function renderSelectors() {
 
 // the distinct fingerprints in view, each with the run it identifies
 function fingerprints(docs, model) {
-  const seen = new Set(), names = keySettingNames(docs.map((d) => serverConfig(d.run)));
+  const seen = new Set();
   const rows = [];
   for (const d of [...docs].sort((a, b) => when(a.run.build.time) - when(b.run.build.time) || a.run.id.localeCompare(b.run.id))) {
     const fp = fingerprint(d.run);
@@ -196,7 +196,7 @@ function fingerprints(docs, model) {
       h("p", { class: "ids" }, h("a", { href: `https://github.com/${b.repo}/commit/${b.sha}`, class: "mono" }, b.sha.slice(0, 9)),
         b.time ? ` (${b.time.slice(0, 10)})` : "", d.run.started ? ` · run ${d.run.started.slice(0, 10)}` : "", setup ? ` · ${setup}` : "",
         ` · valkey-perf-benchmark `, h("span", { class: "mono" }, (d.run.harness.sha || "").slice(0, 7))),
-      keySettingsLine(serverConfig(d.run), names), fingerprintLine(fp)));
+      fingerprintLine(fp)));
   }
   return h("section", { class: "block", id: "fingerprint" }, h("h2", {}, "Fingerprint"), rows);
 }

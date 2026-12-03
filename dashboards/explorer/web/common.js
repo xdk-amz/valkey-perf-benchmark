@@ -753,27 +753,10 @@ function fingerprintDiff(a, b, ignore) {
   return FP.fields.map((f) => f.field).filter((k) => !ignore.includes(k) && canonical(a.values[k] ?? null) !== canonical(b.values[k] ?? null));
 }
 
-// ---------- key server settings ----------
-// The server settings a reader needs to tell runs apart at a glance, from the run's recorded server config
-// (the settings every cell of the run shares, fingerprint.server_config, with a cell's own, server_config): maxmemory
-// and its policy, and every <feature>-enabled setting that is yes on any of the configs in view (one without it
-// shows "no"). Generic: no setting is named for one fork.
-const KEY_SETTINGS = ["maxmemory", "maxmemory-policy"];
+// ---------- a cell's server settings ----------
+// The server config a cell ran under: the settings every cell of the run shares (fingerprint.server_config) with
+// the cell's own (server_config) over them. The config table is where a reader compares them.
 const serverConfig = (run, cell) => ({ ...((run.fingerprint && run.fingerprint.server_config) || {}), ...((cell && cell.server_config) || {}) });
-function keySettingNames(configs) {
-  const on = new Set();
-  for (const sc of configs) for (const [k, v] of Object.entries(sc)) if (/-enabled$/.test(k) && /^(yes|1|true)$/i.test(String(v))) on.add(k);
-  return [...KEY_SETTINGS.filter((k) => configs.some((sc) => k in sc)), ...[...on].sort()];
-}
-function settingValue(k, v) {
-  if (v === undefined) return /-enabled$/.test(k) ? "no" : "not recorded";
-  if (k === "maxmemory") { const n = Number(v); return !n ? "0 (no limit)" : n >= 2 ** 30 && n % 2 ** 20 === 0 && n / 2 ** 30 >= 1 ? `${+(n / 2 ** 30).toPrecision(3)} GiB` : `${Math.round(n / 2 ** 20).toLocaleString("en-US")} MiB`; }
-  return String(v);
-}
-// "maxmemory 1 GiB · maxmemory-policy allkeys-lru · ext-storage-enabled yes": a server config's key settings among names
-const keySettings = (sc, names) => names.map((k) => `${k} ${settingValue(k, sc[k])}`).join(" · ");
-const keySettingsLine = (sc, names, label = "Server") =>
-  names.length ? h("p", { class: "note settings" }, `${label}: ${keySettings(sc, names)}`) : null;
 // a cell's scenario config, {path, inline}, from its run's configs
 const cellConfig = (run, cell) => (run.configs || {})[cell.config] || { path: null, inline: null };
 
