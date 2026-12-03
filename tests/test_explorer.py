@@ -1546,11 +1546,12 @@ def test_a_b_tables_mark_what_differs():
         " return diffRows(fingerprintLeaves(a), fingerprintLeaves(b)).filter((r) => !r.same).map((r) => [r.key, r.a, r.b]); })()",
     }
     got = harness("eval:compare", q, CI1, CI9)
+    # a leaf carries its path, the text a table cell shows and the value itself
     assert got["leaves"] == [
-        ["a.b", "1"],
-        ["a.c", "1, 2"],
-        ["d[0].x", "y"],
-        ["e", None],
+        ["a.b", "1", 1],
+        ["a.c", "1, 2", [1, 2]],
+        ["d[0].x", "y", "y"],
+        ["e", None, None],
     ]
     assert got["rows"] == [
         {"key": "k", "a": "1", "b": "2", "same": False},
@@ -1678,9 +1679,16 @@ def test_config_table_collapses_the_settings_one_side_does_not_record(tmp_path):
     ]
     one = keyed["config.custom-server-configs"]
     assert one[1] is None and one[3] is False
-    assert one[2] == (
-        '{"activedefrag": "yes", "ext-storage-enabled": "yes", '
-        '"ext-storage-engine": "flashcache", "ext-storage-capacity": "8gb"}'
+    # the set is JSON a reader can follow: indented, with its keys sorted
+    assert one[2] == json.dumps(
+        {
+            "activedefrag": "yes",
+            "ext-storage-capacity": "8gb",
+            "ext-storage-enabled": "yes",
+            "ext-storage-engine": "flashcache",
+        },
+        indent=2,
+        sort_keys=True,
     )
     # a setting both sides record keeps its own row and is marked when it differs
     assert keyed["config.custom-server-configs.maxmemory"][1:] == [
@@ -1704,6 +1712,99 @@ def test_config_table_collapses_the_settings_one_side_does_not_record(tmp_path):
         *files,
     )["all"]
     assert "server_config.ext-storage-path" in rows
+
+
+def grouped_steps(doc, run_id, sha, name, custom, steps):
+    """A grouped run file whose inline config names its scenario and the steps only this side runs."""
+    d = as_build(doc, run_id, sha, 1.0) if sha else renamed(doc, run_id)
+    entry = {
+        "path": None,
+        "inline": {
+            "scenario_model": {"config": name},
+            "custom-server-configs": custom,
+            "test_groups": [{"group": 1, "scenarios": [{"id": name, **steps}]}],
+        },
+    }
+    key = cells.config_key(entry)
+    d["run"]["configs"] = {key: entry}
+    for c in d["cells"]:
+        c["config"] = key
+    return schema.finish(d)
+
+
+WAIT_INFO = {
+    "wait_info": {
+        "section": "ext_storage",
+        "field": "ext_storage_num_items_spilling_to_storage",
+        "value": 0,
+        "timeout": 300,
+    }
+}
+KEY_STATES = {
+    "key_states": {
+        "command": "DEBUG OBJECT",
+        "field": "storage_state",
+        "in_memory": [0, 1],
+        "as": "mem_values_pct",
+    }
+}
+STEPS = {"after_populate": [WAIT_INFO, KEY_STATES], "after_run": [WAIT_INFO]}
+ROWS_QUERY = (
+    "(async () => { const a = await getRun('u-plain'), b = await getRun('t-tiering');"
+    " const rows = configDiffRows(cellLeaves(a, a.cells[0]), cellLeaves(b, b.cells[0]));"
+    " return { rows: rows.map((r) => [r.key, r.a, r.b, r.same, r.collapsed || null]),"
+    " keys: rows.length, differ: rows.filter((r) => !r.same).length }; })()"
+)
+
+
+@node
+def test_config_table_collapses_a_subtree_one_side_does_not_record(tmp_path):
+    """The steps only a tiering config runs are one row at the path the other side does not record, and the
+    settings only it passes are one row of custom-server-configs: no row sits under either.
+    """
+    ci = load(CI1)
+    plain = grouped_steps(ci, "u-plain", None, "unif80-v128", {"maxmemory": "0"}, {})
+    tier = grouped_steps(
+        ci,
+        "t-tiering",
+        "e" * 40,
+        "unif80-v128-tiering",
+        {"maxmemory": "1072693248", "ext-storage-enabled": "yes"},
+        STEPS,
+    )
+    got = harness("eval:compare", {"cfg": ROWS_QUERY}, *write(tmp_path, plain, tier))[
+        "cfg"
+    ]
+    rows = got["rows"]
+    keyed = {r[0]: r for r in rows}
+    collapsed = {r[0]: r[4] for r in rows if r[4]}
+    assert collapsed == {
+        "config.custom-server-configs": "keys",
+        "config.test_groups[0].scenarios[0].after_populate": "subtree",
+        "config.test_groups[0].scenarios[0].after_run": "subtree",
+    }
+    # a collapsed subtree is the whole row: no key under it is listed, and the set itself is one key
+    for c, kind in collapsed.items():
+        if kind == "subtree":
+            assert not [k for k in keyed if k.startswith(c) and k != c], c
+    assert len(keyed) == len(rows) == got["keys"]
+    assert got["differ"] == len([r for r in rows if not r[3]])
+    # each collapsed row is one key the other side does not record, holding its value as sorted, indented JSON
+    one = keyed["config.test_groups[0].scenarios[0].after_populate"]
+    assert one[1] is None and one[3] is False
+    assert one[2] == json.dumps([WAIT_INFO, KEY_STATES], indent=2, sort_keys=True)
+    assert keyed["config.test_groups[0].scenarios[0].after_run"][2] == json.dumps(
+        [WAIT_INFO], indent=2, sort_keys=True
+    )
+    assert keyed["config.custom-server-configs"][2] == json.dumps(
+        {"ext-storage-enabled": "yes"}, indent=2, sort_keys=True
+    )
+    # the setting both sides pass keeps its own row
+    assert keyed["config.custom-server-configs.maxmemory"][1:4] == [
+        "0",
+        "1072693248",
+        False,
+    ]
 
 
 def configured(doc, run_id, sha, name, big):

@@ -577,7 +577,7 @@ function fingerprint(run) {
 const fieldName = (f) => f.replace(/_/g, " ").replace(/\bcpu\b/g, "CPU").replace(/\bos\b/, "OS").replace(/\bnic\b/, "NIC");
 function fieldValue(v) {
   if (v === undefined) return h("span", { class: "nr" }, "not recorded");
-  if (!Array.isArray(v)) return h("span", { class: "mono" }, typeof v === "string" ? v : canonical(v));
+  if (!Array.isArray(v)) return h("span", { class: "mono" }, typeof v === "string" ? v : typeof v === "object" ? readableJson(v) : canonical(v));
   if (v.length <= 6) return h("span", { class: "mono" }, v.map((x) => (typeof x === "string" ? x : canonical(x))).join(", "));
   return h("details", {}, h("summary", {}, `${v.length} values`), h("div", { class: "mono" }, v.map((x) => (typeof x === "string" ? x : canonical(x))).join(", ")));
 }
@@ -642,40 +642,86 @@ addEventListener("keydown", (e) => {
   if (i < 0 || (e.shiftKey && i === 0) || (!e.shiftKey && i === f.length - 1)) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0].focus(); }
 });
 // ---------- A against B, key by key ----------
-// a value's leaves as [path, text]: objects by key, arrays of objects by index, any other array as one list
+// a value's leaves as [path, text, value]: objects by key, arrays of objects by index, any other array as one list
 function leaves(v, path = "", out = []) {
   const deep = v && typeof v === "object" && Object.keys(v).length && !(Array.isArray(v) && v.every((x) => x === null || typeof x !== "object"));
   if (!deep) out.push([path, v === undefined || v === null ? undefined : typeof v === "string" ? v
-    : Array.isArray(v) ? v.map((x) => (typeof x === "string" ? x : canonical(x))).join(", ") : canonical(v)]);
+    : Array.isArray(v) ? v.map((x) => (typeof x === "string" ? x : canonical(x))).join(", ") : canonical(v), v]);
   else if (Array.isArray(v)) v.forEach((x, i) => leaves(x, `${path}[${i}]`, out));
   else for (const k of Object.keys(v)) leaves(v[k], path ? `${path}.${k}` : k, out);
   return out;
+}
+// JSON a reader can follow in a table cell: indented, with every object's keys in sorted order
+const sortKeys = (v) => (Array.isArray(v) ? v.map(sortKeys)
+  : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortKeys(v[k])])) : v);
+const readableJson = (v) => JSON.stringify(sortKeys(v), null, 2);
+// a path's own parents, shortest first: "a.b[0].c" -> ["a", "a.b", "a.b[0]"]
+function pathParents(p) {
+  const out = [];
+  for (let i = 1; i < p.length; i++) if (p[i] === "." || p[i] === "[") out.push(p.slice(0, i));
+  return out;
+}
+// what a path holds under a parent, as keys and indices: "[0].wait_info.field" -> [0, "wait_info", "field"]
+function pathSegments(rest) {
+  const out = [];
+  for (const m of rest.matchAll(/\[(\d+)\]|\.?([^.[\]]+)/g)) out.push(m[1] === undefined ? m[2] : Number(m[1]));
+  return out;
+}
+// the value a set of [segments, value] pairs holds, rebuilt as the objects and arrays their paths name
+function rebuild(items) {
+  const holder = {};
+  for (const [segs, v] of items) {
+    if (!segs.length) return v;
+    let cur = holder, key = "root";
+    for (const s of segs) {
+      if (cur[key] === undefined) cur[key] = typeof s === "number" ? [] : {};
+      cur = cur[key];
+      key = s;
+    }
+    cur[key] = v;
+  }
+  return holder.root;
 }
 // rows of an A/B table: every key either side has, in the order they first appear; a key one side lacks is undefined
 function diffRows(a, b) {
   const ma = new Map(a || []), mb = new Map(b || []);
   return [...new Set([...ma.keys(), ...mb.keys()])].map((k) => ({ key: k, a: ma.get(k), b: mb.get(k), same: ma.get(k) === mb.get(k) }));
 }
-// Rows of a config table: diffRows, with the server settings one side passes under custom-server-configs and the
-// other does not record at all (a tiering build's ext-storage-* keys against a build without them) collapsed into
-// one row keyed by custom-server-configs itself: each side's value is the keys only it has, as a JSON object, or
-// not recorded when it has none. A key both sides record keeps its own row and is marked when it differs. The
-// collapsed row is one key, so the counts and the "Differences only" toggle see it as one.
+// Rows of a config table: diffRows, with what one side does not record at all collapsed into one row holding it
+// as JSON, so no row is ever a descendant of a collapsed row:
+//   - an object or list only one side has: one row at the highest path the other side records nothing under (a
+//     tiering config's after_populate steps against a config without them), and no rows for its leaves;
+//   - the server settings one side passes under custom-server-configs and the other does not record, inside a
+//     custom-server-configs both sides have: one row keyed by custom-server-configs itself, holding the keys only
+//     that side has. A setting both sides record keeps its own row and is marked when it differs.
+// A collapsed row is one key, so the counts and the "Differences only" toggle see it as one.
 const CUSTOM_CONFIGS = /^((?:.*\.)?custom-server-configs)\.(.+)$/;
 function configDiffRows(a, b) {
+  const paths = (xs) => new Map((xs || []).map(([p, , v]) => [p, v]));
+  const pa = paths(a), pb = paths(b);
+  // every path a side records, and every path it records something under
+  const under = (xs) => new Set((xs || []).flatMap(([p]) => [p, ...pathParents(p)]));
+  const ua = under(a), ub = under(b);
   const groups = new Map(), seen = new Set();
-  const rows = diffRows(a, b).map((r) => {
-    const m = r.a !== undefined && r.b !== undefined ? null : CUSTOM_CONFIGS.exec(r.key);
-    if (!m) return r;
-    let g = groups.get(m[1]);
-    if (!g) groups.set(m[1], (g = { key: m[1], only: { a: [], b: [] }, same: false }));
-    for (const k of ["a", "b"]) if (r[k] !== undefined) g.only[k].push([m[2], r[k]]);
+  const group = (key, kind, side, rest, value) => {
+    let g = groups.get(key);
+    if (!g) groups.set(key, (g = { key, kind, only: { a: [], b: [] } }));
+    g.only[side].push([pathSegments(rest), value]);
     return g;
+  };
+  const rows = diffRows(a, b).map((r) => {
+    if (pa.has(r.key) && pb.has(r.key)) return r;
+    const side = pa.has(r.key) ? "a" : "b";
+    const q = pathParents(r.key).find((p) => !(side === "a" ? ub : ua).has(p));
+    const value = (side === "a" ? pa : pb).get(r.key);
+    if (q) return group(q, "subtree", side, r.key.slice(q.length), value);
+    const m = CUSTOM_CONFIGS.exec(r.key);
+    return m ? group(m[1], "keys", side, r.key.slice(m[1].length), value) : r;
   });
-  const obj = (xs) => (xs.length ? `{${xs.map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(", ")}}` : undefined);
+  const val = (xs) => (xs.length ? readableJson(rebuild(xs)) : undefined);
   // the collapsed row takes the place of the group's first key; a group neither side records at all says nothing
   return rows.filter((r) => (!r.only ? true : seen.has(r) ? false : (seen.add(r), r.only.a.length || r.only.b.length)))
-    .map((r) => (r.only ? { key: r.key, a: obj(r.only.a), b: obj(r.only.b), same: false } : r));
+    .map((r) => (r.only ? { key: r.key, a: val(r.only.a), b: val(r.only.b), same: false, collapsed: r.kind } : r));
 }
 // A table of key | A | B with the differing rows marked, and a toggle that hides the rest (on when any differ)
 function diffTable(rows, names = ["A", "B"]) {

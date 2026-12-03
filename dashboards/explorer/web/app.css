@@ -234,6 +234,8 @@ table.difftable { width: 100%; table-layout: fixed; font-size: var(--step--1); }
 table.difftable th[scope=col]:first-child { width: 36%; }
 table.difftable th[scope=row] { white-space: normal; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 0.92em; }
 table.difftable td { overflow-wrap: anywhere; }
+/* a collapsed row holds its value as indented JSON: keep the indent and wrap the long lines */
+table.difftable td .mono, table.fptable td .mono { white-space: pre-wrap; overflow-wrap: anywhere; }
 table.difftable tr.diff th, table.difftable tr.diff td { background: var(--diff); }
 table.difftable .mark { font-weight: 700; }
 table.difftable.only-diff tr.same { display: none; }
