@@ -1,5 +1,4 @@
 {
-  "description": "Zipfian 80/20 over 500K keys of 400 B, in memory",
   "read_pct": 80,
   "clients": 200,
   "ops": 10000000,

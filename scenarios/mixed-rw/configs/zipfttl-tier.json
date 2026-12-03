@@ -1,6 +1,5 @@
 {
   "extends": "zipfttl",
-  "description": "Zipfian 80/20 over 4M keys that expire 120 seconds after each write, under a 1gb DRAM cap with FlashCache tiering",
   "maxmemory": "1gb",
   "tiering": {
     "engine": "flashcache",

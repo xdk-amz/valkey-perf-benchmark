@@ -1,5 +1,4 @@
 {
-  "description": "Every compound type, 100K keys of 10 items of 100 B, 80/20, in memory",
   "sweep": {
     "datatype": [
       "hash",

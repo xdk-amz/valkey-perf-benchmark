@@ -1,6 +1,5 @@
 {
   "extends": "v5k",
-  "description": "Zipfian 80/20 with 5 KB values over 776956 keys under a 512mb DRAM cap, 10% of the values fit in memory",
   "maxmemory": "512mb",
   "tiering": {
     "engine": "flashcache",

@@ -1,6 +1,5 @@
 {
   "extends": "zipf80",
-  "description": "Zipfian 80/20 mixed read/write over 4M keys under a 1gb DRAM cap with FlashCache tiering",
   "maxmemory": "1gb",
   "tiering": {
     "engine": "flashcache",

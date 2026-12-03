@@ -1,6 +1,5 @@
 {
   "extends": "unif80-v512",
-  "description": "Uniform 80/20 mixed read/write, 512 B values, 20% of the values in DRAM and the rest on FlashCache",
   "maxmemory_policy": "allkeys-lru",
   "tiering": {
     "engine": "flashcache",

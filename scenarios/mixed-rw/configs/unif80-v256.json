@@ -1,5 +1,4 @@
 {
-  "description": "Uniform 80/20 mixed read/write, 256 B values, keys sized so 20% of the values fit in 1023 MiB, in memory",
   "datatype": "string",
   "read_pct": 80,
   "clients": 200,

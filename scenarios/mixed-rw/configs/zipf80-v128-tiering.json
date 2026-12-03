@@ -1,6 +1,5 @@
 {
   "extends": "zipf80-v128",
-  "description": "Zipfian 80/20 mixed read/write, 128 B values, 20% of the values in DRAM and the rest on FlashCache",
   "maxmemory_policy": "allkeys-lru",
   "tiering": {
     "engine": "flashcache",

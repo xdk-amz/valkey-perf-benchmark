@@ -1,6 +1,5 @@
 {
   "extends": "zipf80-tier",
-  "description": "zipf80-tier (1gb cap) with the share of values in DRAM counted after the load and after the run",
   "server": {
     "enable-debug-command": "local"
   },

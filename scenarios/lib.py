@@ -560,6 +560,10 @@ def vpb_config(
     mod = runner(scenario)
     if engine(scenario) != "benchmark":
         raise ValueError(f"{scenario} runs with matrix_runner.py, not benchmark.py")
+    # a scenario with describe(cfg) says what each of its configs runs, from the config: no config writes its own
+    describe = getattr(mod, "describe", None)
+    if describe:
+        cfg = dict(cfg, description=describe(cfg))
     groups = getattr(mod, "vpb_groups", None)
     out: Dict[str, Any] = {
         "test_name": scenario,
@@ -581,17 +585,20 @@ def vpb_config(
             dict(g, scenarios=with_steps(cfg, g["scenarios"])) for g in groups(cfg)
         ]
     else:
-        out["test_groups"] = [
-            {
-                "group": 1,
-                "description": cfg.get("description") or cell_id(cfg),
-                "scenarios": [
-                    # one-cell configs time every rep's phases (phase_<name>_s)
-                    dict(sc, phase_times=True)
-                    for sc in with_steps(cfg, mod.vpb_scenarios(cfg))
-                ],
-            }
-        ]
+        group = {
+            "group": 1,
+            "description": cfg.get("description") or cell_id(cfg),
+            "scenarios": [
+                # one-cell configs time every rep's phases (phase_<name>_s)
+                dict(sc, phase_times=True)
+                for sc in with_steps(cfg, mod.vpb_scenarios(cfg))
+            ],
+        }
+        # notes(cfg): how the config's sizes were chosen, which the description does not say
+        note = (getattr(mod, "notes", None) or (lambda c: None))(cfg)
+        if note:
+            group["notes"] = note
+        out["test_groups"] = [group]
     if cfg.get("io_threads"):
         t = cfg["io_threads"]
         out["io-threads"] = [int(x) for x in t] if isinstance(t, list) else int(t)

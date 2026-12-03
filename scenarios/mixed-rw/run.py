@@ -12,6 +12,94 @@ The same config runs pure in-memory (maxmemory 0) or tiered (maxmemory and a tie
 
 from scenarios import lib
 
+# A tiering engine's name as a description writes it.
+ENGINES = {"flashcache": "FlashCache"}
+
+
+def _count(n):
+    """A key count as a description writes it, to three figures: 6.38M, 777K, 20K, 500."""
+    for unit, step in (("M", 10**6), ("K", 10**3)):
+        if n >= step:
+            return f"{float(f'{n / step:.3g}'):g}{unit}"
+    return str(n)
+
+
+def _size(n):
+    """A memory size as a description writes it: whole GiB or MiB, else MiB to one decimal."""
+    for unit, step in (("GiB", 1 << 30), ("MiB", 1 << 20)):
+        if n >= step and n % step == 0:
+            return f"{n // step} {unit}"
+    return f"{round(n / (1 << 20), 1):g} MiB"
+
+
+def _data(cfg):
+    """The data set in absolute terms: how many keys, and how big one key's value is."""
+    keys = _count(int(cfg["keyspace"]))
+    if cfg["datatype"] == "string":
+        return f"{keys} keys x {int(cfg['item_size'])} B values"
+    return (
+        f"{keys} {cfg['datatype']} keys x {int(cfg['items_per_key'])} items "
+        f"of {int(cfg['item_size'])} B"
+    )
+
+
+def _where(cfg):
+    """Where the values live: in memory, or split between DRAM and the tiering engine."""
+    mm = lib.size_bytes(cfg["maxmemory"]) if cfg.get("maxmemory") else 0
+    tiering = cfg.get("tiering")
+    if not tiering:
+        return f"maxmemory {_size(mm)}, all in memory" if mm else "all in memory"
+    engine = ENGINES.get(tiering["engine"], tiering["engine"])
+    hot = int(cfg.get("hot_pct") or 0)
+    share = (
+        f"about {hot}% of values in DRAM and the rest on {engine}"
+        if hot
+        else f"the values past it on {engine}"
+    )
+    return f"maxmemory {_size(mm)}, {share}"
+
+
+def describe(cfg):
+    """A config's description, from the config itself. The legs of a cell run the same workload over the same
+    data set and differ only in where the values live, so they say the same thing up to that last part.
+    """
+    read = int(cfg["read_pct"])
+    dist = "Zipfian" if cfg["access_pattern"] == "zipfian" else "Uniform"
+    parts = [f"{dist} {read}/{100 - read} mixed read/write", _data(cfg)]
+    if int(cfg.get("ttl") or 0):
+        parts.append(f"every write expiring after {int(cfg['ttl'])} s")
+    if int(cfg.get("scan_pct") or 0):
+        parts.append(f"{int(cfg['scan_pct'])}% of the clients scanning the keyspace")
+    parts.append(_where(cfg))
+    return ", ".join(parts)
+
+
+def notes(cfg):
+    """How a tiering config's sizes were chosen, which its description does not say. None for an in-memory
+    config: its keyspace is its tiering sibling's, and saying how that was sized would describe a cap it does
+    not run under.
+    """
+    if not cfg.get("tiering"):
+        return None
+    per_key = int(cfg.get("per_key_bytes") or int(cfg.get("keysize") or 0) + 64)
+    value_mem = int(cfg.get("value_mem_bytes") or lib.value_bytes(cfg))
+    hot = int(cfg.get("hot_pct") or 0)
+    if cfg.get("maxmemory_mb"):
+        return (
+            f"Keys sized so about {hot}% of the values fit in maxmemory: "
+            f"({_size(int(cfg['maxmemory_mb']) << 20)} - "
+            f"{_size(int(cfg.get('overhead_mb', 20)) << 20)} overhead) / "
+            f"({per_key} B per key + {hot}% of {value_mem} B per value)."
+        )
+    if hot:
+        return (
+            f"Maxmemory sized so about {hot}% of the values fit in it: "
+            f"{_count(int(cfg['keyspace']))} keys x {per_key} B + "
+            f"{_size(int(cfg.get('overhead_mb', 20)) << 20)} overhead + "
+            f"{hot}% of {_count(int(cfg['keyspace']))} x {value_mem} B."
+        )
+    return None
+
 
 def _string(cfg, sc, reads, writes):
     rc, wc = lib.split(int(cfg["clients"]), cfg["read_pct"])

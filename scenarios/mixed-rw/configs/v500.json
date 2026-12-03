@@ -1,5 +1,4 @@
 {
-  "description": "Zipfian 80/20 with 500 B values over 2410744 keys, in memory",
   "datatype": "string",
   "read_pct": 80,
   "clients": 200,

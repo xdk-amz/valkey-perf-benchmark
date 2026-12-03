@@ -1,5 +1,4 @@
 {
-  "description": "Zipfian 50/50 mixed read/write over 4M keys, in memory",
   "datatype": "string",
   "read_pct": 50,
   "clients": 200,

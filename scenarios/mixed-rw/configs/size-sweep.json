@@ -1,5 +1,4 @@
 {
-  "description": "Zipfian 80/20, value size sweep, keyspace sized so 10% of the values fit in 512mb, in memory",
   "sweep": {
     "item_size": [
       500,
