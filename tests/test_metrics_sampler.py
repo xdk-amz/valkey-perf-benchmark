@@ -465,3 +465,47 @@ def test_series_leaves_out_the_throttle_series_of_a_build_without_external_stora
     s = series([_row(0, 0, blocked_clients="0"), _row(1, 100, blocked_clients="4")])
     assert s["blocked_clients"] == [0, 4]
     assert [k for k in s if k.startswith("throttle")] == []
+
+
+def test_series_reads_the_memory_limit_and_fragmentation():
+    s = series(
+        [
+            _row(0, 0, maxmemory="1073741824", mem_fragmentation_ratio="1.19"),
+            _row(1, 100, maxmemory="1073741824", mem_fragmentation_ratio="1.42"),
+        ]
+    )
+    assert s["maxmemory"] == [1073741824, 1073741824]
+    assert s["mem_frag_ratio"] == [1.19, 1.42]
+
+
+def _store(spilled, fetched, spilling):
+    return {
+        "ext_storage_total_num_items_spilled_to_storage": str(spilled),
+        "ext_storage_total_num_items_fetched_from_storage": str(fetched),
+        "ext_storage_num_items_spilling_to_storage": str(spilling),
+    }
+
+
+def test_series_rates_the_items_spilled_to_and_fetched_from_external_storage():
+    s = series(
+        [_row(0, 0, **_store(1000, 500, 0)), _row(2, 200, **_store(1400, 700, 31))]
+    )
+    # 400 spilled and 200 fetched over the 2 s between the readings
+    assert s["spilled_s"] == [None, 200] and s["fetched_s"] == [None, 100]
+    assert s["spilling_items"] == [0, 31]  # a gauge, kept when it reads 0
+
+
+def test_series_leaves_out_a_tiering_rate_across_a_counter_reset():
+    rows = [
+        _row(0, 0, **_store(1000, 500, 0)),
+        _row(1, 100, **_store(7, 3, 0)),  # the server restarted
+        _row(2, 200, **_store(107, 53, 0)),
+    ]
+    s = series(rows)
+    assert s["spilled_s"] == [None, None, 100] and s["fetched_s"] == [None, None, 50]
+
+
+def test_series_leaves_out_memory_and_tiering_series_a_build_does_not_report():
+    s = series([_row(0, 0), _row(1, 100)])
+    absent = ("maxmemory", "mem_frag_ratio", "spilled_s", "fetched_s", "spilling_items")
+    assert [k for k in absent if k in s] == []

@@ -337,6 +337,32 @@ def _throttle_series(
         vals[key].append(_number(info.get(field)))
 
 
+def _memory_series(info: Dict[str, Any], vals: Dict[str, List[Any]]) -> None:
+    """Append the Memory section's readings of one tick: the memory limit the server runs under and how
+    fragmented its heap is. used_memory and used_memory_rss come from SERIES_INFO."""
+    vals["maxmemory"].append(_number(info.get("maxmemory")))
+    vals["mem_frag_ratio"].append(_number(info.get("mem_fragmentation_ratio")))
+
+
+def _tiering_series(
+    prev: Optional[Dict[str, Any]], info: Dict[str, Any], vals: Dict[str, List[Any]]
+) -> None:
+    """Append the Tiering section's readings of one tick: items spilled to and fetched from external storage per
+    second, and the spills in flight. storage_bytes comes from SERIES_INFO and values_in_memory_pct from the
+    keyspace. A build without external storage reports none of these, so the series are left out.
+    """
+    secs = _interval_sec(info, prev)
+    vals["spilled_s"].append(
+        _rate(info, prev, "ext_storage_total_num_items_spilled_to_storage", secs)
+    )
+    vals["fetched_s"].append(
+        _rate(info, prev, "ext_storage_total_num_items_fetched_from_storage", secs)
+    )
+    vals["spilling_items"].append(
+        _number(info.get("ext_storage_num_items_spilling_to_storage"))
+    )
+
+
 def series(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The per-second series of one rep from its sampled rows, in time order: t (seconds since the first row),
     phases (the t each phase's rows start at), and for each of SERIES_IDS a value per t, null where a reading is
@@ -399,6 +425,8 @@ def series(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         _throughput_series(vals, r, prev)
         _cpu_series(vals, r, prev)
         _throttle_series(vals, r, prev)
+        _memory_series(info, vals)
+        _tiering_series(prev["valkey_info"] if prev is not None else None, info, vals)
         prev = r
     out.update({k: v for k, v in vals.items() if any(x is not None for x in v)})
     return out

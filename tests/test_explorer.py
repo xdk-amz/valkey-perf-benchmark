@@ -2383,3 +2383,57 @@ def test_cells_over_time_charts_the_throughput_cpu_and_throttle_series(tmp_path)
     assert got["line"] == [[0, 59.0], [1, 61.0], [2, 80.0]]
     assert got["rate"] == [[2, 48000.0]]
     assert got["fmt"] == ["110k", "97.2%", "70"]
+
+
+def test_memory_and_tiering_series_chart_in_their_sections(tmp_path):
+    """A cell sampled on a build with external storage on charts both sections' series, in the section order the
+    pages show them, with the rate's first second (no reading before it) left out of its line.
+    """
+    d = copy.deepcopy(load(CI1))
+    d["run"]["id"] = "ts-tiering"
+    for r in d["cells"][0]["reps"]:
+        r["series"] = {
+            "t0": "2026-12-02T10:00:00+00:00",
+            "phases": {"populate": 0.0, "run": 2.0},
+            "t": [0.0, 1.0, 2.0, 3.0, 4.0],
+            "used_memory": [5e8, 9e8, 1073741824, 1073741824, 1073741824],
+            "used_memory_rss": [6e8, 11e8, 1277878272, 1301864448, 1330044928],
+            "maxmemory": [1073741824] * 5,
+            "mem_frag_ratio": [1.19, 1.21, 1.24, 1.38, 1.42],
+            "values_in_memory_pct": [100.0, 60.0, 20.03, 19.89, 19.99],
+            "storage_bytes": [0, 1e9, 2149700448, 2153249280, 2150779008],
+            "spilled_s": [None, 38772, 31448, 22165, 22060],
+            "fetched_s": [None, 0, 35187, 37755, 22124],
+            "spilling_items": [0, 0, 31, 100, 7],
+        }
+    files = write(tmp_path, schema.finish(d))
+    got = harness(
+        "eval:cells",
+        {
+            "ids": "getRun('ts-tiering').then((d) => seriesIds([d.cells[0]]))",
+            "sections": "getRun('ts-tiering').then((d) => [...new Set(seriesIds([d.cells[0]])"
+            ".map((id) => SERIES_DEFS.find((x) => x.id === id).group))])",
+            "frag": "getRun('ts-tiering').then((d) => cellLine(d.cells[0], 'mem_frag_ratio').med)",
+            "spilled": "getRun('ts-tiering').then((d) => cellLine(d.cells[0], 'spilled_s').med)",
+            "fmt": "[seriesFmt(1073741824, 'B'), seriesFmt(1.38, 'ratio'), seriesFmt(31448, 'items/s'),"
+            " seriesFmt(0, 'items'), seriesFmt(20.03, '%')]",
+        },
+        *files,
+    )
+    assert got["ids"] == [
+        "used_memory",
+        "used_memory_rss",
+        "maxmemory",
+        "mem_frag_ratio",
+        "values_in_memory_pct",
+        "storage_bytes",
+        "spilled_s",
+        "fetched_s",
+        "spilling_items",
+    ]
+    assert got["sections"] == ["Memory", "Tiering"]
+    # every second of the rep, the populate before the run negative
+    assert got["frag"] == [[-2, 1.19], [-1, 1.21], [0, 1.24], [1, 1.38], [2, 1.42]]
+    # the first second has no rate, and a rate of 0 is a reading like any other
+    assert got["spilled"] == [[-1, 38772], [0, 31448], [1, 22165], [2, 22060]]
+    assert got["fmt"] == ["1 GiB", "1.38", "31.4k", "0", "20%"]
