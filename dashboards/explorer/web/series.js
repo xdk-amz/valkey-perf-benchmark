@@ -43,7 +43,8 @@ const SERIES_DEFS = [
   { id: "disk_hit_pct", group: "Disk", name: "Key hits external storage served", unit: "%" },
   { id: "throttled_s", group: "Throttle", name: "Commands throttled", unit: "ops/s" },
   { id: "throttle_queued_clients", group: "Throttle", name: "Queued clients", unit: "clients" },
-  { id: "throttle_rate", group: "Throttle", name: "Throttle rate", unit: "ops/s" },
+  // -1 from the server is a sentinel, not a rate, so the series carries null for it: the line's gaps say so
+  { id: "throttle_rate", group: "Throttle", name: "Throttle rate", unit: "ops/s", gap: "not throttling" },
   { id: "throttle_allowed_ops_s", group: "Throttle", name: "Allowed rate", unit: "ops/s" },
   { id: "blocked_clients", group: "Throttle", name: "Blocked clients", unit: "clients" },
   { id: "spill_submitted_s", group: "Spill Pipeline", name: "Spills submitted", unit: "items/s" },
@@ -116,7 +117,9 @@ function tickLabels(ts, unit) {
 // every line's value at the second under the pointer.
 function timeChart(def, lines, marks) {
   const pts = lines.flatMap((l) => l.pts);
-  const fig = (...kids) => h("figure", { class: "panel tchart" }, h("figcaption", {}, `${def.name} (${def.unit})`), ...kids);
+  // a series whose missing seconds mean something (def.gap) says so under its title, since its line simply breaks there
+  const fig = (...kids) => h("figure", { class: "panel tchart" }, h("figcaption", {}, `${def.name} (${def.unit})`),
+    def.gap ? h("p", { class: "note" }, `A second with no point is ${def.gap}.`) : null, ...kids);
   if (!pts.length) return fig(h("p", { class: "nodata" }, "no data"));
   const xs = [...pts.map(([x]) => x), ...marks.map((m) => m.x)], vs = pts.map(([, v]) => v);
   const x0 = Math.min(...xs), x1 = Math.max(...xs, x0 + 1);
@@ -155,7 +158,7 @@ function timeChart(def, lines, marks) {
   const show = (x) => {
     const near = (l) => l.pts.reduce((b, p) => (Math.abs(p[0] - x) < Math.abs(b[0] - x) ? p : b), l.pts[0]);
     cursor.setAttribute("x1", X(x)); cursor.setAttribute("x2", X(x)); cursor.setAttribute("visibility", "visible");
-    readout.textContent = `${Math.round(x)} s: ` + named.map((l) => { const p = near(l); return `${l.label} ${Math.abs(p[0] - x) <= 1 ? seriesFmt(p[1], def.unit) : "no sample"}`; }).join(" · ");
+    readout.textContent = `${Math.round(x)} s: ` + named.map((l) => { const p = near(l); return `${l.label} ${Math.abs(p[0] - x) <= 1 ? seriesFmt(p[1], def.unit) : def.gap || "no sample"}`; }).join(" · ");
   };
   const box = svg("rect", { class: "hit", x: L, y: TOP, width: W - L - R, height: PH, tabindex: 0, role: "img",
     "aria-label": `${def.name} over time; arrow keys read the values` });

@@ -2613,7 +2613,8 @@ def test_series_defs_match_series_ids():
     once with a section and a unit, and each documented with its source in SCHEMA.md."""
     js = (site.WEB / "series.js").read_text(encoding="utf-8")
     defs = re.findall(
-        r'\{\s*id:\s*"([^"]+)",\s*group:\s*"([^"]+)",\s*name:\s*"[^"]+",\s*unit:\s*"([^"]*)"\s*\}',
+        # id, group, name and unit first, then whatever else that series carries (gap)
+        r'\{\s*id:\s*"([^"]+)",\s*group:\s*"([^"]+)",\s*name:\s*"[^"]+",\s*unit:\s*"([^"]*)"[^}]*\}',
         js,
     )
     assert [d[0] for d in defs] == list(cells.SERIES_IDS)
@@ -2954,6 +2955,7 @@ def test_cells_over_time_charts_the_throughput_cpu_and_throttle_series(tmp_path)
             "line": "getRun('ts-sections').then((d) => cellLine(d.cells[0], 'asio_cpu_pct').med)",
             # the seconds the throttler was not throttling have no rate, so the line starts at the one that has
             "rate": "getRun('ts-sections').then((d) => cellLine(d.cells[0], 'throttle_rate').med)",
+            "gap": "SERIES_DEFS.find((s) => s.id === 'throttle_rate').gap",
             "fmt": "[['total_commands_s', 110000], ['valkey_cpu_total_pct', 97.2], ['blocked_clients', 70]]"
             ".map(([id, v]) => seriesFmt(v, SERIES_DEFS.find((s) => s.id === id).unit))",
         },
@@ -2972,6 +2974,8 @@ def test_cells_over_time_charts_the_throughput_cpu_and_throttle_series(tmp_path)
     assert got["groups"] == ["Throughput"] * 2 + ["CPU"] * 3 + ["Throttle"] * 3
     assert got["line"] == [[0, 59.0], [1, 61.0], [2, 80.0]]
     assert got["rate"] == [[2, 48000.0]]
+    # the chart says what a second with no point on it means
+    assert got["gap"] == "not throttling"
     assert got["fmt"] == ["110k", "97.2%", "70"]
 
 

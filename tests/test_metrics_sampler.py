@@ -464,6 +464,26 @@ def test_series_records_the_throttle_section_while_it_holds_clients_back():
     assert s["throttle_allowed_ops_s"] == [50000.0, 50000.0]
 
 
+def test_the_throttle_rate_sentinel_is_a_gap_and_never_a_reading():
+    """-1 is the server saying it is not throttling, so every such second is null in the series and none of them
+    reaches a chart as a rate of -1 ops/s."""
+    rate = ("-1.00", "-1", "-1.0", "12000.50", "-1.00")
+    s = series(
+        [
+            _row(
+                i,
+                i * 100,
+                ext_storage_throttle_total_commands="0",
+                ext_storage_throttle_queued_clients="0",
+                ext_storage_throttle_rate=v,
+                ext_storage_throttle_baseline_ops_per_sec="50000.00",
+            )
+            for i, v in enumerate(rate)
+        ]
+    )
+    assert s["throttle_rate"] == [None, None, None, 12000.5, None]
+
+
 def test_series_leaves_out_the_throttle_series_of_a_build_without_external_storage():
     s = series([_row(0, 0, blocked_clients="0"), _row(1, 100, blocked_clients="4")])
     assert s["blocked_clients"] == [0, 4]

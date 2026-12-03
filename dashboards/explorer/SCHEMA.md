@@ -213,7 +213,7 @@ absent for a reading whose device changed or whose counters went backwards.
 |---|---|---|
 | `throttled_s` | ops/s | `ext_storage_throttle_total_commands`, rate. |
 | `throttle_queued_clients` | clients | `ext_storage_throttle_queued_clients`. |
-| `throttle_rate` | ops/s | `ext_storage_throttle_rate`: the rate the throttler holds clients to, absent when it is not throttling (the server reports -1). |
+| `throttle_rate` | ops/s | `ext_storage_throttle_rate`: the rate the throttler holds clients to. It is `null` while the server is not throttling, which the server reports as -1, a sentinel and not a rate, so the chart's line breaks over those seconds. |
 | `throttle_allowed_ops_s` | ops/s | `ext_storage_throttle_baseline_ops_per_sec`: the baseline it allows. |
 | `blocked_clients` | clients | `blocked_clients`. |
 
