@@ -1807,6 +1807,55 @@ def test_config_table_collapses_a_subtree_one_side_does_not_record(tmp_path):
     ]
 
 
+@node
+def test_a_config_summary_says_the_config_and_the_build_header_the_args(tmp_path):
+    """The summary reads "Config: X of Y keys differ", or "Config: Identical", and nothing else; the build args
+    two builds differ in are marked in the build header instead."""
+    ci = load(CI1)
+    args = ["BUILD_TLS=no"]
+    plain = grouped_steps(ci, "u-plain", None, "unif80-v128", {"maxmemory": "0"}, {})
+    plain["run"]["fingerprint"]["build"] = {
+        "args": args,
+        "settings": None,
+        "binary_sha256": None,
+    }
+    tier = grouped_steps(
+        ci,
+        "t-tiering",
+        "e" * 40,
+        "unif80-v128-tiering",
+        {"maxmemory": "1072693248"},
+        STEPS,
+    )
+    tier["run"]["fingerprint"]["build"] = {
+        "args": args + ["BUILD_EXT_STORAGE=yes"],
+        "settings": None,
+        "binary_sha256": None,
+    }
+    same = grouped_steps(ci, "u-same", None, "unif80-v128", {"maxmemory": "0"}, {})
+    same["run"]["fingerprint"]["build"] = plain["run"]["fingerprint"]["build"]
+    for d in (plain, tier, same):
+        schema.finish(d)
+    got = harness(
+        "eval:compare",
+        {
+            "differ": "(async () => { const a = await getRun('u-plain'), b = await getRun('t-tiering');"
+            " return configSummary(configDiffRows(cellLeaves(a, a.cells[0]), cellLeaves(b, b.cells[0]))); })()",
+            "identical": "(async () => { const a = await getRun('u-plain'), b = await getRun('u-same');"
+            " return configSummary(configDiffRows(cellLeaves(a, a.cells[0]), cellLeaves(b, b.cells[0]))); })()",
+            "args": "(async () => { const a = fingerprint((await getRun('u-plain')).run), b = fingerprint((await getRun('t-tiering')).run);"
+            " return [buildArgsText(a), buildArgsText(b),"
+            " fingerprintDiff(a, b, ['repository', 'commit', 'build_version', 'build_binary_sha256'])]; })()",
+        },
+        *write(tmp_path, plain, tier, same),
+    )
+    assert re.fullmatch(r"Config: \d+ of \d+ keys differ", got["differ"])
+    assert got["identical"] == "Config: Identical"
+    # the args are the build header's, each side stated in full, and the header marks them as differing
+    assert got["args"][:2] == ["BUILD_TLS=no", "BUILD_TLS=no BUILD_EXT_STORAGE=yes"]
+    assert "build_args" in got["args"][2]
+
+
 def configured(doc, run_id, sha, name, big):
     """A run whose inline config names its data set, with a long value besides."""
     d = as_build(doc, run_id, sha, 1.0) if sha else renamed(doc, run_id)

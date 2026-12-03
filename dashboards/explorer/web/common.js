@@ -723,6 +723,21 @@ function configDiffRows(a, b) {
   return rows.filter((r) => (!r.only ? true : seen.has(r) ? false : (seen.add(r), r.only.a.length || r.only.b.length)))
     .map((r) => (r.only ? { key: r.key, a: val(r.only.a), b: val(r.only.b), same: false, collapsed: r.kind } : r));
 }
+// "Config: 13 of 77 keys differ", or "Config: Identical": the wording every view states a config summary in,
+// and nothing else. What two builds differ in besides their config is the build header's to say.
+function configSummary(rows) {
+  const nd = rows.filter((r) => !r.same).length;
+  return `Config: ${nd ? `${nd} of ${rows.length} keys differ` : "Identical"}`;
+}
+// the args a build was made with ("BUILD_TLS=no BUILD_EXT_STORAGE=yes"), as a build header states them
+function buildArgsText(fp) {
+  const v = fp.values.build_args;
+  return v === undefined || v === null ? "not recorded"
+    : Array.isArray(v) ? v.map((x) => (typeof x === "string" ? x : canonical(x))).join(" ")
+      : typeof v === "object" ? readableJson(v) : String(v);
+}
+// the mark a differing value carries, for a reader and for a screen reader
+const diffMark = () => [h("span", { class: "mark", "aria-hidden": "true" }, "\u2260 "), h("span", { class: "sr" }, "differs: ")];
 // A table of key | A | B with the differing rows marked, and a toggle that hides the rest (on when any differ)
 function diffTable(rows, names = ["A", "B"]) {
   const nd = rows.filter((r) => !r.same).length;
@@ -730,7 +745,7 @@ function diffTable(rows, names = ["A", "B"]) {
   const table = h("table", { class: `difftable${nd ? " only-diff" : ""}` },
     h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Key"), names.map((n) => h("th", { scope: "col" }, n)))),
     h("tbody", {}, rows.map((r) => h("tr", { class: r.same ? "same" : "diff" },
-      h("th", { scope: "row" }, r.same ? null : h("span", { class: "mark", "aria-hidden": "true" }, "\u2260 "), r.same ? null : h("span", { class: "sr" }, "differs: "), r.key),
+      h("th", { scope: "row" }, r.same ? null : diffMark(), r.key),
       h("td", {}, val(r.a)), h("td", {}, val(r.b))))));
   const only = h("input", { type: "checkbox", checked: nd > 0 });
   only.addEventListener("change", () => table.classList.toggle("only-diff", only.checked));

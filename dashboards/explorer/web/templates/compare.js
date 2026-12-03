@@ -536,8 +536,8 @@ function cmpPanel(rows, title, m, below) {
 let backTo = null;
 function openCell(cell) { backTo = { y: window.scrollY, cell: cell.hash }; S.cell = cell.hash; commit(); window.scrollTo(0, 0); }
 
-// The scenario config of a panel's A and B runs, key by key, in a fold under the panel; the summary also names the
-// other setup fields the two runs differ in (the Fingerprint section has them all).
+// The scenario config of a panel's A and B runs, key by key, in a fold under the panel. The summary says the
+// config and nothing else; what the two builds differ in is the build header's, in the Fingerprint section.
 // a cell's config key by key: its scenario config, its server settings, and the run's other scenario fields
 const cellLeaves = (d, c) => [...leaves(cellConfig(d.run, c).inline || cellConfig(d.run, c).path, "config"),
   ...leaves(serverConfig(d.run, c), "server_config"),
@@ -546,15 +546,11 @@ const BUILD_ONLY = ["repository", "commit", "build_version", "build_binary_sha25
 function panelConfig(rows) {
   const key = (d, c) => (d ? `${d.run.id}\u0002${c.config}` : "");
   const pairs = [...new Map(rows.map((r) => [`${key(r.cell.da, r.cell.ca)}\u0001${key(r.cell.db, r.cell.cb)}`, r.cell])).values()];
-  const scen = new Set(FP.fields.filter((f) => f.group === "scenario").map((f) => f.field));
   return pairs.map((c) => {
-    const fa = c.da && fingerprint(c.da.run), fb = c.db && fingerprint(c.db.run);
     const ds = configDiffRows(c.da && cellLeaves(c.da, c.ca), c.db && cellLeaves(c.db, c.cb));
-    const nd = ds.filter((x) => !x.same).length;
-    const more = fa && fb ? fingerprintDiff(fa, fb, BUILD_ONLY).filter((k) => !scen.has(k)) : [];
-    const head = `Config: ${nd ? `${nd} of ${ds.length} keys differ` : "the same"}${more.length ? `; setups also differ in ${more.map(fieldName).join(", ")}` : ""}` +
-      (pairs.length > 1 ? ` (${(c.da || c.db).run.id})` : "");
-    return lazyDetails(head, () => diffTable(ds), { class: "cfg" });
+    // under a panel whose cells ran under more than one config, the fold names the run it is the config of
+    const run = pairs.length > 1 ? (c.da || c.db).run.id : null;
+    return lazyDetails(configSummary(ds), () => h("div", {}, run ? h("p", { class: "note" }, `Run ${run}`) : null, diffTable(ds)), { class: "cfg" });
   });
 }
 
@@ -621,11 +617,12 @@ const runHref = (f, id) => `index.html#${new URLSearchParams({ s: f, run: id })}
 // each setup both series ran on: the two runs' identity and fingerprints, and the fields they differ in, A against
 // B in a fold
 function header(setups) {
-  const id = (name, doc, sd) => {
+  const id = (name, doc, sd, argsDiffer) => {
     const b = doc.run.build;
     return h("p", { class: "ids" }, `${name}: `, h("a", { href: `https://github.com/${b.repo}/tree/${b.ref}` }, `${b.repo} ${b.ref}`), " ",
       h("a", { href: `https://github.com/${b.repo}/commit/${b.sha}`, class: "mono" }, b.sha.slice(0, 9)),
-      sd.sl ? ` · ${sliceOf(sd.f).label(sd.sl)}` : "", " · run ", h("a", { href: runHref(sd.f, doc.run.id), target: "_self", class: "mono" }, doc.run.id));
+      sd.sl ? ` · ${sliceOf(sd.f).label(sd.sl)}` : "", " · run ", h("a", { href: runHref(sd.f, doc.run.id), target: "_self", class: "mono" }, doc.run.id),
+      " · build args ", argsDiffer ? diffMark() : null, h("span", { class: "mono" }, buildArgsText(fingerprint(doc.run))));
   };
   // a differing slice is named once; a scenario without slices has none to name
   const sl = sliceOf(S.a.f) || sliceOf(S.b.f);
@@ -643,7 +640,8 @@ function header(setups) {
     // the binary and its version follow the commit
     const diff = fingerprintDiff(fa, fb, BUILD_ONLY);
     const rows = configDiffRows(fingerprintLeaves(fa), fingerprintLeaves(fb));
-    return h("div", { class: "fprun" }, id("A", p.a, S.a), id("B", p.b, S.b),
+    const argsDiffer = diff.includes("build_args");
+    return h("div", { class: "fprun" }, id("A", p.a, S.a, argsDiffer), id("B", p.b, S.b, argsDiffer),
       fingerprintLine(fa, "A Benchmark Fingerprint"), fingerprintLine(fb, "B Benchmark Fingerprint"),
       h("p", { class: "fp-match" }, diff.length
         ? `Fingerprints differ beyond ${sameText}: ${diff.map(fieldName).join(", ")}`
