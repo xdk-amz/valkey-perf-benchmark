@@ -719,8 +719,20 @@ function configDiffRows(a, b) {
     return m ? group(m[1], "keys", side, r.key.slice(m[1].length), value) : r;
   });
   const val = (xs) => (xs.length ? readableJson(rebuild(xs)) : undefined);
+  // A setting a collapsed set already holds says the same thing twice as a row of its own: the ext-storage-*
+  // keys a tiering run passes under custom-server-configs are the server settings its cell then reports, which
+  // the other side does not record either. Such a row goes, and the set is where the key is read; the set states
+  // the value the config asked for. A key the other side does record keeps its row: the two sides' values are a
+  // comparison the set cannot make.
+  const inSet = { a: new Set(), b: new Set() };
+  for (const g of groups.values()) if (g.kind === "keys") for (const side of ["a", "b"]) for (const [segs] of g.only[side]) inSet[side].add(segs[segs.length - 1]);
+  const dup = (r) => {
+    const side = pa.has(r.key) === pb.has(r.key) ? null : pa.has(r.key) ? "a" : "b";
+    const segs = pathSegments(r.key);
+    return !!side && inSet[side].has(segs[segs.length - 1]);
+  };
   // the collapsed row takes the place of the group's first key; a group neither side records at all says nothing
-  return rows.filter((r) => (!r.only ? true : seen.has(r) ? false : (seen.add(r), r.only.a.length || r.only.b.length)))
+  return rows.filter((r) => (!r.only ? !dup(r) : seen.has(r) ? false : (seen.add(r), r.only.a.length || r.only.b.length)))
     .map((r) => (r.only ? { key: r.key, a: val(r.only.a), b: val(r.only.b), same: false, collapsed: r.kind } : r));
 }
 // "Config: 13 of 77 keys differ", or "Config: Identical": the wording every view states a config summary in,

@@ -1715,8 +1715,9 @@ def test_config_table_collapses_the_settings_one_side_does_not_record(tmp_path):
     assert "server_config.ext-storage-path" in rows
 
 
-def grouped_steps(doc, run_id, sha, name, custom, steps):
-    """A grouped run file whose inline config names its scenario and the steps only this side runs."""
+def grouped_steps(doc, run_id, sha, name, custom, steps, own=None):
+    """A grouped run file whose inline config names its scenario and the steps only this side runs, with the
+    server settings one cell reports of its own."""
     d = as_build(doc, run_id, sha, 1.0) if sha else renamed(doc, run_id)
     entry = {
         "path": None,
@@ -1730,6 +1731,11 @@ def grouped_steps(doc, run_id, sha, name, custom, steps):
     d["run"]["configs"] = {key: entry}
     for c in d["cells"]:
         c["config"] = key
+    if (
+        own
+    ):  # what the cells share is the run's, and with one cell's own they share nothing
+        d["cells"][0]["server_config"] = dict(own)
+        d["run"]["fingerprint"]["server_config"] = {}
     return schema.finish(d)
 
 
@@ -1883,6 +1889,45 @@ def test_a_config_summary_says_the_config_and_the_build_header_the_args(tmp_path
         [["BUILD_TLS=no", False], ["BUILD_EXT_STORAGE=yes", True]],
     ]
     assert all(repo and ref and len(sha) == 7 for repo, ref, sha, _ in top)
+
+
+@node
+def test_a_key_a_collapsed_set_holds_is_not_a_row_as_well(tmp_path):
+    """The settings a tiering run passes under custom-server-configs are the settings its cell then reports: the
+    collapsed set holds them, so no row repeats them. A setting both sides record keeps its row.
+    """
+    ci = load(CI1)
+    plain = grouped_steps(ci, "u-plain", None, "unif80-v128", {"maxmemory": "0"}, {})
+    tier = grouped_steps(
+        ci,
+        "t-tiering",
+        "e" * 40,
+        "unif80-v128-tiering",
+        {"maxmemory": "1072693248", "ext-storage-enabled": "yes"},
+        STEPS,
+        own={"ext-storage-enabled": "yes", "ext-storage-capacity": "8589934592"},
+    )
+    assert schema.check_doc(tier, "t-tiering") == []
+    got = harness("eval:compare", {"cfg": ROWS_QUERY}, *write(tmp_path, plain, tier))[
+        "cfg"
+    ]
+    rows = got["rows"]
+    keys = [r[0] for r in rows]
+    collapsed = {r[0]: json.loads(r[2] or r[1]) for r in rows if r[4] == "keys"}
+    held = {k for v in collapsed.values() for k in v}
+    assert held == {"ext-storage-enabled"}
+    # no key is both a row of its own and inside a set
+    assert [
+        k for k in keys if k.rsplit(".", 1)[-1] in held and k not in collapsed
+    ] == []
+    assert "server_config.ext-storage-enabled" not in keys
+    # the capacity the cell reports is no part of any set, so it keeps its row
+    assert "server_config.ext-storage-capacity" in keys
+    # maxmemory is in no set either: both sides pass it, so the two values are a comparison
+    assert keys.count("config.custom-server-configs.maxmemory") == 1
+    assert got["keys"] == len(rows) and got["differ"] == len(
+        [r for r in rows if not r[3]]
+    )
 
 
 def configured(doc, run_id, sha, name, big):
