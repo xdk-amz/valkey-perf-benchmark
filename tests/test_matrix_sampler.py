@@ -2,8 +2,10 @@
 run files record."""
 
 import argparse
+import importlib.util
 import json
 import time
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -13,6 +15,15 @@ from dashboards.explorer import schema
 from test_command_throughput import compile_with, tiny_profile  # noqa: F401
 
 LAYOUT = ["--server-layout", "main=1;io=2;other=67-79", "--generator-cpus", "16-95"]
+
+
+def _convert_series():
+    """scripts/convert_series.py, the reader of the sampler files this runner writes."""
+    path = Path(__file__).resolve().parent.parent / "scripts" / "convert_series.py"
+    spec = importlib.util.spec_from_file_location("convert_series", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def runner(compile_with, tmp_path, argv=(), **values):
@@ -31,11 +42,13 @@ def runner(compile_with, tmp_path, argv=(), **values):
 
 
 class FakeSampler:
-    """A sampler that records the clock reading it was started and stopped at."""
+    """A sampler that records the clock reading it was started and stopped at. Its one row leads with
+    the context it was given, as the real sampler's rows do."""
 
-    def __init__(self, clock, started, stopped):
+    def __init__(self, clock, started, stopped, context=None):
         self.clock, self.started, self.stopped = clock, started, stopped
-        self.rows = [{"scenario": "cell", "elapsed_sec": 0}]
+        self.context = dict(context or {})
+        self.rows = [{**self.context, "elapsed_sec": 0}]
 
     def start(self):
         self.started.append(self.clock())
@@ -108,7 +121,9 @@ def window_rep(monkeypatch, r, cell):
     monkeypatch.setattr(
         matrix_runner,
         "MetricsSampler",
-        lambda **kw: FakeSampler(lambda: clock.now, started, stopped),
+        lambda **kw: FakeSampler(
+            lambda: clock.now, started, stopped, kw.get("context")
+        ),
     )
     row = r.run_rep(cell, "a", "1", "/x", 0, 0)
     assert row["status"] != "error", row.get("error")
@@ -124,11 +139,10 @@ def test_the_sampler_runs_over_the_measured_window_only(
     monkeypatch.setattr(r, "sampler_cpu_range", lambda: None)
     started, stopped = window_rep(monkeypatch, r, cell)
     assert (started, stopped) == ([1.0], [3.0])
-    rows = [
-        json.loads(line)
-        for line in (r.out / "timeseries.jsonl").read_text().splitlines()
-    ]
-    assert rows == [{"scenario": "cell", "elapsed_sec": 0}]
+    path = r.out / "timeseries" / "a" / cell["id"] / "timeseries.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [r_["elapsed_sec"] for r_ in rows] == [0]
+    assert rows[0]["commit"] == "1" and rows[0]["scenario"] == cell["id"]
 
 
 def test_per_second_sampling_false_starts_nothing(compile_with, monkeypatch, tmp_path):
@@ -138,7 +152,31 @@ def test_per_second_sampling_false_starts_nothing(compile_with, monkeypatch, tmp
     assert r.sampling_record() is None
     started, stopped = window_rep(monkeypatch, r, r.cells()[0])
     assert (started, stopped) == ([], [])
-    assert not (r.out / "timeseries.jsonl").exists()
+    assert not (r.out / "timeseries").exists()
+
+
+def test_the_rows_land_where_convert_series_reads_them(
+    compile_with, monkeypatch, tmp_path
+):
+    """One file per build and cell, in a directory named by the cell, so a gate run's reps take their
+    series with scripts/convert_series.py and nothing in between."""
+    convert_series = _convert_series()
+    r = runner(compile_with, tmp_path)
+    cell = r.cells()[0]
+    monkeypatch.setattr(r, "sampler_cpu_range", lambda: None)
+    window_rep(monkeypatch, r, cell)
+
+    files = convert_series.raw_files(r.out)
+    assert [f.relative_to(r.out).as_posix() for f in files] == [
+        f"timeseries/a/{cell['id']}/timeseries.jsonl"
+    ]
+    # how convert_series matches a file to a run: the directory names one of the run's cells, and the
+    # rows' commit is the run's build
+    ids = {c["id"] for c in r.cells()}
+    assert convert_series.cell_of(files[0].parent.name, ids, {}) == cell["id"]
+    assert convert_series.first_row(files[0])["commit"] == "1"
+    # the rep the file holds, split the way convert_series splits reps
+    assert len(convert_series.reps_of(convert_series.read_rows(files[0]))) == 1
 
 
 # ---------------------------------------------------------------- the sampler's CPU

@@ -494,10 +494,11 @@ build (`verdict` block); otherwise it is MISSING with the reasons.
 
 Each rep's measured window is sampled once a second as well, with the same `per_second_sampling`
 block the scenarios `benchmark.py` runs take (run-level, on with every source unless a config sets
-`false`), into `<run>/timeseries.jsonl`. The sampler covers the window only, never the preload or
-the warm-up, and its thread takes the highest CPU the host it samples from leaves free of the
-server's and the generators' ranges, which the run files record under `run.sampling`. It reads the
-server with valkey-py: a host without it runs unsampled.
+`false`), into `<run>/timeseries/<build label>/<cell>/timeseries.jsonl`, one file per build and cell,
+which is the layout `scripts/convert_series.py` reads. The sampler covers the window only, never the
+preload or the warm-up, and its thread takes the highest CPU the host it samples from leaves free of
+the server's and the generators' ranges, which the run files record under `run.sampling`. It reads
+the server with valkey-py: a host without it runs unsampled.
 
 ```bash
 # loopback, one host

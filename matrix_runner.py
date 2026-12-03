@@ -45,7 +45,9 @@ than ``1 / rtt_flag_fraction`` round trips is flagged ``rtt_bound``.
 Unless a config turns it off with ``per_second_sampling``, every rep's measured window is also
 sampled once a second (``metrics_sampler.py``, the sampler ``benchmark.py`` runs), from the window's
 first INFO reading to its last and never during the preload or the load's warm-up, on a CPU neither
-the server nor the generators are pinned to.
+the server nor the generators are pinned to. Its rows go to
+``timeseries/<build label>/<cell>/timeseries.jsonl``, one file per build and cell, which is the
+layout ``scripts/convert_series.py`` reads to give the run files' reps their per-second series.
 
 Results: ``<results-dir>/<run>/metrics.json`` (rows for the static dashboard
 and ``push_to_postgres.py``), ``vpb-runs/<run id>.json`` (the same reps as
@@ -97,6 +99,7 @@ except ImportError as e:  # a host without valkey-py runs unsampled
 # Commands this runner and its sampler send the server themselves, left out of the window's ops/s.
 RUNNER_COMMANDS = ("info", "auth", "latency|histogram", "config|get")
 TIMESERIES_FILENAME = "timeseries.jsonl"
+TIMESERIES_DIRNAME = "timeseries"
 PASSWORD_ENV = "VPB_MATRIX_PASSWORD"
 DEFAULT_GATES = {
     "require_all_clients": True,
@@ -899,13 +902,26 @@ class Runner:
             )
             return None
 
-    def stop_sampler(self, sampler) -> None:
-        """Stop a sampler and append its rows to the run's timeseries.jsonl."""
+    def stop_sampler(self, sampler, cell, label: str) -> None:
+        """Stop a sampler and append its rows to this build's readings of this cell.
+
+        One file per build and cell, under a directory named by the cell, which is the layout
+        ``scripts/convert_series.py`` reads: it gives a run file's reps their series from the file
+        whose rows' commit is the run's build and whose directory names one of the run's cells. A
+        cell's reps of one build append to one file, in the order they ran.
+        """
         if sampler is None:
             return
         try:
             sampler.stop()
-            append_jsonl(self.out / TIMESERIES_FILENAME, sampler.rows)
+            append_jsonl(
+                self.out
+                / TIMESERIES_DIRNAME
+                / label
+                / cell["id"]
+                / TIMESERIES_FILENAME,
+                sampler.rows,
+            )
         except Exception as e:  # noqa: BLE001 - the rep stands without its samples
             logging.warning(f"Failed to finalize per-second samples: {e}")
 
@@ -998,7 +1014,7 @@ class Runner:
             info1, cpu1 = self.info(ic), {
                 h.target: self.proc_stat(h) for h in self.gen_hosts
             }
-            self.stop_sampler(sampler)
+            self.stop_sampler(sampler, cell, label)
             for t in threads_:
                 t.join()
             ic.close()
