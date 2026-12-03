@@ -1697,14 +1697,13 @@ class ClientRunner:
         context["run"] = self.current_run
         context["profiling_set"] = self._resolve_effective_profiling(scenario)
 
-        options = self._per_second_sampling_options()
         return MetricsSampler(
             host=self.target_ip,
             port=self._get_active_ports()[0],
             tls_kwargs=self._tls_kwargs(),
             context=context,
             sources=self._sampling_sources(),
-            cpu_range=options.get("cpu_range"),
+            cpu_range=self._sampler_cpu_range(),
             # The framework started the server here, so the host sources
             # describe it whatever address the client was pointed at.
             server_local=True if self.server_launcher is not None else None,
@@ -1722,6 +1721,44 @@ class ClientRunner:
         """Return the per_second_sampling object, empty when it is a bool."""
         value = self.config.get("per_second_sampling")
         return value if isinstance(value, dict) else {}
+
+    def _measured_cpu_ranges(self) -> List[str]:
+        """Every CPU range this run pins the server or the clients to.
+
+        A config names them itself (``server_cpu_range``, ``client_cpu_range``)
+        or asks for core counts (``cpu_allocation``), which benchmark.py turns
+        into ``server_cpu_ranges`` and the runner's ``client_cpu_ranges``.
+        """
+        ranges = list(self.config.get("server_cpu_ranges") or [])
+        ranges += list(self.client_cpu_ranges or [])
+        ranges += [
+            self.config.get("server_cpu_range"),
+            self.config.get("client_cpu_range"),
+            self.cores,
+        ]
+        return [value for value in ranges if value]
+
+    def _sampler_cpu_range(self) -> Optional[str]:
+        """The CPU the sampler thread is pinned to.
+
+        The config's own ``per_second_sampling.cpu_range`` wins. Otherwise the
+        sampler takes the highest CPU this host leaves free of the server and
+        client ranges, so its INFO, LATENCY HISTOGRAM and /proc reads stay off
+        a measured CPU. A run that pins neither the server nor the clients, and
+        one whose ranges cover every CPU, leave the thread unpinned.
+        """
+        explicit = self._per_second_sampling_options().get("cpu_range")
+        if explicit:
+            return explicit
+        taken: set = set()
+        for value in self._measured_cpu_ranges():
+            taken.update(parse_core_range(value))
+        if not taken:
+            return None
+        getaffinity = getattr(os, "sched_getaffinity", None)
+        host = getaffinity(0) if getaffinity else set(range(os.cpu_count() or 0))
+        free = sorted(set(host) - taken)
+        return format_core_list(free[-1:]) if free else None
 
     def _sampling_sources(self) -> dict:
         """Return source name to options, with the disk path defaulted.

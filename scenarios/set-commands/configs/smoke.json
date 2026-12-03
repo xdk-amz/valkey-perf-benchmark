@@ -138,11 +138,7 @@
    ]
   }
  },
- "per_second_sampling": {
-  "sources": {
-   "valkey_info": {}
-  }
- },
+ "per_second_sampling": true,
  "server": {
   "maxmemory-policy": "noeviction",
   "enable-debug-command": "local"

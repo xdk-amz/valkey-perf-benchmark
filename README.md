@@ -1501,8 +1501,12 @@ only when the server runs on the sampling machine. `disk` samples the whole disk
 }
 ```
 
-`true` samples every source with default options, unpinned. `sources` maps each selected
-source to its options object, and `cpu_range` pins the sampler thread.
+`true` samples every source with default options. `sources` maps each selected source to
+its options object, and `cpu_range` pins the sampler thread. Without `cpu_range` the
+sampler takes the highest CPU the run leaves free of its server and client ranges
+(`server_cpu_range`, `client_cpu_range` or the ranges `cpu_allocation` works out), so its
+reads stay off a measured CPU; it runs unpinned when the run pins neither side, and when
+those ranges cover every CPU.
 
 The sampler reads the server through one persistent client per scenario, with the same TLS
 settings as the benchmark when `tls_mode` is on. Each read times out after 2 seconds.
