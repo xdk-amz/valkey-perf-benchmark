@@ -98,8 +98,8 @@ function historyOf(docs, m) {
 // ---------- graphs ----------
 function graph(g, model) {
   const m = model.metric, md = DATA.metrics[m];
-  const fig = (...kids) => h("figure", { class: "panel" }, h("figcaption", {}, g.title), ...kids);
-  if (!g.hasData) return fig(h("p", { class: "nodata" }, "no data"));
+  const fig = (...kids) => h("figure", { class: "panel", "data-ui": "History Graph", "data-ui-of": g.title }, h("figcaption", {}, g.title), ...kids);
+  if (!g.hasData) return fig(h("p", { class: "nodata", "data-ui": "Empty Note" }, "no data"));
   const pts = g.series.flatMap((s) => s.points);
   let lo = Math.min(...pts.map((p) => p.min)), hi = Math.max(...pts.map((p) => p.max));
   const pad = (hi - lo) * 0.08 || Math.abs(hi) * 0.05 || 1;
@@ -150,7 +150,7 @@ function graph(g, model) {
     }
   });
   const key = groups.length > 1
-    ? h("p", { class: "skey" }, groups.map(([, label], i) => h("span", {}, h("span", { class: "sw", style: `background: ${LINE_COLORS[i % LINE_COLORS.length]}` }), label)))
+    ? h("p", { class: "skey", "data-ui": "Graph Legend" }, groups.map(([, label], i) => h("span", {}, h("span", { class: "sw", style: `background: ${LINE_COLORS[i % LINE_COLORS.length]}` }), label)))
     : null;
   return fig(svg("svg", { class: "history", viewBox: `0 0 ${W} ${H}`, width: "100%", role: "img", "aria-label": `${g.title}: ${mlabel(m)} by commit` }, kids), key);
 }
@@ -192,13 +192,13 @@ function fingerprints(docs, model) {
     seen.add(fp.hash);
     const b = d.run.build, v = fp.values;
     const setup = model.split.map((k) => fieldLabel(k, v[k])).join(", ");
-    rows.push(h("div", { class: "fprun" },
-      h("p", { class: "ids" }, h("a", { href: `https://github.com/${b.repo}/commit/${b.sha}`, class: "mono" }, b.sha.slice(0, 9)),
+    rows.push(h("div", { class: "fprun", "data-ui": "Fingerprint Pair" },
+      h("p", { class: "ids", "data-ui": "Run Identity" }, h("a", { href: `https://github.com/${b.repo}/commit/${b.sha}`, class: "mono" }, b.sha.slice(0, 9)),
         b.time ? ` (${b.time.slice(0, 10)})` : "", d.run.started ? ` · run ${d.run.started.slice(0, 10)}` : "", setup ? ` · ${setup}` : "",
         ` · valkey-perf-benchmark `, h("span", { class: "mono" }, (d.run.harness.sha || "").slice(0, 7))),
       fingerprintLine(fp)));
   }
-  return h("section", { class: "block", id: "fingerprint" }, h("h2", {}, "Fingerprint"), rows);
+  return h("section", { class: "block", id: "fingerprint", "data-ui": "Fingerprint Section" }, h("h2", {}, "Fingerprint"), rows);
 }
 
 async function render() {
@@ -209,10 +209,10 @@ async function render() {
   closeDrawer();
   hideTip();
   const out = document.getElementById("out");
-  if (!docs.length) { out.replaceChildren(h("p", {}, "No runs.")); return; }
+  if (!docs.length) { out.replaceChildren(h("p", { "data-ui": "Empty Note" }, "No runs.")); return; }
   const model = historyOf(docs, tabMetric(S.m, docs));
   out.replaceChildren(
-    h("section", { class: "block", id: "history" }, tabBar(S.m, (tab) => { S.m = tab; commit(); }),
+    h("section", { class: "block", id: "history", "data-ui": "History View" }, tabBar(S.m, (tab) => { S.m = tab; commit(); }),
       h("div", { class: "panels" }, model.graphs.map((g) => graph(g, model)))),
     fingerprints(docs, model));
 }

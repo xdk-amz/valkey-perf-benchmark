@@ -9,19 +9,19 @@
 <link rel="stylesheet" href="templates/cells.css">
 </head>
 <body>
-<header class="masthead">
+<header class="masthead" data-ui="Masthead">
   <div class="title">
-    <h1 id="top">Valkey benchmark results: cells over time</h1>
-    <span class="meta" id="meta">loading data</span>
-    <nav class="views" aria-label="Views"><a href="index.html" target="_self">Single run</a> · <a href="compare.html" target="_self">Compare</a> · <a href="history.html" target="_self">History</a> · <a href="cells.html" target="_self" aria-current="page">Cells over time</a> · <a href="scenarios.html" target="_self">Scenarios</a></nav>
+    <h1 id="top" data-ui="Page Title">Valkey benchmark results: cells over time</h1>
+    <span class="meta" id="meta" data-ui="Data Line">loading data</span>
+    <nav class="views" aria-label="Views" data-ui="Nav"><a data-ui="Nav Link" data-ui-of="index.html" href="index.html" target="_self">Single run</a> · <a data-ui="Nav Link" data-ui-of="compare.html" href="compare.html" target="_self">Compare</a> · <a data-ui="Nav Link" data-ui-of="history.html" href="history.html" target="_self">History</a> · <a data-ui="Nav Link" data-ui-of="cells.html" href="cells.html" target="_self" aria-current="page">Cells over time</a> · <a data-ui="Nav Link" data-ui-of="scenarios.html" href="scenarios.html" target="_self">Scenarios</a></nav>
   </div>
-  <div class="chips" id="chips" role="group" aria-label="Cells"></div>
+  <div class="chips" id="chips" role="group" aria-label="Cells" data-ui="Cell Chips"></div>
   <div class="selectors" role="group" aria-label="Pick a cell and its runs">
-    <div class="pick" id="pick-cell"><div class="control runs" id="pick-runs"></div></div>
+    <div class="pick" id="pick-cell" data-ui="Run Picker" data-ui-of="Cell"><div class="control runs" id="pick-runs"></div></div>
   </div>
 </header>
 <div class="cells-layout">
-  <aside class="metrics" id="metrics" aria-label="Series"></aside>
+  <aside class="metrics" id="metrics" aria-label="Series" data-ui="Series Sidebar"></aside>
   <main>
     <div id="out"></div>
   </main>

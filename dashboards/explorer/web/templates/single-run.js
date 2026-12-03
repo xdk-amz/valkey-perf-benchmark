@@ -82,13 +82,13 @@ function renderSelectors() {
 function runHeader(run) {
   const r = run.run, b = r.build;
   return [
-    h("p", { class: "ids" }, `${S.s} · `, h("a", { href: `https://github.com/${b.repo}/tree/${b.ref}` }, `${b.repo} ${b.ref}`),
+    h("p", { class: "ids", "data-ui": "Run Identity" }, `${S.s} · `, h("a", { href: `https://github.com/${b.repo}/tree/${b.ref}` }, `${b.repo} ${b.ref}`),
       ` · commit `, h("a", { href: `https://github.com/${b.repo}/commit/${b.sha}`, class: "mono" }, b.sha.slice(0, 9)),
       b.time ? ` (${b.time.slice(0, 10)})` : "",
       r.started ? ` · run ${r.started.slice(0, 10)}` : "",
       ` · valkey-perf-benchmark `, h("span", { class: "mono" }, (r.harness.sha || "").slice(0, 7))),
     fingerprintLine(fingerprint(r)),
-    h("p", { class: "note" }, h("a", { href: `compare.html#${new URLSearchParams({ a: r.id })}`, target: "_self" }, "Compare this run with another")),
+    h("p", { class: "note", "data-ui": "Compare This Run Link" }, h("a", { href: `compare.html#${new URLSearchParams({ a: r.id })}`, target: "_self" }, "Compare this run with another")),
   ];
 }
 
@@ -101,13 +101,13 @@ function sectionTables(run, sec) {
   const at = new Map(cs.map((c) => [`${c.row}\u0001${c.shape}\u0001${c.mix}`, c]));
   const gstart = (i) => i > 0 && cols[i][0] !== cols[i - 1][0] ? "gstart" : null;
   const multiMix = sec.head != null;
-  return h("section", { class: "block", id: `tab-${sec.id}` },
+  return h("section", { class: "block", id: `tab-${sec.id}`, "data-ui": "Exact Values Section", "data-ui-of": sec.id },
     h("h3", {}, sec.title),
     run.shown.filter((m) => cs.some((c) => c.by[m])).map((m) => {
       const md = DATA.metrics[m];
       return h("div", { class: "metric" },
         h("h4", {}, mlabel(m)),
-        h("div", { class: "scroll" }, h("table", { class: "grid" },
+        h("div", { class: "scroll" }, h("table", { class: "grid", "data-ui": "Exact Values Table", "data-ui-of": m },
           h("thead", {},
             h("tr", { class: "shape" }, h("th", { scope: "col", rowspan: multiMix ? 2 : 1 }, "Command"),
               shapes.map((s) => h("th", { scope: "colgroup", class: multiMix ? null : "single", colspan: cols.filter(([x]) => x === s).length }, shapeLabel(s)))),
@@ -123,7 +123,7 @@ function sectionTables(run, sec) {
                 : `${exact(r.value, md.unit)}, median of ${r.n} reps` + (r.spread && r.spread.cv != null ? `, CV ${(r.spread.cv * 100).toFixed(1)}%` : "") +
                   (sessionText(r) ? `\n${sessionText(r)}` : "");
               return h("td", { class: cls }, h("button", { type: "button", class: r.value == null ? "cellbtn miss" : "cellbtn", title: tip,
-                onclick: () => openCell(c) }, exactNum(r.value, md.unit)));
+                "data-ui": "Cell Value Button", "data-ui-of": c.key, onclick: () => openCell(c) }, exactNum(r.value, md.unit)));
             })))))),
         null);
     }));
@@ -235,7 +235,7 @@ function panel(rows, metric, title) {
     g.append(hit);
     kids.push(g);
   });
-  return h("figure", { class: "panel" },
+  return h("figure", { class: "panel", "data-ui": "Bar Panel", "data-ui-of": title },
     h("figcaption", {}, title),
     svg("svg", { class: "bars", viewBox: `0 0 ${W} ${H}`, width: "100%", role: "group", "aria-label": `${title}: ${mlabel(metric)}` }, kids));
 }
@@ -266,9 +266,9 @@ function sectionPanels(run, sec, m) {
   }).filter(Boolean);
   if (!figs.length) return null;
   const w = words(m);
-  return h("section", { class: "block", id: `sec-${sec.id}` },
+  return h("section", { class: "block", id: `sec-${sec.id}`, "data-ui": "Metric Section", "data-ui-of": sec.id },
     sec.title && h("h2", {}, sec.title),
-    h("p", { class: "legend" },
+    h("p", { class: "legend", "data-ui": "Panel Legend" },
       h("span", { class: "sw better" }), w.better,
       h("span", { class: "sw worse" }), w.worse,
       h("span", { class: "sw centre" }), shapeShort(shapes[0]),
@@ -280,18 +280,19 @@ function sectionPanels(run, sec, m) {
 }
 
 function renderRun(run) {
-  if (!run.cells.size) return [h("p", {}, "No cells of this scenario in the run.")];
+  if (!run.cells.size) return [h("p", { "data-ui": "Empty Note" }, "No cells of this scenario in the run.")];
   const cell = S.cell && [...run.cells.values()].find((c) => c.hash === S.cell);
   if (S.cell) return renderCell(run, cell);
-  const appendix = h("details", { class: "appendix", id: "exact" }, h("summary", {}, "Exact values (tables)"));
+  const appendix = h("details", { class: "appendix", id: "exact", "data-ui": "Exact Values Fold" }, h("summary", {}, "Exact values (tables)"));
   appendix.addEventListener("toggle", () => {
     if (appendix.open && appendix.childElementCount === 1) appendix.append(...sectionsOf(S.s).map((sec) => sectionTables(run, sec)).filter(Boolean));
   });
   // the top: the run's title and the metric tabs; the run's identity and fingerprint close the page
-  const top = h("section", { class: "block", id: "run" }, h("h2", { class: "run-title" }, `${S.s} · ${runLabel(entry(S.r))}`),
+  const top = h("section", { class: "block", id: "run", "data-ui": "Single Run View" },
+    h("h2", { class: "run-title", "data-ui": "Run Title" }, `${S.s} · ${runLabel(entry(S.r))}`),
     noticeBlock(notes), tabBar(S.m, (tab) => { S.m = tab; S.cell = ""; commit(); }));
-  const fp = h("section", { class: "block", id: "fingerprint" }, h("h2", {}, "Fingerprint"), runHeader(run));
-  if (![...run.cells.values()].some((c) => c.by[run.m])) return [top, h("p", { class: "note" }, "no data"), appendix, fp];
+  const fp = h("section", { class: "block", id: "fingerprint", "data-ui": "Fingerprint Section" }, h("h2", {}, "Fingerprint"), runHeader(run));
+  if (![...run.cells.values()].some((c) => c.by[run.m])) return [top, h("p", { class: "note", "data-ui": "Empty Note" }, "no data"), appendix, fp];
   return [top, ...sectionsOf(S.s).map((sec) => sectionPanels(run, sec, run.m)), appendix, fp];
 }
 
@@ -308,15 +309,15 @@ function cellMetricGroups(run, cell) {
 }
 
 function renderCell(run, cell) {
-  const back = h("button", { type: "button", class: "back", onclick: () => { S.cell = ""; commit(); } }, "\u2190 Back to the run");
-  if (!cell) return [back, h("p", {}, "This cell is not in the selected run.")];
+  const back = h("button", { type: "button", class: "back", "data-ui": "Back Button", onclick: () => { S.cell = ""; commit(); } }, "\u2190 Back to the run");
+  if (!cell) return [back, h("p", { "data-ui": "Empty Note" }, "This cell is not in the selected run.")];
   const ms = run.metrics.filter((m) => cell.by[m]);
   const r = run.run, c = cell.cell, fp = r.fingerprint;
   const sec = sectionsOf(S.s).find((s) => s.test(cell.mix));
-  return [h("section", { class: "block", id: "cell" },
+  return [h("section", { class: "block", id: "cell", "data-ui": "Cell View" },
     back,
-    h("h2", { style: "margin-top: 12px", tabindex: "-1", class: "cell-title" }, [cell.row, shapeLabel(cell.shape), sec.head ? `${sec.head}: ${MIX_LABEL[cell.mix] || cell.mix}` : sec.title].filter(Boolean).join(" · ")),
-    h("dl", { class: "kv" }, [
+    h("h2", { style: "margin-top: 12px", tabindex: "-1", class: "cell-title", "data-ui": "Cell Title" }, [cell.row, shapeLabel(cell.shape), sec.head ? `${sec.head}: ${MIX_LABEL[cell.mix] || cell.mix}` : sec.title].filter(Boolean).join(" · ")),
+    h("dl", { class: "kv", "data-ui": "Cell Facts" }, [
       ["Scenario", S.s], ["Run", r.id], ["Branch", `${r.build.repo} ${r.build.ref}`], ["Commit", r.build.sha],
       ["Mix id", c.mix], ["Pipeline", c.pipeline], ["Clients", c.clients], ["io-threads", fp.io_threads ?? "not recorded"],
       ["Server", fp.server.instance_type || "not recorded"], ["Client host", fp.client.instance_type || "not recorded"],
@@ -325,7 +326,7 @@ function renderCell(run, cell) {
     ].map(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))])),
     h("h3", {}, "Values"),
     sessionText(cell.by[run.m]) ? h("p", { class: "note" }, `Each value is ${sessionText(cell.by[run.m])}; every session is below.`) : null,
-    h("div", { class: "scroll" }, h("table", {},
+    h("div", { class: "scroll" }, h("table", { "data-ui": "Cell Values Table" },
       h("thead", {}, h("tr", {}, ["Metric", "Median", "Valid reps", "Min", "Max", "CV"].map((x, i) => h("th", { scope: "col", class: i ? "num" : "",
         title: x === "CV" ? CV_TEXT : null }, x)))),
       cellMetricGroups(run, cell).map(([name, gms]) => h("tbody", {},
@@ -346,14 +347,14 @@ function renderCell(run, cell) {
     h("h3", { style: "margin-top: 20px" }, "Rerun"),
     reproBlock(r, c),
     repsTable(c, ms),
-    h("details", {}, h("summary", {}, "Cell as stored"), h("pre", { class: "mono raw" }, JSON.stringify(c, null, 1))))];
+    h("details", { "data-ui": "Cell As Stored" }, h("summary", {}, "Cell as stored"), h("pre", { class: "mono raw" }, JSON.stringify(c, null, 1))))];
 }
 
 // the cell's per-second series, each rep and their median, and the way to compare it with other cells
 function overTime(r, c) {
-  if (!hasSeries(c)) return h("p", { class: "note" }, "This cell's reps carry no per-second series.");
-  return [h("p", { class: "note" }, `Each rep thin, their median per second thick. ${SERIES_NOTE}`), cellCharts(c),
-    h("p", { class: "note" }, h("a", { href: cellsHref([cellKey(r.id, c.id)]), target: "_self" }, "Compare this cell over time with other cells"))];
+  if (!hasSeries(c)) return h("p", { class: "note", "data-ui": "Empty Note" }, "This cell's reps carry no per-second series.");
+  return [h("p", { class: "note", "data-ui": "Series Note" }, `Each rep thin, their median per second thick. ${SERIES_NOTE}`), cellCharts(c),
+    h("p", { class: "note", "data-ui": "Over Time Link" }, h("a", { href: cellsHref([cellKey(r.id, c.id)]), target: "_self" }, "Compare this cell over time with other cells"))];
 }
 
 // a cell's sessions in one metric, the shown one marked, then all of them pooled, labelled as such
@@ -364,7 +365,7 @@ function sessionsTable(r) {
     ["median", "min", "max"].map((k) => h("td", { class: "num" }, st ? exact(st[k], u) : "")),
     h("td", { class: "num" }, st && st.cv != null ? `${(st.cv * 100).toFixed(1)}%` : ""));
   return [h("h3", {}, `Sessions (${mlabel(r.metric)})`),
-    h("div", { class: "scroll" }, h("table", {},
+    h("div", { class: "scroll" }, h("table", { "data-ui": "Sessions Table" },
       h("thead", {}, h("tr", {}, ["Session", "Valid reps", "Median", "Min", "Max", "CV"].map((x, i) => h("th", { scope: "col", class: i ? "num" : "", title: x === "CV" ? CV_TEXT : null }, x)))),
       h("tbody", {}, r.sessions.map((s) => row(s.id === r.session ? `${s.id} (shown)` : s.id, s.n, s.stats, s.id === r.session ? "shown" : null)),
         row(`Pooled across ${r.pooled.sessions} sessions`, r.pooled.n, r.pooled.stats, "pooled"))))];
@@ -386,7 +387,7 @@ async function render() {
   out.removeAttribute("aria-busy");
   const run = doc ? runOf(doc) : null;
   closeDrawer();
-  out.replaceChildren(...(run ? renderRun(run) : [h("p", {}, "No runs.")]).filter(Boolean));
+  out.replaceChildren(...(run ? renderRun(run) : [h("p", { "data-ui": "Empty Note" }, "No runs.")]).filter(Boolean));
   const t = S.cell && out.querySelector(".cell-title");
   if (t) t.focus({ preventScroll: true });
   if (!S.cell && backTo) {

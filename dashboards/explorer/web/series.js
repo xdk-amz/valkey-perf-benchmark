@@ -135,9 +135,10 @@ function tickLabels(ts, unit) {
 function timeChart(def, lines, marks) {
   const pts = lines.flatMap((l) => l.pts);
   // a series whose missing seconds mean something (def.gap) says so under its title, since its line simply breaks there
-  const fig = (...kids) => h("figure", { class: "panel tchart" }, h("figcaption", {}, `${def.name} (${def.unit})`),
-    def.gap ? h("p", { class: "note" }, `A second with no point is ${def.gap}.`) : null, ...kids);
-  if (!pts.length) return fig(h("p", { class: "nodata" }, "no data"));
+  const fig = (...kids) => h("figure", { class: "panel tchart", "data-ui": "Time Chart", "data-ui-of": def.id },
+    h("figcaption", {}, `${def.name} (${def.unit})`),
+    def.gap ? h("p", { class: "note", "data-ui": "Series Gap Note" }, `A second with no point is ${def.gap}.`) : null, ...kids);
+  if (!pts.length) return fig(h("p", { class: "nodata", "data-ui": "Empty Note" }, "no data"));
   const xs = [...pts.map(([x]) => x), ...marks.map((m) => m.x)], vs = pts.map(([, v]) => v);
   const x0 = Math.min(...xs), x1 = Math.max(...xs, x0 + 1);
   let lo = Math.min(...vs), hi = Math.max(...vs);
@@ -170,7 +171,7 @@ function timeChart(def, lines, marks) {
   }
   const cursor = svg("line", { class: "cursor", x1: 0, x2: 0, y1: TOP, y2: TOP + PH, visibility: "hidden" });
   kids.push(cursor);
-  const readout = h("p", { class: "note readout", "aria-live": "polite" }, " ");
+  const readout = h("p", { class: "note readout", "aria-live": "polite", "data-ui": "Time Chart Readout" }, " ");
   const named = lines.filter((l) => !l.thin);
   const show = (x) => {
     const near = (l) => l.pts.reduce((b, p) => (Math.abs(p[0] - x) < Math.abs(b[0] - x) ? p : b), l.pts[0]);
@@ -202,7 +203,7 @@ function cellCharts(cell) {
     const lines = l ? [...l.reps.map((r) => ({ pts: r.pts, color: LINE_COLORS[0], thin: true })), { label: "median", pts: l.med, color: LINE_COLORS[0] }] : [];
     return timeChart(def, lines, l ? l.phases.map(([name, x]) => ({ name, x })) : []);
   }));
-  return note ? h("div", {}, h("p", { class: "note" }, note), panels) : panels;
+  return note ? h("div", {}, h("p", { class: "note", "data-ui": "Series Match Note" }, note), panels) : panels;
 }
 // the link to a set of cells over time: each named by its run and cell id, plus any more of that page's state
 const cellsHref = (keys, more) => `cells.html#${new URLSearchParams([...keys.map((k) => ["c", k]), ...(more || [])])}`;
@@ -216,7 +217,7 @@ const LINES_NOTE = `Each line is a cell's median over its reps per second. ${SER
 
 // a chip: a checkbox that shows or hides the cell's line, the name the page gives it, and what it has no line for
 function cellChip(c, on, toggle, body, ...kids) {
-  return h("span", { class: "chip", style: `border-left-color: ${c.color}` },
+  return h("span", { class: "chip", style: `border-left-color: ${c.color}`, "data-ui": "Cell Chip", "data-ui-of": c.key },
     h("label", {}, h("input", { type: "checkbox", checked: on && !c.missing, disabled: !!c.missing, onchange: toggle }), body,
       c.missing ? h("span", { class: "sub" }, ` (${c.missing})`) : c.cell && !hasSeries(c.cell) ? h("span", { class: "sub" }, " (no per-second series)") : null),
     ...kids);
@@ -224,9 +225,9 @@ function cellChip(c, on, toggle, body, ...kids) {
 // a checkbox per series the cells have, by group, with All and None
 function seriesPicks(ids, off, setOff) {
   const groups = [...new Set(SERIES_DEFS.filter((d) => ids.includes(d.id)).map((d) => d.group))];
-  return [h("div", { class: "allnone" }, h("button", { type: "button", class: "copy", onclick: () => setOff(new Set()) }, "All"),
+  return [h("div", { class: "allnone", "data-ui": "Series All None" }, h("button", { type: "button", class: "copy", onclick: () => setOff(new Set()) }, "All"),
     h("button", { type: "button", class: "copy", onclick: () => setOff(new Set(ids)) }, "None")),
-  ...groups.map((g) => h("fieldset", {}, h("legend", {}, g), SERIES_DEFS.filter((d) => d.group === g && ids.includes(d.id)).map((d) =>
+  ...groups.map((g) => h("fieldset", { "data-ui": "Series Group", "data-ui-of": g }, h("legend", {}, g), SERIES_DEFS.filter((d) => d.group === g && ids.includes(d.id)).map((d) =>
     h("label", {}, h("input", { type: "checkbox", checked: !off.has(d.id),
       onchange: (e) => { const n = new Set(off); e.target.checked ? n.delete(d.id) : n.add(d.id); setOff(n); } }), d.name))))];
 }
@@ -234,14 +235,14 @@ function seriesPicks(ids, off, setOff) {
 function cellCards(cs) {
   const xs = cs.map((c) => [c, cellLine(c.cell, "ops")]).filter(([, l]) => l);
   if (!xs.length) return null;
-  return h("div", { class: "cards" }, xs.map(([c, l]) => h("div", { class: "card", style: `border-top-color: ${c.color}` },
+  return h("div", { class: "cards" }, xs.map(([c, l]) => h("div", { class: "card", style: `border-top-color: ${c.color}`, "data-ui": "Cell Card", "data-ui-of": c.key },
     h("div", { class: "big" }, seriesFmt(runMedian(l.med), "ops/s")), h("div", { class: "sub" }, `median ops/s over the run · ${c.label}`))));
 }
 // one chart per series shown, a line per cell with its phase marks in the cell's colour, under how the cells'
 // series were matched where that was inferred
 function cellTimeCharts(cs, ids, off) {
   const shown = ids.filter((id) => !off.has(id));
-  if (!cs.length || !shown.length) return h("p", { class: "note" }, "None of the cells shown has per-second series.");
+  if (!cs.length || !shown.length) return h("p", { class: "note", "data-ui": "Empty Note" }, "None of the cells shown has per-second series.");
   const note = matchNote(cs.map((c) => c.cell));
   const panels = h("div", { class: "panels" }, shown.map((id) => {
     const def = SERIES_DEFS.find((d) => d.id === id);
@@ -249,5 +250,5 @@ function cellTimeCharts(cs, ids, off) {
     return timeChart(def, ls.map(([c, l]) => ({ label: c.label, color: c.color, pts: l.med })),
       ls.flatMap(([c, l]) => l.phases.map(([name, x]) => ({ name, x, color: c.color }))));
   }));
-  return note ? h("div", {}, h("p", { class: "note" }, note), panels) : panels;
+  return note ? h("div", {}, h("p", { class: "note", "data-ui": "Series Match Note" }, note), panels) : panels;
 }

@@ -528,7 +528,8 @@ function cmpPanel(rows, title, m, below) {
     kids.push(g);
   });
   const client = rows.some((r) => r.j.metric && r.j.metric !== m);
-  return h("figure", { class: "panel" }, h("figcaption", {}, title, client ? h("span", { class: "sub" }, "client ops/s: no server-side rate") : null),
+  return h("figure", { class: "panel", "data-ui": "Compare Panel", "data-ui-of": title },
+    h("figcaption", {}, title, client ? h("span", { class: "sub" }, "client ops/s: no server-side rate") : null),
     svg("svg", { class: "bars dots", viewBox: `0 0 ${W} ${H}`, width: "100%", role: "group", "aria-label": `${title}: B against A` }, kids),
     below);
 }
@@ -550,7 +551,8 @@ function panelConfig(rows) {
     const ds = configDiffRows(c.da && cellLeaves(c.da, c.ca), c.db && cellLeaves(c.db, c.cb));
     // under a panel whose cells ran under more than one config, the fold names the run it is the config of
     const run = pairs.length > 1 ? (c.da || c.db).run.id : null;
-    return lazyDetails(configSummary(ds), () => h("div", {}, run ? h("p", { class: "note" }, `Run ${run}`) : null, diffTable(ds)), { class: "cfg" });
+    return lazyDetails(configSummary(ds), () => h("div", {}, run ? h("p", { class: "note" }, `Run ${run}`) : null, diffTable(ds)),
+      { class: "cfg", "data-ui": "Config Fold" });
   });
 }
 
@@ -566,8 +568,8 @@ function panels(cells, m) {
   }).filter(Boolean);
   if (!figs.length) return null;
   const [rel, abs] = S.bar, unit = DATA.metrics[m].bar[2];
-  return h("section", { class: "block", id: "panels" },
-    h("p", { class: "legend" },
+  return h("section", { class: "block", id: "panels", "data-ui": "Compare Panels" },
+    h("p", { class: "legend", "data-ui": "Compare Legend" },
       h("span", { class: "sw worse" }), "Fail",
       h("span", { class: "sw inside" }), "Pass",
       h("span", { class: "sw better" }), "Exceed",
@@ -583,13 +585,13 @@ function panels(cells, m) {
 // (and No data, when a cell on both lacks the metric on a side)
 function tally(cells, m) {
   const both = [...cells.values()].filter(onBoth);
-  if (!both.length) return h("section", { class: "block", id: "tally" },
-    h("p", { class: "empty" }, "A and B have no cell in common, so there is nothing to judge. The cells each one has are listed below."));
+  if (!both.length) return h("section", { class: "block", id: "tally", "data-ui": "Verdict Totals" },
+    h("p", { class: "empty", "data-ui": "Empty Note" }, "A and B have no cell in common, so there is nothing to judge. The cells each one has are listed below."));
   const js = both.map((c) => verdict(c, m));
   const t = Object.fromEntries(Object.keys(STATUS_TEXT).map((s) => [s, js.filter((j) => j.status === s).length]));
   const cols = [["fail", "Fail"], ["pass", "Pass"], ["exceed", "Exceed"], ...(t.few ? [["few", "Too few reps"]] : []), ...(t.noisy ? [["noisy", "Noisy"]] : []), ...(t.nodata ? [["nodata", "No data"]] : [])];
-  return h("section", { class: "block", id: "tally" },
-    h("table", { class: "coverage tally" },
+  return h("section", { class: "block", id: "tally", "data-ui": "Verdict Totals" },
+    h("table", { class: "coverage tally", "data-ui": "Verdict Totals Table" },
       h("thead", {}, h("tr", {}, h("td", {}), cols.map(([, x]) => h("th", { scope: "col", class: "num" }, x)))),
       h("tbody", {}, h("tr", { class: "total" }, h("th", { scope: "row" }, "Total"), cols.map(([s]) => h("td", { class: `num v-${s}` }, t[s]))))));
 }
@@ -601,9 +603,9 @@ function notOnBoth(cells) {
     .map((c) => `${panelName(c.row)} · ${shapeShort(c.shape)}`);
   const a = only("a"), b = only("b");
   if (!a.length && !b.length) return null;
-  const list = (name, xs) => (xs.length ? h("details", { class: "only", open: xs.length <= 12 },
+  const list = (name, xs) => (xs.length ? h("details", { class: "only", open: xs.length <= 12, "data-ui": "Only On Side Fold", "data-ui-of": name },
     h("summary", {}, `Only on ${name}: ${xs.length} ${xs.length === 1 ? "cell" : "cells"}`), h("ul", { class: "cells" }, xs.map((x) => h("li", {}, x)))) : null);
-  return h("section", { class: "block", id: "not-on-both" }, h("h2", {}, "Not on both"), list("A", a), list("B", b));
+  return h("section", { class: "block", id: "not-on-both", "data-ui": "Not On Both" }, h("h2", {}, "Not on both"), list("A", a), list("B", b));
 }
 
 const buildName = (b) => `${b.repo === "valkey-io/valkey" ? "" : `${b.repo} `}${b.ref} · ${b.sha.slice(0, 9)}`;
@@ -630,11 +632,12 @@ function buildLines(setups) {
   if (!parts) return null;
   const line = (name, side, other) => {
     const d = side.build;
-    return h("p", { class: "ids" }, `${name}: `, h("a", { href: `https://github.com/${d.repo}/tree/${d.ref}` }, `${d.repo} ${d.ref}`),
+    return h("p", { class: "ids", "data-ui": "Build Line", "data-ui-of": name }, `${name}: `,
+      h("a", { href: `https://github.com/${d.repo}/tree/${d.ref}` }, `${d.repo} ${d.ref}`),
       " · ", h("a", { href: `https://github.com/${d.repo}/commit/${d.sha}`, class: "mono" }, d.sha.slice(0, 7)),
       " · build args ", buildArgsNodes(side.fp, other.fp));
   };
-  return h("div", { class: "builds" }, line("A", parts.a, parts.b), line("B", parts.b, parts.a));
+  return h("div", { class: "builds", "data-ui": "Build Lines" }, line("A", parts.a, parts.b), line("B", parts.b, parts.a));
 }
 // each setup both series ran on: the two runs' identity and fingerprints, and the fields they differ in, A against
 // B in a fold
@@ -642,7 +645,8 @@ function header(setups) {
   // each build arg is its own word, and the ones the other build does not pass the same way carry the mark
   const id = (name, doc, sd, otherFp) => {
     const b = doc.run.build;
-    return h("p", { class: "ids" }, `${name}: `, h("a", { href: `https://github.com/${b.repo}/tree/${b.ref}` }, `${b.repo} ${b.ref}`), " ",
+    return h("p", { class: "ids", "data-ui": "Run Identity", "data-ui-of": name }, `${name}: `,
+      h("a", { href: `https://github.com/${b.repo}/tree/${b.ref}` }, `${b.repo} ${b.ref}`), " ",
       h("a", { href: `https://github.com/${b.repo}/commit/${b.sha}`, class: "mono" }, b.sha.slice(0, 9)),
       sd.sl ? ` · ${sliceOf(sd.f).label(sd.sl)}` : "", " · run ", h("a", { href: runHref(sd.f, doc.run.id), target: "_self", class: "mono" }, doc.run.id),
       " · build args ", buildArgsNodes(fingerprint(doc.run), otherFp));
@@ -655,20 +659,22 @@ function header(setups) {
   const one = (k) => {
     const ps = setups.filter((p) => !p[k === "a" ? "b" : "a"]);
     const name = k.toUpperCase();
-    return ps.length ? h("details", { class: "only" }, h("summary", {}, `Setups only ${name} ran on: ${ps.length}`),
-      ps.map((p) => h("div", { class: "fprun" }, id(name, p[k], S[k], null), fingerprintLine(fingerprint(p[k].run), `${name} Benchmark Fingerprint`)))) : null;
+    return ps.length ? h("details", { class: "only", "data-ui": "Setups Only One Side Fold" }, h("summary", {}, `Setups only ${name} ran on: ${ps.length}`),
+      ps.map((p) => h("div", { class: "fprun", "data-ui": "Fingerprint Pair" }, id(name, p[k], S[k], null),
+        fingerprintLine(fingerprint(p[k].run), `${name} Benchmark Fingerprint`)))) : null;
   };
   return [...setups.filter((p) => p.a && p.b).map((p) => {
     const fa = fingerprint(p.a.run), fb = fingerprint(p.b.run);
     // the binary and its version follow the commit
     const diff = fingerprintDiff(fa, fb, BUILD_ONLY);
     const rows = configDiffRows(fingerprintLeaves(fa), fingerprintLeaves(fb));
-    return h("div", { class: "fprun" }, id("A", p.a, S.a, fb), id("B", p.b, S.b, fa),
+    return h("div", { class: "fprun", "data-ui": "Fingerprint Pair" }, id("A", p.a, S.a, fb), id("B", p.b, S.b, fa),
       fingerprintLine(fa, "A Benchmark Fingerprint"), fingerprintLine(fb, "B Benchmark Fingerprint"),
-      h("p", { class: "fp-match" }, diff.length
+      h("p", { class: "fp-match", "data-ui": "Fingerprint Match Note" }, diff.length
         ? `Fingerprints differ beyond ${sameText}: ${diff.map(fieldName).join(", ")}`
         : `Fingerprints match on every field except ${sameText}`),
-      lazyDetails(`Fields, A against B: ${rows.filter((r) => !r.same).length} of ${rows.length} differ`, () => diffTable(rows), { class: "cfg" }));
+      lazyDetails(`Fields, A against B: ${rows.filter((r) => !r.same).length} of ${rows.length} differ`, () => diffTable(rows),
+        { class: "cfg", "data-ui": "Config Fold" }));
   }), one("a"), one("b")];
 }
 
@@ -680,8 +686,8 @@ const cellAt = (cells, hash) => [...cells.values()].find((c) => c.hash === hash)
 // charts and the same off= and hide= state that page has. A cell whose runs carry no per-second series has no line
 // to draw, so it keeps the reps and verdict tables below.
 function renderCell(m, cell) {
-  const back = h("button", { type: "button", class: "back", onclick: () => { S.cell = ""; commit(); } }, "\u2190 Back to the comparison");
-  if (!cell) return [back, h("p", {}, "This cell is not in the selected series.")];
+  const back = h("button", { type: "button", class: "back", "data-ui": "Back Button", onclick: () => { S.cell = ""; commit(); } }, "\u2190 Back to the comparison");
+  if (!cell) return [back, h("p", { "data-ui": "Empty Note" }, "This cell is not in the selected series.")];
   const cs = overTimeCells(cell);
   return cs.some((c) => hasSeries(c.cell)) ? renderCellSeries(cell, cs, back) : renderCellReps(m, cell, back);
 }
@@ -702,12 +708,12 @@ function renderCellSeries(cell, cs, back) {
   const chip = (c) => cellChip(c, !S.hide.has(c.key), () => { S.hide.has(c.key) ? S.hide.delete(c.key) : S.hide.add(c.key); commit(true); },
     [c.name, " ", h("a", { href: runHref(S[c.side].f, c.doc.run.id), target: "_self", class: "mono" }, c.cell.id),
       h("span", { class: "sub" }, ` ${runLabel(entry(c.doc.run.id))}`)]);
-  return [h("section", { class: "block", id: "cell" }, back,
-    h("h2", { style: "margin-top: 12px", tabindex: "-1", class: "cell-title" }, cellTitle(cell)),
-    h("div", { class: "chips", role: "group", "aria-label": "Cells" }, cs.map(chip)),
-    h("p", { class: "note" }, LINES_NOTE),
+  return [h("section", { class: "block", id: "cell", "data-ui": "Compare Cell View" }, back,
+    h("h2", { style: "margin-top: 12px", tabindex: "-1", class: "cell-title", "data-ui": "Cell Title" }, cellTitle(cell)),
+    h("div", { class: "chips", role: "group", "aria-label": "Cells", "data-ui": "Cell Chips" }, cs.map(chip)),
+    h("p", { class: "note", "data-ui": "Series Note" }, LINES_NOTE),
     h("div", { class: "cells-layout" },
-      h("aside", { class: "metrics", "aria-label": "Series" }, seriesPicks(ids, S.off, (off) => { S.off = off; commit(true); })),
+      h("aside", { class: "metrics", "aria-label": "Series", "data-ui": "Series Sidebar" }, seriesPicks(ids, S.off, (off) => { S.off = off; commit(true); })),
       h("div", {}, ...[cellCards(shown), cellTimeCharts(shown, ids, S.off)].filter(Boolean))),
     overTimeLink(cell))];
 }
@@ -718,9 +724,10 @@ function renderCellReps(m, cell, back) {
   const unit = DATA.metrics[m].unit;
   const any = cell.cb || cell.ca;
   const side = (name, st, by, c, doc) => {
-    if (!by) return h("div", { class: "side" }, h("h3", {}, `${name}: ${seriesLabel(st)}`), h("p", { class: "note" }, "not on this series"));
+    if (!by) return h("div", { class: "side", "data-ui": "Side Block", "data-ui-of": name },
+      h("h3", {}, `${name}: ${seriesLabel(st)}`), h("p", { class: "note" }, "not on this series"));
     const ms = METRIC_ORDER.filter((x) => by[x]);
-    return h("div", { class: "side" },
+    return h("div", { class: "side", "data-ui": "Side Block", "data-ui-of": name },
       h("h3", {}, `${name}: ${seriesLabel(st)}`),
       h("p", { class: "note" }, h("span", { class: "mono" }, c.id), " · run ", h("a", { href: runHref(st.f, doc.run.id), target: "_self", class: "mono" }, doc.run.id),
         sessionText(by[mm]) ? ` · ${sessionText(by[mm])}` : ""),
@@ -729,13 +736,13 @@ function renderCellReps(m, cell, back) {
       h("h3", { style: "margin-top: 16px" }, `Rerun ${name}`),
       reproBlock(doc.run, c));
   };
-  return [h("section", { class: "block", id: "cell" },
+  return [h("section", { class: "block", id: "cell", "data-ui": "Compare Cell View" },
     back,
-    h("h2", { style: "margin-top: 12px", tabindex: "-1", class: "cell-title" }, cellTitle(cell)),
-    h("dl", { class: "kv" }, [
+    h("h2", { style: "margin-top: 12px", tabindex: "-1", class: "cell-title", "data-ui": "Cell Title" }, cellTitle(cell)),
+    h("dl", { class: "kv", "data-ui": "Cell Facts" }, [
       ["Scenario", any.family], ["A", seriesLabel(S.a)], ["B", seriesLabel(S.b)], ["Command sent", any.command_line || "not recorded"],
     ].map(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))])),
-    h("div", { class: "scroll" }, h("table", {},
+    h("div", { class: "scroll" }, h("table", { "data-ui": "Cell Comparison Table" },
       h("thead", {}, h("tr", {}, [mm === m ? mlabel(m) : "Client throughput (ops/s)", "A", "B", "Change", "Absolute", "Pairs", "Verdict"].map((x, i) => h("th", { scope: "col", class: i && i < 5 ? "num" : "" }, x)))),
       h("tbody", {}, h("tr", {}, h("th", { scope: "row" }, "median"),
         h("td", { class: "num" }, cell.a && cell.a[mm] ? exact(cell.a[mm].value, unit) : "not on A"),
@@ -743,7 +750,7 @@ function renderCellReps(m, cell, back) {
         h("td", { class: `num v-${j.status}` }, compared(j) ? pctText(j.pct) : ""),
         h("td", { class: "num" }, compared(j) ? absText(m, j.dabs) : ""),
         h("td", {}, compared(j) ? j.how : ""), h("td", {}, j.why || STATUS_TEXT[j.status]))))),
-    compared(j) && j.pairs.length ? h("details", { open: j.pairs.length <= 12, style: "margin-top: 12px" }, h("summary", {}, `Pairs (${j.pairs.length})`),
+    compared(j) && j.pairs.length ? h("details", { open: j.pairs.length <= 12, style: "margin-top: 12px", "data-ui": "Pairs Fold" }, h("summary", {}, `Pairs (${j.pairs.length})`),
       h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Pair", "A", "B", "Change"].map((x, i) => h("th", { scope: "col", class: i ? "num" : "" }, x)))),
         h("tbody", {}, j.pairs.map((p) => h("tr", {}, h("th", { scope: "row" }, p.p), h("td", { class: "num" }, compact(p.a, unit)),
           h("td", { class: "num" }, compact(p.b, unit)), h("td", { class: "num" }, pctText(100 * (p.b / p.a - 1))))))))) : null,
@@ -755,7 +762,7 @@ function overTimeLink(cell) {
   const cs = overTimeCells(cell);
   if (!cs.some((c) => hasSeries(c.cell))) return null;
   const more = [...(S.off.size ? [["off", [...S.off].join(",")]] : []), ...[...S.hide].map((k) => ["hide", k])];
-  return h("p", {}, h("a", { href: cellsHref(cs.map((c) => c.key), more), target: "_self" }, "These cells in Cells over time, with other runs of them"));
+  return h("p", { "data-ui": "Over Time Link" }, h("a", { href: cellsHref(cs.map((c) => c.key), more), target: "_self" }, "These cells in Cells over time, with other runs of them"));
 }
 
 // ---------- render ----------
@@ -840,8 +847,8 @@ async function render() {
   const out = document.getElementById("out");
   if (!S.b) { // nothing to compare A with: no published run shares a cell with it
     out.removeAttribute("aria-busy");
-    out.replaceChildren(h("section", { class: "block", id: "summary" }, noticeBlock(notes),
-      h("p", { class: "empty" }, "No published run shares a cell with A. Pick another A.")));
+    out.replaceChildren(h("section", { class: "block", id: "summary", "data-ui": "Compare Summary" }, noticeBlock(notes),
+      h("p", { class: "empty", "data-ui": "Empty Note" }, "No published run shares a cell with A. Pick another A.")));
     return;
   }
   out.setAttribute("aria-busy", "true");
@@ -871,13 +878,13 @@ async function render() {
   shownCell = null;
   // the top: the comparison's title, what the link named that is gone, and the metric tabs; both runs' identity
   // and fingerprints close the page
-  out.replaceChildren(...[h("section", { class: "block", id: "summary" },
-    h("h2", { class: "run-title" }, `${seriesLabel(S.a)} vs ${seriesLabel(S.b)}`),
+  out.replaceChildren(...[h("section", { class: "block", id: "summary", "data-ui": "Compare Summary" },
+    h("h2", { class: "run-title", "data-ui": "Compare Title" }, `${seriesLabel(S.a)} vs ${seriesLabel(S.b)}`),
     noticeBlock(notes),
     buildLines(setups),
     tabBar(S.m, (tab) => { S.m = tab; S.bar = [null, null]; S.cell = ""; commit(); })),
     tally(cells, m), panels(cells, m), notOnBoth(cells),
-    h("section", { class: "block", id: "fingerprint" }, h("h2", {}, "Fingerprint"), header(setups))].filter(Boolean));
+    h("section", { class: "block", id: "fingerprint", "data-ui": "Fingerprint Section" }, h("h2", {}, "Fingerprint"), header(setups))].filter(Boolean));
   if (backTo) {
     const b = backTo;
     backTo = null;

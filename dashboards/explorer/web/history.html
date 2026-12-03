@@ -9,22 +9,22 @@
 <link rel="stylesheet" href="templates/history.css">
 </head>
 <body>
-<header class="masthead">
+<header class="masthead" data-ui="Masthead">
   <div class="title">
-    <h1 id="top">Valkey benchmark results: history</h1>
-    <span class="meta" id="meta">loading data</span>
-    <nav class="views" aria-label="Views"><a href="index.html" target="_self">Single run</a> · <a href="compare.html" target="_self">Compare</a> · <a href="history.html" target="_self" aria-current="page">History</a> · <a href="cells.html" target="_self">Cells over time</a> · <a href="scenarios.html" target="_self">Scenarios</a></nav>
+    <h1 id="top" data-ui="Page Title">Valkey benchmark results: history</h1>
+    <span class="meta" id="meta" data-ui="Data Line">loading data</span>
+    <nav class="views" aria-label="Views" data-ui="Nav"><a data-ui="Nav Link" data-ui-of="index.html" href="index.html" target="_self">Single run</a> · <a data-ui="Nav Link" data-ui-of="compare.html" href="compare.html" target="_self">Compare</a> · <a data-ui="Nav Link" data-ui-of="history.html" href="history.html" target="_self" aria-current="page">History</a> · <a data-ui="Nav Link" data-ui-of="cells.html" href="cells.html" target="_self">Cells over time</a> · <a data-ui="Nav Link" data-ui-of="scenarios.html" href="scenarios.html" target="_self">Scenarios</a></nav>
   </div>
-  <div class="selectors" role="group" aria-label="Branch and scenario">
-    <label class="control"><span>Branch</span><select id="sel-branch"></select></label>
-    <label class="control"><span>Scenario</span><select id="sel-scenario"></select></label>
+  <div class="selectors" role="group" aria-label="Branch and scenario" data-ui="History Selectors">
+    <label class="control" data-ui="History Select" data-ui-of="branch"><span>Branch</span><select id="sel-branch"></select></label>
+    <label class="control" data-ui="History Select" data-ui-of="scenario"><span>Scenario</span><select id="sel-scenario"></select></label>
   </div>
 </header>
 <main>
   <div id="out"></div>
 </main>
-<div class="tip" id="tip" role="tooltip" hidden></div>
-<aside class="drawer" id="drawer" role="dialog" aria-label="Benchmark Fingerprint fields" hidden></aside>
+<div class="tip" id="tip" role="tooltip" data-ui="Point Tooltip" hidden></div>
+<aside class="drawer" id="drawer" data-ui="Fingerprint Drawer" role="dialog" aria-label="Benchmark Fingerprint fields" hidden></aside>
 <script src="common.js"></script><script src="templates/history.js"></script>
 </body>
 </html>

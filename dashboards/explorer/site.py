@@ -93,7 +93,7 @@ def _with_footer(page: str) -> str:
     if not p:
         return page
     repo, sha = (html.escape(x) for x in p)
-    foot = (f'<footer class="pin">Built with <a href="https://github.com/{repo}/commit/{sha}">{repo} '
+    foot = (f'<footer class="pin" data-ui="Built With Footer">Built with <a href="https://github.com/{repo}/commit/{sha}">{repo} '
             f'<span class="mono">{sha[:9]}</span></a></footer>\n')  # fmt: skip
     return page.replace("</body>", foot + "</body>", 1)
 

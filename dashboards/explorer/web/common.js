@@ -127,9 +127,9 @@ function tabBar(cur, pick) {
     e.preventDefault();
     go(TABS[(n + TABS.length) % TABS.length][0]);
   };
-  const bar = h("div", { class: "tabs", role: "tablist", "aria-label": "Metric", onkeydown: keys }, TABS.map(([t, label]) =>
+  const bar = h("div", { class: "tabs", role: "tablist", "aria-label": "Metric", "data-ui": "Metric Tabs", onkeydown: keys }, TABS.map(([t, label]) =>
     h("button", { type: "button", role: "tab", class: "tab", "aria-selected": t === cur ? "true" : "false",
-      tabindex: t === cur ? "0" : "-1", onclick: () => go(t) }, label)));
+      "data-ui": "Metric Tab", "data-ui-of": t, tabindex: t === cur ? "0" : "-1", onclick: () => go(t) }, label)));
   if (tabBar.refocus) {
     tabBar.refocus = false;
     requestAnimationFrame(() => { const b = bar.querySelector('[aria-selected="true"]'); if (b && bar.isConnected) b.focus(); });
@@ -221,7 +221,7 @@ function getSeries(id) {
 }
 // what a page shows when its run files did not load: the error and a retry
 function loadError(e, retry) {
-  return h("div", { class: "error", role: "alert" }, h("p", {}, `A run file did not load: ${e.message}`),
+  return h("div", { class: "error", role: "alert", "data-ui": "Load Error" }, h("p", {}, `A run file did not load: ${e.message}`),
     h("button", { type: "button", class: "copy", onclick: retry }, "Retry"));
 }
 
@@ -292,7 +292,7 @@ function resolveBuild(key) {
   const anyRepo = keysOf((r) => r.build.sha.startsWith(m[2]));
   return anyRepo.length === 1 ? anyRepo[0] : null;
 }
-const noticeBlock = (notes) => (notes.length ? h("div", { class: "notice", role: "status" }, notes.map((n) => h("p", {}, n))) : null);
+const noticeBlock = (notes) => (notes.length ? h("div", { class: "notice", role: "status", "data-ui": "Notice Block" }, notes.map((n) => h("p", {}, n))) : null);
 
 // ---------- run pickers ----------
 // A run picker is four type-to-filter lists: repository, then the scenarios with runs in it, then the branches of
@@ -334,11 +334,11 @@ let comboSeq = 0;
 function combobox(label, onpick) {
   const id = `combo${++comboSeq}`;
   const input = h("input", { type: "text", id: `${id}-in`, class: "combo-in", role: "combobox", "aria-autocomplete": "list",
-    "aria-expanded": "false", "aria-controls": `${id}-list`, autocomplete: "off", spellcheck: "false" });
-  const list = h("ul", { id: `${id}-list`, role: "listbox", class: "combo-list", "aria-label": label, hidden: true });
-  const status = h("div", { class: "combo-status", "aria-live": "polite" });
-  const toggle = h("button", { type: "button", class: "combo-btn", tabindex: "-1", "aria-label": `Show ${label} choices` }, "\u25be");
-  const el = h("div", { class: "control combo" }, h("label", { for: input.id }, label), h("div", { class: "combo-box" }, input, toggle), list, status);
+    "aria-expanded": "false", "aria-controls": `${id}-list`, autocomplete: "off", spellcheck: "false", "data-ui": "Picker Input" });
+  const list = h("ul", { id: `${id}-list`, role: "listbox", class: "combo-list", "aria-label": label, hidden: true, "data-ui": "Picker List" });
+  const status = h("div", { class: "combo-status", "aria-live": "polite", "data-ui": "Picker Status" });
+  const toggle = h("button", { type: "button", class: "combo-btn", tabindex: "-1", "aria-label": `Show ${label} choices`, "data-ui": "Picker Toggle" }, "\u25be");
+  const el = h("div", { class: "control combo", "data-ui": "Picker Level", "data-ui-of": label }, h("label", { for: input.id }, label), h("div", { class: "combo-box" }, input, toggle), list, status);
   let opts = [], cur = null, shown = [], active = -1;
   const text = () => { const o = opts.find((x) => x.value === cur); return o ? o.label : ""; };
   const mark = () => {
@@ -354,6 +354,7 @@ function combobox(label, onpick) {
     active = Math.max(0, shown.findIndex((o) => o.value === cur));
     if (!shown.length) active = -1;
     list.replaceChildren(...shown.map((o, i) => h("li", { id: `${id}-o${i}`, role: "option", "aria-selected": o.value === cur ? "true" : "false",
+      "data-ui": "Picker Option", "data-ui-of": String(o.value),
       onmousedown: (e) => { e.preventDefault(); pick(o); } }, h("span", { class: "combo-label" }, o.label), o.hint ? h("span", { class: "combo-hint" }, o.hint) : null)));
     status.textContent = !all.length ? "No match" : all.length > shown.length ? `${all.length - shown.length} more: type to narrow` : "";
     mark();
@@ -514,7 +515,7 @@ function words(metric) {
 }
 
 function strip(r) {
-  if (!r) return h("p", { class: "note" }, "No measurements to plot.");
+  if (!r) return h("p", { class: "note", "data-ui": "Empty Note" }, "No measurements to plot.");
   const vals = r.reps.filter((x) => x.v != null);
   if (!vals.length) return null;
   const md = DATA.metrics[r.metric];
@@ -536,9 +537,9 @@ function strip(r) {
     kids.push(svg("text", { class: "tick", x: x(t), y: y + 36, "text-anchor": "middle" }, compact(t, md.unit)));
   }
   kids.push(svg("text", { class: "tick", x: W - R, y: H - 2, "text-anchor": "end" }, mlabel(r.metric)));
-  return h("figure", { style: "margin: 16px 0 0" },
+  return h("figure", { style: "margin: 16px 0 0", "data-ui": "Rep Strip" },
     svg("svg", { class: "strip", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${mlabel(r.metric)} of each rep` }, kids),
-    h("figcaption", { class: "note" }, `● rep  ○ invalid rep  | median  ▬ \u00b11 std dev${sessionText(r) ? ` · ${sessionText(r)}` : ""}`));
+    h("figcaption", { class: "note", "data-ui": "Rep Strip Caption" }, `● rep  ○ invalid rep  | median  ▬ \u00b11 std dev${sessionText(r) ? ` · ${sessionText(r)}` : ""}`));
 }
 function niceTicks(lo, hi, n) {
   const span = hi - lo, mag = 10 ** Math.floor(Math.log10(span / n));
@@ -551,11 +552,11 @@ function niceTicks(lo, hi, n) {
 // every rep of a cell with each metric's value
 function repsTable(cell, ms) {
   const reps = cell.reps;
-  if (!reps.length) return h("p", { class: "note" }, "No reps.");
+  if (!reps.length) return h("p", { class: "note", "data-ui": "Empty Note" }, "No reps.");
   const rows = reps.map((r) => h("tr", {}, h("th", { scope: "row" }, r.rep), h("td", {}, r.pair || ""), h("td", {}, sessionOf(r.pair) ?? ""),
     ms.map((m) => h("td", { class: "num" }, r[m] == null ? "" : compact(r[m], DATA.metrics[m].unit))),
     h("td", {}, r.ok ? "" : `invalid: ${r.why}`)));
-  return h("details", { open: reps.length <= 12, style: "margin-top: 16px" }, h("summary", {}, `Reps (${reps.length})`),
+  return h("details", { open: reps.length <= 12, style: "margin-top: 16px", "data-ui": "Reps Table" }, h("summary", {}, `Reps (${reps.length})`),
     h("div", { class: "scroll" }, h("table", {},
       h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Rep"), h("th", { scope: "col" }, "Pair"), h("th", { scope: "col" }, "Session"),
         ms.map((m) => h("th", { scope: "col", class: "num" }, mlabel(m))), h("th", { scope: "col" }, "Note"))),
@@ -568,12 +569,12 @@ function reproBlock(run, cell) {
   const status = h("span", { class: "status", role: "status" });
   const hs = run.harness, b = run.build, cf = cellConfig(run, cell);
   const cmd = run.reproduce || "";
-  const pre = h("pre", {}, cmd || "No rerun command was recorded with this run.");
-  const copy = h("button", { type: "button", class: "copy", onclick: async () => {
+  const pre = h("pre", { "data-ui": "Rerun Command" }, cmd || "No rerun command was recorded with this run.");
+  const copy = h("button", { type: "button", class: "copy", "data-ui": "Copy Command Button", onclick: async () => {
     try { await navigator.clipboard.writeText(cmd); status.textContent = " copied"; }
     catch { const sel = getSelection(), rg = document.createRange(); rg.selectNodeContents(pre); sel.removeAllRanges(); sel.addRange(rg); status.textContent = " selected: press Ctrl+C or \u2318C"; }
   } }, "Copy the command");
-  return h("div", { class: "repro" },
+  return h("div", { class: "repro", "data-ui": "Rerun Block" },
     h("dl", { class: "kv" },
       h("dt", {}, "Harness"), h("dd", {}, h("a", { href: `https://github.com/${hs.repo}` }, hs.repo), ` at ${hs.sha || "not recorded"}`),
       h("dt", {}, "Build"), h("dd", {}, h("a", { href: `https://github.com/${b.repo}` }, b.repo), ` at ${b.sha} (${b.ref})`),
@@ -606,20 +607,21 @@ function fieldValue(v) {
 }
 function copyButton(text, label) {
   const status = h("span", { class: "status", role: "status" });
-  return [h("button", { type: "button", class: "copy", onclick: async () => {
+  return [h("button", { type: "button", class: "copy", "data-ui": "Copy Fingerprint Button", onclick: async () => {
     try { await navigator.clipboard.writeText(text); status.textContent = " copied"; } catch { status.textContent = ` ${text}`; }
   } }, label), status];
 }
 // one line: name, short hash (full on hover), copy, and the button that opens the fields drawer
 function fingerprintLine(fp, name) {
-  return h("div", { class: "fp" },
+  return h("div", { class: "fp", "data-ui": "Fingerprint Line", "data-ui-of": name || "Benchmark Fingerprint" },
     h("span", { class: "fp-name" }, name || "Benchmark Fingerprint"),
-    h("code", { class: "fp-hash", title: fp.hash }, fp.hash.slice(0, 12)),
+    h("code", { class: "fp-hash", title: fp.hash, "data-ui": "Fingerprint Hash" }, fp.hash.slice(0, 12)),
     copyButton(fp.hash, "Copy"),
-    h("button", { type: "button", class: "copy", onclick: () => openDrawer(fp, name || "Benchmark Fingerprint") }, "Fields"));
+    h("button", { type: "button", class: "copy", "data-ui": "Fingerprint Fields Button",
+      onclick: () => openDrawer(fp, name || "Benchmark Fingerprint") }, "Fields"));
 }
-function fieldsTable(rows) {
-  return h("table", { class: "fptable" },
+function fieldsTable(rows, group) {
+  return h("table", { class: "fptable", "data-ui": "Fingerprint Fields Table", "data-ui-of": group },
     h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Field"), h("th", { scope: "col" }, "Value"))),
     h("tbody", {}, rows.map((f) => h("tr", {}, h("th", { scope: "row" }, fieldName(f.field)), h("td", {}, fieldValue(f.value))))));
 }
@@ -631,15 +633,17 @@ function openDrawer(fp, title) {
   const missing = fp.fields.filter((f) => f.value === undefined);
   // replaceChildren takes nodes, not arrays of them: flatten the groups first
   d.replaceChildren(...[
-    h("div", { class: "drawer-head" }, h("h2", { id: "drawer-title" }, title),
-      h("button", { type: "button", class: "copy", onclick: closeDrawer, "aria-label": "Close" }, "Close")),
-    h("p", {}, h("code", { class: "fp-full" }, fp.hash)),
+    h("div", { class: "drawer-head" }, h("h2", { id: "drawer-title", "data-ui": "Drawer Title" }, title),
+      h("button", { type: "button", class: "copy", "data-ui": "Drawer Close Button", onclick: closeDrawer, "aria-label": "Close" }, "Close")),
+    h("p", {}, h("code", { class: "fp-full", "data-ui": "Drawer Full Hash" }, fp.hash)),
     groups.map((g) => {
       const rows = fp.fields.filter((f) => f.group === g && f.value !== undefined);
-      return rows.length ? [h("h3", {}, g[0].toUpperCase() + g.slice(1)), fieldsTable(rows)] : null;
+      return rows.length ? [h("h3", { "data-ui": "Drawer Group Heading", "data-ui-of": g }, g[0].toUpperCase() + g.slice(1)), fieldsTable(rows, g)] : null;
     }),
-    missing.length ? [h("h3", {}, "Not recorded"), h("p", { class: "note" }, missing.map((f) => fieldName(f.field)).join(", "))] : null,
-    h("h3", {}, "Hashed JSON"), h("pre", { class: "mono raw fp-json" }, canonical(Object.fromEntries(fp.fields.map((f) => [f.field, f.value ?? null]))))].flat(Infinity).filter(Boolean));
+    missing.length ? [h("h3", { "data-ui": "Drawer Group Heading", "data-ui-of": "Not recorded" }, "Not recorded"),
+      h("p", { class: "note", "data-ui": "Fingerprint Not Recorded" }, missing.map((f) => fieldName(f.field)).join(", "))] : null,
+    h("h3", { "data-ui": "Drawer Group Heading", "data-ui-of": "Hashed JSON" }, "Hashed JSON"),
+    h("pre", { class: "mono raw fp-json", "data-ui": "Fingerprint Hashed JSON" }, canonical(Object.fromEntries(fp.fields.map((f) => [f.field, f.value ?? null]))))].flat(Infinity).filter(Boolean));
   d.setAttribute("aria-modal", "true");
   d.setAttribute("aria-labelledby", "drawer-title");
   d.hidden = false;
@@ -802,9 +806,9 @@ function diffTable(rows, names = ["A", "B"]) {
       h("td", {}, val(r.a)), h("td", {}, val(r.b))))));
   const only = h("input", { type: "checkbox", checked: nd > 0 });
   only.addEventListener("change", () => table.classList.toggle("only-diff", only.checked));
-  return h("div", { class: "diff" },
-    nd ? h("label", { class: "diff-only" }, only, ` Differences only (${nd} of ${rows.length} keys differ)`)
-      : h("p", { class: "note" }, `A and B match on all ${rows.length} keys.`),
+  return h("div", { class: "diff", "data-ui": "Config Diff Table" },
+    nd ? h("label", { class: "diff-only", "data-ui": "Differences Only Toggle" }, only, ` Differences only (${nd} of ${rows.length} keys differ)`)
+      : h("p", { class: "note", "data-ui": "Differences Only Toggle" }, `A and B match on all ${rows.length} keys.`),
     h("div", { class: "scroll" }, table));
 }
 // a <details> whose body is built the first time it opens
@@ -881,8 +885,8 @@ function start(init) {
   load().then(() => {
     if (DATA.runs.length) return init();
     document.getElementById("meta").textContent = "0 runs";
-    document.getElementById("out").replaceChildren(h("p", {}, "No runs are published yet."));
+    document.getElementById("out").replaceChildren(h("p", { "data-ui": "Empty Note" }, "No runs are published yet."));
   }).catch((e) => {
-    document.getElementById("out").replaceChildren(h("p", {}, `The data did not load: ${e.message}`));
+    document.getElementById("out").replaceChildren(h("p", { "data-ui": "Load Error" }, `The data did not load: ${e.message}`));
   });
 }

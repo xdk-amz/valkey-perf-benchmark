@@ -33,3 +33,14 @@ short commit. What does not resolve shows the default and says so.
 Metric tabs, on every page in the same place, under the title (on Compare, above the Total table; on History, under the pickers): TPS (the server-side rate when the runs have it, else the client's; a cell or command without the server-side rate on both sides takes the client's, and says so), p50, p99 and memory per key
 (B). The selected tab drives every chart, table and verdict on the page and stays in the URL (`m=tps`, `p50`,
 `p99`, `mem`).
+
+Every element the pages draw has a name. `ui/schema.json` holds an entry per element: what it is for, the
+run-file fields it renders, the format of its text with an example, when it is hidden, and the pages that draw
+it. Each page carries the name on the element where it creates it, `data-ui="<Name>"`, and where one entry
+covers many elements of a kind (a chart per series, a chip per cell, a panel per command) the instance is named
+by `data-ui-of`. `tests/test_explorer_ui.py` builds the site from the test fixtures, walks every page and state
+in a browser (`tests/schema_ui.js`) and holds the pages to the schema: every `data-ui` is a schema key, every
+key is drawn in some state, each element is drawn only on the pages its entry names, and no visible text sits
+outside a named element.
+That test needs `node` and `playwright-core`, taken from `PLAYWRIGHT_CORE` when it is set and otherwise from
+node's own module path, and skips where neither finds it.

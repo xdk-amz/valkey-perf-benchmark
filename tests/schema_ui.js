@@ -1,0 +1,221 @@
+/* The UI schema's conformance check: in every page and state, each element the page draws is one the schema
+   names (dashboards/explorer/ui/schema.json), no visible text sits outside a named element, and nothing throws.
+
+   usage: node tests/schema_ui.js <base url> <shots dir> <states json> <schema json>
+   The states file is [{name, page, url, do: [<action>], net404}]; the actions are the ones NEXT below. A state
+   with `net404` is one whose run file the site does not serve, so the browser's own 404 is not an error there.
+   Writes a
+   screenshot per state and prints a JSON report; exit 1 when a state breaks the schema. Used by
+   tests/test_explorer_ui.py. */
+"use strict";
+const fs = require("fs");
+const path = require("path");
+/* playwright-core from PLAYWRIGHT_CORE when it is set, else wherever node's own module path finds it */
+const { chromium } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
+
+const [base, shots, statesFile, schemaFile] = process.argv.slice(2);
+const states = JSON.parse(fs.readFileSync(statesFile, "utf8"));
+const schema = JSON.parse(fs.readFileSync(schemaFile, "utf8"));
+const names = Object.keys(schema.elements);
+fs.mkdirSync(shots, { recursive: true });
+
+/* every element the page draws, and every text node with ink in it that sits outside one; a hidden node shows
+   nothing, so it is not stray */
+function conformance(names) {
+  const out = { unknown: [], stray: [], drawn: [], of: {} };
+  const seen = new Set();
+  document.querySelectorAll("[data-ui]").forEach((e) => {
+    const n = e.getAttribute("data-ui");
+    seen.add(n);
+    if (!names.includes(n)) out.unknown.push(n);
+    const of = e.getAttribute("data-ui-of");
+    if (of) {
+      out.of[n] = out.of[n] || [];
+      if (out.of[n].length < 4 && !out.of[n].includes(of)) out.of[n].push(of);
+    }
+  });
+  out.drawn = [...seen];
+  const shown = (e) => {
+    for (let x = e; x && x !== document.body; x = x.parentElement) {
+      if (x.hidden || x.getAttribute("aria-hidden") === "true") return false;
+    }
+    return !!e.getClientRects().length;
+  };
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let t = w.nextNode(); t; t = w.nextNode()) {
+    if (!/\S/.test(t.nodeValue)) continue;
+    const p = t.parentElement;
+    if (!p || p.tagName === "SCRIPT" || p.tagName === "STYLE") continue;
+    if (!shown(p)) continue;
+    if (!p.closest("[data-ui]")) out.stray.push(t.nodeValue.trim().slice(0, 60));
+  }
+  return out;
+}
+
+/* Each action opens a state the first load does not reach. One that finds nothing to open says so, and the state
+   reports it as `off` instead of failing: a run with no config to compare has no fold to open. */
+const open = async (p, sel) => {
+  const d = await p.$(`${sel} > summary`);
+  if (!d) return `nothing matches ${sel}`;
+  await d.click();
+  return null;
+};
+const ACTIONS = {
+  // a picker's list of choices, and what it says when the words typed match nothing
+  picker: async (p) => {
+    const i = await p.$('[data-ui="Picker Input"]');
+    if (!i) return "the page has no picker";
+    await i.click();
+    await p.waitForSelector('[data-ui="Picker Option"]', { timeout: 10000 });
+    return null;
+  },
+  nomatch: async (p) => {
+    const i = await p.$('[data-ui="Picker Input"]');
+    if (!i) return "the page has no picker";
+    await i.click();
+    await i.type("zzqq");
+    await p.waitForFunction(() => {
+      const s = document.querySelector('[data-ui="Picker Status"]');
+      return s && s.textContent.trim() === "No match";
+    }, null, { timeout: 10000 });
+    return null;
+  },
+  fields: async (p) => {
+    const b = await p.$('[data-ui="Fingerprint Fields Button"]');
+    if (!b) return "the page has no fingerprint";
+    await b.click();
+    await p.waitForSelector('[data-ui="Fingerprint Fields Table"]', { timeout: 10000 });
+    return null;
+  },
+  exact: async (p) => {
+    const off = await open(p, '[data-ui="Exact Values Fold"]');
+    if (off) return off;
+    await p.waitForSelector('[data-ui="Exact Values Table"]', { timeout: 10000 });
+    return null;
+  },
+  // a cell: the first hit box of a panel, which opens its cell view
+  opencell: async (p) => {
+    const c = await p.$("[data-cell]");
+    if (!c) return "the page draws no cell to open";
+    await c.click();
+    await p.waitForSelector('[data-ui="Cell Title"]', { timeout: 10000 });
+    return null;
+  },
+  cfg: async (p) => {
+    const off = await open(p, '[data-ui="Config Fold"]');
+    if (off) return off;
+    await p.waitForSelector('[data-ui="Config Diff Table"]', { timeout: 10000 });
+    return null;
+  },
+  stored: async (p) => open(p, '[data-ui="Cell As Stored"]'),
+  runs: async (p) => open(p, '[data-ui="Runs Fold"]'),
+  only: async (p) => {
+    const a = await open(p, '[data-ui="Only On Side Fold"]');
+    const b = await open(p, '[data-ui="Setups Only One Side Fold"]');
+    return a && b ? `${a}; ${b}` : null;
+  },
+  // a time chart reads its values out at the second the arrow keys walk to
+  chart: async (p) => {
+    const box = await p.$('[data-ui="Time Chart"] rect.hit');
+    if (!box) return "the page draws no time chart";
+    await box.focus();
+    await p.keyboard.press("ArrowRight");
+    await p.waitForFunction(() => {
+      const r = document.querySelector('[data-ui="Time Chart Readout"]');
+      return r && r.textContent.trim().length > 1;
+    }, null, { timeout: 10000 });
+    return null;
+  },
+  // a point's own table, which only a hover or the focus shows
+  tip: async (p) => {
+    const pt = await p.$('[data-ui="History Graph"] g.pt');
+    if (!pt) return "the page draws no point";
+    await pt.hover();
+    await p.waitForFunction(() => {
+      const t = document.querySelector('[data-ui="Point Tooltip"]');
+      return t && !t.hidden;
+    }, null, { timeout: 10000 });
+    return null;
+  },
+  addsource: async (p) => {
+    const b = await p.$('[data-ui="Add Source"] button');
+    if (!b) return "the page has no Add source";
+    await b.click();
+    return null;
+  },
+};
+
+(async () => {
+  const bad = [];
+  const report = { states: [], drawn: [], of: {}, byPage: {} };
+  const b = await chromium.launch({ headless: true });
+  const p = await b.newPage({ viewport: { width: 1600, height: 1100 } });
+  const errs = [];
+  p.on("pageerror", (e) => errs.push(String(e)));
+  p.on("console", (m) => {
+    if (m.type() === "error") errs.push("console: " + m.text());
+  });
+  for (const st of states) {
+    /* a state is its page's own load: two states of one page differ only in the fragment, which on its own is a
+       same-document navigation that leaves the page the state before it drew */
+    await p.goto("about:blank");
+    await p.goto(base + "/" + st.url);
+    /* the page has rendered when #out holds something and is no longer busy */
+    await p
+      .waitForFunction(
+        () => {
+          const o = document.getElementById("out");
+          return !!o && o.children.length > 0 && !o.hasAttribute("aria-busy");
+        },
+        null,
+        { timeout: 30000 }
+      )
+      .catch((e) => errs.push(st.name + ": the page never finished a render: " + String(e.message || e).split("\n")[0]));
+    await p.waitForTimeout(200);
+    const off = [];
+    for (const a of st.do || []) {
+      if (!ACTIONS[a]) {
+        errs.push(`${st.name}: there is no action ${a}`);
+        continue;
+      }
+      const why = await ACTIONS[a](p).catch((e) => {
+        errs.push(`${st.name}: ${a}: ${String(e.message || e).split("\n")[0]}`);
+        return null;
+      });
+      if (why) off.push(`${a}: ${why}`);
+      await p.waitForTimeout(150);
+    }
+    /* a state that asks for a run file the site does not serve expects the browser's own 404 */
+    const mine = st.net404 ? errs.filter((e) => !/Failed to load resource|404/.test(e)) : errs.slice();
+    const c = await p.evaluate(conformance, names);
+    await p.screenshot({ path: path.join(shots, `${st.name}.png`), fullPage: true });
+    const wide = await p.evaluate(() => document.documentElement.scrollWidth > innerWidth + 2);
+    const s = { state: st.name, page: st.page, errs: mine, unknown: c.unknown, stray: c.stray,
+      elements: c.drawn.length, horizontal_scroll: wide };
+    if (off.length) s.off = off;
+    report.states.push(s);
+    for (const n of c.drawn) {
+      if (!report.drawn.includes(n)) report.drawn.push(n);
+      report.byPage[st.page] = report.byPage[st.page] || [];
+      if (!report.byPage[st.page].includes(n)) report.byPage[st.page].push(n);
+    }
+    for (const [n, of] of Object.entries(c.of)) {
+      report.of[n] = [...new Set([...(report.of[n] || []), ...of])].slice(0, 4);
+    }
+    if (mine.length || c.unknown.length || c.stray.length) bad.push(s);
+    errs.length = 0;
+  }
+  await p.close();
+  await b.close();
+  report.undrawn = names.filter((n) => !report.drawn.includes(n));
+  console.log(JSON.stringify(report, null, 1));
+  if (bad.length) {
+    console.error(
+      "the pages broke the schema in " +
+        bad.map((s) => s.state).join(", ") +
+        ": " +
+        JSON.stringify(bad.map((s) => ({ state: s.state, errs: s.errs, unknown: s.unknown, stray: s.stray.slice(0, 5) })))
+    );
+    process.exit(1);
+  }
+})();

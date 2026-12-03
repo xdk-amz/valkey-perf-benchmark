@@ -83,9 +83,10 @@ function renderPicker() {
   levels.s.set(m.scenarios, m.s);
   levels.cell.set(m.cells, m.cell);
   const n = m.runs.filter((r) => r.checked).length;
-  const d = h("details", { class: "runs-pick" }, h("summary", {}, `${n} of ${m.runs.length} checked`),
+  const d = h("details", { class: "runs-pick", "data-ui": "Runs Fold" }, h("summary", {}, `${n} of ${m.runs.length} checked`),
     h("fieldset", {}, h("legend", { class: "sr" }, `Runs that hold ${m.cell}, newest first`),
-      m.runs.map((r) => h("label", { title: r.id }, h("input", { type: "checkbox", checked: r.checked, onchange: (e) => setRun(r.key, e.target.checked) }),
+      m.runs.map((r) => h("label", { title: r.id, "data-ui": "Run Checkbox", "data-ui-of": r.id },
+        h("input", { type: "checkbox", checked: r.checked, onchange: (e) => setRun(r.key, e.target.checked) }),
         h("span", {}, r.label)))));
   d.open = runsOpen;
   d.addEventListener("toggle", () => { runsOpen = d.open; });
@@ -137,8 +138,8 @@ async function render() {
   const ids = seriesIds(cs.filter((c) => c.cell).map((c) => c.cell));
   document.getElementById("metrics").replaceChildren(...seriesPicks(ids, S.off, (off) => { S.off = off; commit(); }));
   renderPicker();
-  if (!cs.length) return out.replaceChildren(h("p", {}, "No cells yet. Pick a cell above and check its runs, or open one from a cell in Single run or Compare."));
-  out.replaceChildren(...[h("p", { class: "note" }, LINES_NOTE), cellCards(shown), cellTimeCharts(shown, ids, S.off)].filter(Boolean));
+  if (!cs.length) return out.replaceChildren(h("p", { "data-ui": "Empty Note" }, "No cells yet. Pick a cell above and check its runs, or open one from a cell in Single run or Compare."));
+  out.replaceChildren(...[h("p", { class: "note", "data-ui": "Series Note" }, LINES_NOTE), cellCards(shown), cellTimeCharts(shown, ids, S.off)].filter(Boolean));
 }
 
 function wire() {

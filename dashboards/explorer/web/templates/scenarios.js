@@ -204,7 +204,7 @@ function uiFor(i) {
   if (!srcUi[i]) {
     srcUi[i] = { repo: combobox("Repository", (v) => pickLevel(i, "repo", v)),
       branch: combobox("Branch", (v) => pickLevel(i, "branch", v)),
-      facets: h("div", { class: "facets", role: "group" }), open: false };
+      facets: h("div", { class: "facets", role: "group", "data-ui": "Facets" }), open: false };
   }
   return srcUi[i];
 }
@@ -212,27 +212,30 @@ function uiFor(i) {
 function renderControls(sm, ms) {
   scenarioLevel.set(sm.scenarios, sm.s);
   document.getElementById("sources").replaceChildren(...ms.map((m, i) => sourceBlock(i, m, ms.length)),
-    h("div", { class: "add-source" }, h("button", { type: "button", class: "copy", onclick: addSource }, "Add source"),
-      addNote ? h("span", { class: "note" }, addNote) : null));
+    h("div", { class: "add-source", "data-ui": "Add Source" }, h("button", { type: "button", class: "copy", onclick: addSource }, "Add source"),
+      addNote ? h("span", { class: "note", "data-ui": "Add Source Note" }, addNote) : null));
 }
 function sourceBlock(i, m, nsrc) {
   const u = uiFor(i);
   u.repo.set(m.repos, m.repo);
   u.branch.set(m.branches, m.branch);
   u.facets.setAttribute("aria-label", `Dimensions of ${m.name}`);
+  u.facets.setAttribute("data-ui-of", m.name);
   const n = m.runs.filter((r) => r.checked).length;
-  const d = h("details", { class: "runs-pick" }, h("summary", {}, `${n} of ${m.runs.length} checked`),
+  const d = h("details", { class: "runs-pick", "data-ui": "Runs Fold" }, h("summary", {}, `${n} of ${m.runs.length} checked`),
     h("fieldset", {}, h("legend", { class: "sr" }, `Runs of ${m.name}, newest first`),
-      m.runs.map((r) => h("label", { title: r.id }, h("input", { type: "checkbox", checked: r.checked, onchange: (e) => setRun(i, r.id, e.target.checked) }),
+      m.runs.map((r) => h("label", { title: r.id, "data-ui": "Run Checkbox", "data-ui-of": r.id },
+        h("input", { type: "checkbox", checked: r.checked, onchange: (e) => setRun(i, r.id, e.target.checked) }),
         h("span", {}, r.label)))));
   d.open = u.open;
   d.addEventListener("toggle", () => { u.open = d.open; });
   d.addEventListener("keydown", (e) => { if (e.key === "Escape" && d.open) { d.open = false; d.querySelector("summary").focus(); } });
   return h("section", { class: nsrc > 1 ? "source many" : "source", "aria-label": `Source ${i + 1}: ${m.name}`,
+    "data-ui": "Source Block", "data-ui-of": m.name,
     style: nsrc > 1 ? `border-left-color: ${sourceColor(i, 0)}` : null },
-  h("div", { class: "selectors" }, h("div", { class: "pick" }, u.repo.el, u.branch.el,
+  h("div", { class: "selectors" }, h("div", { class: "pick", "data-ui": "Run Picker", "data-ui-of": `Source ${i + 1}` }, u.repo.el, u.branch.el,
     h("div", { class: "control runs" }, h("span", { class: "control-label" }, "Run"), d)),
-  nsrc > 1 ? h("button", { type: "button", class: "copy", onclick: () => removeSource(i) }, "Remove") : null),
+  nsrc > 1 ? h("button", { type: "button", class: "copy", "data-ui": "Remove Source Button", onclick: () => removeSource(i) }, "Remove") : null),
   u.facets);
 }
 // a fieldset per dimension of that source's cells, a checkbox per value with the cells it has
@@ -246,7 +249,7 @@ function renderFacets(v) {
     S.srcs[v.i] = { ...S.srcs[v.i], f: f2 };
     commit();
   };
-  box.replaceChildren(...v.facets.map((f) => h("fieldset", { class: "facet" }, h("legend", {}, f.label),
+  box.replaceChildren(...v.facets.map((f) => h("fieldset", { class: "facet", "data-ui": "Facet", "data-ui-of": f.label }, h("legend", {}, f.label),
     f.values.map((val) => h("label", { title: `${f.path} · ${val.n} ${val.n === 1 ? "cell" : "cells"}` },
       h("input", { type: "checkbox", checked: (v.sel[f.key] || []).includes(val.value), onchange: (e) => tick(f, val.value, e.target.checked) }),
       h("span", {}, val.value))))));
@@ -280,16 +283,16 @@ async function render() {
   document.getElementById("metrics").replaceChildren(...seriesPicks(ids, S.off, (off) => { S.off = off; commit(); }));
   const inRuns = srcs.reduce((n, v) => n + v.items.filter((it) => v.m.picked.includes(it.run.id)).length, 0);
   const count = `${all.length} of ${inRuns} cells in the runs checked match`;
-  const notes = [h("p", { class: "note" }, all.length > drawn.length
+  const notes = [h("p", { class: "note", "data-ui": "Match Count Note" }, all.length > drawn.length
     ? `${count}; the first ${FACET_MAX_LINES} are drawn. Tick more values to narrow it.` : count)];
   for (const v of srcs.filter((x) => x.byId || x.shared.length)) {
     const whose = srcs.length > 1 ? `${v.m.name}: ` : "";
-    notes.push(h("p", { class: "note" }, v.byId
+    notes.push(h("p", { class: "note", "data-ui": "Grouping Note" }, v.byId
       ? `${whose}the cells of this scenario carry no config that tells them apart, so each cell is its own line, named by its cell id.`
       : `${whose}${v.shared.reduce((n, g) => n + g.length, 0)} cells share their values on every dimension; those lines carry their cell id too.`));
   }
-  if (!all.length) return out.replaceChildren(...notes, h("p", {}, "No cell of the runs checked matches. Untick a value, or check another run."));
-  out.replaceChildren(...notes, h("p", { class: "note" }, LINES_NOTE), ...[cellCards(shown), cellTimeCharts(shown, ids, S.off)].filter(Boolean));
+  if (!all.length) return out.replaceChildren(...notes, h("p", { "data-ui": "Empty Note" }, "No cell of the runs checked matches. Untick a value, or check another run."));
+  out.replaceChildren(...notes, h("p", { class: "note", "data-ui": "Series Note" }, LINES_NOTE), ...[cellCards(shown), cellTimeCharts(shown, ids, S.off)].filter(Boolean));
 }
 
 function wire() {

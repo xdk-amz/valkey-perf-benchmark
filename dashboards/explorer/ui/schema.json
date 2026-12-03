@@ -1,0 +1,762 @@
+{
+ "version": 1,
+ "source": "valkey-perf-benchmark explorer: every element the five pages draw",
+ "elements": {
+  "Masthead": {
+   "purpose": "The frame at the top of every page: what the page is, how much data it holds, the views, and the page's own pickers.",
+   "fields": "none",
+   "format": "title, data line, views, then the pickers of that page",
+   "hidden": "never",
+   "pages": ["Single run", "Compare", "History", "Cells over time", "Scenarios"]
+  },
+  "Page Title": {
+   "purpose": "Names the view.",
+   "fields": "none (fixed text)",
+   "format": "\"Valkey benchmark results\" on Single run, \"Valkey benchmark results: <view>\" on the others",
+   "hidden": "never",
+   "pages": ["Single run", "Compare", "History", "Cells over time", "Scenarios"]
+  },
+  "Data Line": {
+   "purpose": "How much published data the page loaded, so an empty or stale site is visible.",
+   "fields": "data/manifest.json runs[], runs[].cells, runs[].families",
+   "format": "\"7 runs \u00b7 779 cells \u00b7 2 scenarios\"; History reads \"7 runs \u00b7 3 branches \u00b7 2 scenarios\"; \"loading data\" until the manifest is in, \"0 runs\" when it holds none",
+   "hidden": "never",
+   "pages": ["Single run", "Compare", "History", "Cells over time", "Scenarios"]
+  },
+  "Nav": {
+   "purpose": "Moves between the five views.",
+   "fields": "none",
+   "format": "the five view links, \" \u00b7 \" between them",
+   "hidden": "an inlined page (one self-contained file) drops it",
+   "pages": ["Single run", "Compare", "History", "Cells over time", "Scenarios"]
+  },
+  "Nav Link": {
+   "purpose": "Opens one view in this tab.",
+   "fields": "none",
+   "format": "the view's name; the page's own link carries aria-current=\"page\" (data-ui-of=\"<page file>\")",
+   "hidden": "with Nav",
+   "pages": ["Single run", "Compare", "History", "Cells over time", "Scenarios"]
+  },
+  "Built With Footer": {
+   "purpose": "The VPB commit the site was built from, so a page's code can be read back.",
+   "fields": "none (the checkout the build ran in)",
+   "format": "\"Built with <owner/name> <commit 9>\", the commit a link to it",
+   "hidden": "a site built outside a git checkout has none",
+   "pages": ["Single run", "Compare", "History", "Cells over time", "Scenarios"]
+  },
+  "Metric Tabs": {
+   "purpose": "Picks the metric every chart, table and verdict on the page shows.",
+   "fields": "none (the tab is in the address, m=)",
+   "format": "TPS, p50, p99, memory per key (B); one Tab stop, arrows move",
+   "hidden": "Cells over time and Scenarios have no tabs: they draw every series",
+   "pages": ["Single run", "Compare", "History"]
+  },
+  "Metric Tab": {
+   "purpose": "Picks one metric.",
+   "fields": "none",
+   "format": "the metric's name (data-ui-of=\"tps|p50|p99|mem\")",
+   "hidden": "with Metric Tabs",
+   "pages": ["Single run", "Compare", "History"]
+  },
+  "Run Picker": {
+   "purpose": "Picks what the page shows, narrowing level by level.",
+   "fields": "data/manifest.json runs[] {build.repo, build.ref, families, id, started}",
+   "format": "type-to-filter lists: repository, scenario, branch, run on Single run and Compare; repository, branch, scenario, cell, then the runs, on Cells over time; the scenario alone on Scenarios, each source carrying its own repository, branch and runs (data-ui-of=\"Single run|A|B|Cell|Scenario|Source <n>\")",
+   "hidden": "never",
+   "pages": ["Single run", "Compare", "Cells over time", "Scenarios"]
+  },
+  "Picker Level": {
+   "purpose": "One level of a picker.",
+   "fields": "the level's own values, off runs[]",
+   "format": "a label and a combobox holding the current choice (data-ui-of=\"<level label>\")",
+   "hidden": "Compare hides a side's slice level for a scenario that declares no variable dimension",
+   "pages": ["Single run", "Compare", "Cells over time", "Scenarios"]
+  },
+  "Picker Input": {
+   "purpose": "Shows the choice and narrows the list as it is typed in.",
+   "fields": "none",
+   "format": "the choice's own label; every word typed must appear in a choice",
+   "hidden": "with its level",
+   "pages": ["Single run", "Compare", "Cells over time", "Scenarios"]
+  },
+  "Picker List": {
+   "purpose": "The choices this level leaves.",
+   "fields": "none",
+   "format": "up to 100 matches, each a label and how many choices or runs it holds; Down, Up and Enter pick, Escape closes",
+   "hidden": "closed until the input is typed in, clicked or opened with Down",
+   "pages": ["Single run", "Compare", "Cells over time", "Scenarios"]
+  },
+  "Picker Option": {
+   "purpose": "One choice.",
+   "fields": "none",
+   "format": "\"unstable\" with \"4 runs\" after it (data-ui-of=\"<value>\")",
+   "hidden": "with Picker List",
+   "pages": ["Single run", "Compare", "Cells over time", "Scenarios"]
+  },
+  "Picker Status": {
+   "purpose": "Says when the typed words match nothing, or match more than the list shows.",
+   "fields": "none",
+   "format": "\"No match\", or \"213 more: type to narrow\"",
+   "hidden": "with Picker List, and when every match is shown",
+   "pages": ["Single run", "Compare", "Cells over time", "Scenarios"]
+  },
+  "Picker Toggle": {
+   "purpose": "Opens the level's list without typing.",
+   "fields": "none",
+   "format": "a down arrow",
+   "hidden": "with its level",
+   "pages": ["Single run", "Compare", "Cells over time", "Scenarios"]
+  },
+  "Runs Fold": {
+   "purpose": "Every run that holds what the levels above it name, each with a checkbox that adds or removes its line.",
+   "fields": "runs[] {id, started, build.sha, fingerprint, data_set}",
+   "format": "\"2 of 7 checked\", opening to a checkbox per run, newest first, each labelled by commit, run date and what tells it apart",
+   "hidden": "closed until it is opened",
+   "pages": ["Cells over time", "Scenarios"]
+  },
+  "Run Checkbox": {
+   "purpose": "Draws that run's cell, or takes it off.",
+   "fields": "runs[] {id, build.sha, started}",
+   "format": "a checkbox and the run's short label (data-ui-of=\"<run id>\")",
+   "hidden": "with Runs Fold",
+   "pages": ["Cells over time", "Scenarios"]
+  },
+  "Notice Block": {
+   "purpose": "What the link named that the published data no longer holds, and what the page opened instead.",
+   "fields": "data/manifest.json redirects, runs[].id",
+   "format": "a line per notice: \"The link's run <id> is published as <id>, the run of the same commit and fingerprint.\"",
+   "hidden": "a link whose every name resolved shows none",
+   "pages": ["Single run", "Compare"]
+  },
+  "Empty Note": {
+   "purpose": "Says that this part of the page has nothing to show, and what to pick instead.",
+   "fields": "none",
+   "format": "one line: \"No runs are published yet.\", \"No cells of this scenario in the run.\", \"no data\", \"No cells yet. Pick a cell above and check its runs, or open one from a cell in Single run or Compare.\", \"No cell of the runs checked matches. Untick a value, or check another run.\", \"A and B have no cell in common, so there is nothing to judge. The cells each one has are listed below.\", \"No published run shares a cell with A. Pick another A.\", \"None of the cells shown has per-second series.\"",
+   "hidden": "whenever that part has something to show",
+   "pages": ["Single run", "Compare", "History", "Cells over time", "Scenarios"]
+  },
+  "Load Error": {
+   "purpose": "A run file that did not load, and the way to try again.",
+   "fields": "none",
+   "format": "\"A run file did not load: <message>\" and a Retry button; the manifest itself failing reads \"The data did not load: <message>\" with no retry",
+   "hidden": "while every file the view needs has loaded",
+   "pages": ["Single run", "Compare", "History", "Cells over time", "Scenarios"]
+  },
+  "Fingerprint Section": {
+   "purpose": "Closes the page with the identity of the runs in view: their build, commit, run date, harness and Benchmark Fingerprint.",
+   "fields": "run {id, started, data_set, build, harness, fingerprint}",
+   "format": "the heading \"Fingerprint\", then a block per run (Compare: per pair of runs, History: per distinct fingerprint)",
+   "hidden": "Cells over time and Scenarios draw cells of many runs and have none",
+   "pages": ["Single run", "Compare", "History"]
+  },
+  "Run Identity": {
+   "purpose": "What the run is, in one line.",
+   "fields": "run.build {repo, ref, sha, time}, run.started, run.id, run.harness.sha, cells[].family",
+   "format": "\"set commands \u00b7 valkey-io/valkey unstable \u00b7 commit 8c82072a6 (2026-11-18) \u00b7 run 2026-11-19 \u00b7 valkey-perf-benchmark 3f1a9c2\", the repository and commit links; on Compare, a side a line: \"A: valkey-io/valkey unstable 8c82072a6 \u00b7 run <run id> \u00b7 build args ...\" (data-ui-of=\"A|B\")",
+   "hidden": "never, in a Fingerprint Section",
+   "pages": ["Single run", "Compare", "History"]
+  },
+  "Fingerprint Line": {
+   "purpose": "The Benchmark Fingerprint of one run: the hash the fields are hashed into, and the way into them.",
+   "fields": "run.fingerprint.hash",
+   "format": "\"Benchmark Fingerprint\" (Compare: \"A Benchmark Fingerprint\"), the first 12 hex of the hash, Copy, Fields (data-ui-of=\"<name>\")",
+   "hidden": "never, in a Fingerprint Section",
+   "pages": ["Single run", "Compare", "History"]
+  },
+  "Fingerprint Hash": {
+   "purpose": "The hash itself, short enough to read, in full on hover.",
+   "fields": "run.fingerprint.hash",
+   "format": "12 hex, monospaced",
+   "hidden": "with Fingerprint Line",
+   "pages": ["Single run", "Compare", "History"]
+  },
+  "Copy Fingerprint Button": {
+   "purpose": "Copies the whole hash.",
+   "fields": "run.fingerprint.hash",
+   "format": "\"Copy\", then \" copied\" beside it",
+   "hidden": "with Fingerprint Line",
+   "pages": ["Single run", "Compare", "History"]
+  },
+  "Fingerprint Fields Button": {
+   "purpose": "Opens the fields the hash is over.",
+   "fields": "none",
+   "format": "\"Fields\"",
+   "hidden": "with Fingerprint Line",
+   "pages": ["Single run", "Compare", "History"]
+  },
+  "Fingerprint Drawer": {
+   "purpose": "Every field of one Benchmark Fingerprint, by group, and the exact JSON the hash is over.",
+   "fields": "fingerprint-fields.json fields[] {field, path, group} read off run",
+   "format": "a dialog from the side: title, the full hash, a table per group, the fields not recorded, the hashed JSON",
+   "hidden": "until a Fields button opens it; Escape and Close shut it",
+   "pages": ["Single run", "Compare", "History"]
+  },
+  "Drawer Title": {
+   "purpose": "Which fingerprint the drawer is of.",
+   "fields": "none",
+   "format": "\"Benchmark Fingerprint\", or \"A Benchmark Fingerprint\" on Compare",
+   "hidden": "with Fingerprint Drawer",
+   "pages": ["Single run", "Compare", "History"]
+  },
+  "Drawer Close Button": {
+   "purpose": "Shuts the drawer and gives the focus back to the button that opened it.",
+   "fields": "none",
+   "format": "\"Close\"",
+   "hidden": "with Fingerprint Drawer",
+   "pages": ["Single run", "Compare", "History"]
+  },
+  "Drawer Full Hash": {
+   "purpose": "The hash in full, to compare with another run's.",
+   "fields": "run.fingerprint.hash",
+   "format": "64 hex, monospaced",
+   "hidden": "with Fingerprint Drawer",
+   "pages": ["Single run", "Compare", "History"]
+  },
+  "Drawer Group Heading": {
+   "purpose": "Names a group of fingerprint fields, and the drawer's two closing parts.",
+   "fields": "fingerprint-fields.json fields[].group",
+   "format": "\"Build\", \"Server\", \"Client\", \"Scenario\", then \"Not recorded\" and \"Hashed JSON\" (data-ui-of=\"<group>\")",
+   "hidden": "a group no field of which was recorded has no heading",
+   "pages": ["Single run", "Compare", "History"]
+  },
+  "Fingerprint Fields Table": {
+   "purpose": "The recorded fields of one group, and what the run read for each.",
+   "fields": "fingerprint-fields.json fields[] read off run",
+   "format": "Field | Value; a field's name in words (\"CPU model\"), its value monospaced, a list of over 6 values folded (data-ui-of=\"<group>\")",
+   "hidden": "a group with no recorded field has no table",
+   "pages": ["Single run", "Compare", "History"]
+  },
+  "Fingerprint Not Recorded": {
+   "purpose": "The fields this run could not read, which are hashed as null.",
+   "fields": "fingerprint-fields.json fields[] whose value is absent",
+   "format": "their names in words, \", \" between them",
+   "hidden": "a run that recorded every field shows none",
+   "pages": ["Single run", "Compare", "History"]
+  },
+  "Fingerprint Hashed JSON": {
+   "purpose": "The canonical JSON the hash is taken over, so the hash can be recomputed.",
+   "fields": "every fingerprint field and its value",
+   "format": "one line of JSON, keys sorted, a field not recorded as null",
+   "hidden": "with Fingerprint Drawer",
+   "pages": ["Single run", "Compare", "History"]
+  },
+  "Rep Strip": {
+   "purpose": "Every rep of one cell in one metric on an absolute axis, so an outlier is visible.",
+   "fields": "cells[].reps[] {<metric>, ok, why, pair}, cells[].metrics.<metric>",
+   "format": "a dot per rep (hollow when invalid), the median as a bar, a \u00b11 std dev band, ticks in the metric's unit",
+   "hidden": "a cell with no value in the metric draws none",
+   "pages": ["Single run", "Compare"]
+  },
+  "Rep Strip Caption": {
+   "purpose": "What the strip's marks mean, and which session it is of.",
+   "fields": "cells[].reps[].pair",
+   "format": "\"\u25cf rep  \u25cb invalid rep  | median  \u25ac \u00b11 std dev\", then \"\u00b7 session u213 (1 of 2; pooled across all: 14 reps)\" when the cell ran in several",
+   "hidden": "with Rep Strip",
+   "pages": ["Single run", "Compare"]
+  },
+  "Reps Table": {
+   "purpose": "Every rep of a cell, as stored: when it ran, its pair, its session and each metric's value.",
+   "fields": "cells[].reps[] {rep, pair, t, ok, why, <metric>}",
+   "format": "\"Reps (7)\", opening to Rep | Pair | Session | a column per metric | Note; open already at 12 reps or fewer",
+   "hidden": "closed on a cell with more than 12 reps",
+   "pages": ["Single run", "Compare"]
+  },
+  "Rerun Block": {
+   "purpose": "How to run this cell again: the harness and build it needs, its config, and the one command.",
+   "fields": "run {harness, build, reproduce, configs}, cells[].config",
+   "format": "Harness / Build / Config as a list, then the command and a copy button; the inline config folds under it",
+   "hidden": "never, in a cell view",
+   "pages": ["Single run", "Compare"]
+  },
+  "Rerun Command": {
+   "purpose": "The command that reruns the run.",
+   "fields": "run.reproduce",
+   "format": "one command, monospaced, or \"No rerun command was recorded with this run.\"",
+   "hidden": "with Rerun Block",
+   "pages": ["Single run", "Compare"]
+  },
+  "Copy Command Button": {
+   "purpose": "Copies the rerun command.",
+   "fields": "run.reproduce",
+   "format": "\"Copy the command\", then \" copied\" or \" selected: press Ctrl+C or \u2318C\"",
+   "hidden": "a run with no recorded command has none",
+   "pages": ["Single run", "Compare"]
+  },
+  "Config Diff Table": {
+   "purpose": "Two cells' scenario config and server settings, key by key, so a difference in what ran is visible.",
+   "fields": "run.configs[].inline, run.fingerprint.server_config, cells[].server_config, the scenario fingerprint fields",
+   "format": "Key | A | B, differing rows marked \u2260, what only one side records collapsed into one row holding it as indented JSON",
+   "hidden": "inside a fold, built the first time it opens",
+   "pages": ["Compare"]
+  },
+  "Differences Only Toggle": {
+   "purpose": "Hides the keys the two sides agree on.",
+   "fields": "none",
+   "format": "\"Differences only (13 of 77 keys differ)\", on when any differ; \"A and B match on all 77 keys.\" when none does",
+   "hidden": "with Config Diff Table",
+   "pages": ["Compare"]
+  },
+  "Config Fold": {
+   "purpose": "Opens a config or fingerprint comparison without loading it until it is asked for.",
+   "fields": "as Config Diff Table",
+   "format": "\"Config: 13 of 77 keys differ\" or \"Config: Identical\"; in the Fingerprint section, \"Fields, A against B: 4 of 61 differ\"",
+   "hidden": "closed until it is opened",
+   "pages": ["Compare"]
+  },
+  "Time Chart": {
+   "purpose": "One per-second series over the run, as a line per cell or per rep.",
+   "fields": "cells[].reps[].series {t, phases, <series id>}",
+   "format": "title \"<series name> (<unit>)\", y in the series' unit, x in seconds from the start of the measured run (populate and warmup negative), each phase start marked (data-ui-of=\"<series id>\")",
+   "hidden": "a series no cell on the page carries is not drawn; a chart whose cells have no point reads \"no data\"",
+   "pages": ["Single run", "Compare", "Cells over time", "Scenarios"]
+  },
+  "Time Chart Readout": {
+   "purpose": "Every line's value at the second under the pointer or the arrow keys.",
+   "fields": "cells[].reps[].series",
+   "format": "\"42 s: Uniform \u00b7 1024 B 318k \u00b7 Zipfian \u00b7 1024 B 286k\"; a line with no sample there reads \"no sample\"",
+   "hidden": "empty until the chart is pointed at or focused",
+   "pages": ["Single run", "Compare", "Cells over time", "Scenarios"]
+  },
+  "Series Gap Note": {
+   "purpose": "What a second with no point means on a series whose gaps say something.",
+   "fields": "none",
+   "format": "\"A second with no point is not throttling.\"",
+   "hidden": "only the series that declare a meaning for a gap carry it (the throttle rate)",
+   "pages": ["Single run", "Compare", "Cells over time", "Scenarios"]
+  },
+  "Series Match Note": {
+   "purpose": "Says that a drawn series was matched to its readings by inference, not recorded.",
+   "fields": "cells[].reps[].series_match",
+   "format": "\"Per-second series matched by rate, not recorded.\", by sampling-time order, or not matched to a rep at all",
+   "hidden": "every rep whose match was recorded shows none",
+   "pages": ["Single run", "Compare", "Cells over time", "Scenarios"]
+  },
+  "Series Note": {
+   "purpose": "What the lines are and where the numbers come from, above the charts.",
+   "fields": "none",
+   "format": "\"Each line is a cell's median over its reps per second. 0 s is the start of the measured run; ...\"; in a single cell's view, \"Each rep thin, their median per second thick. ...\"",
+   "hidden": "never, above a set of time charts",
+   "pages": ["Single run", "Compare", "Cells over time", "Scenarios"]
+  },
+  "Series Sidebar": {
+   "purpose": "Which series the page draws.",
+   "fields": "cells[].reps[].series keys",
+   "format": "All and None, then a group of checkboxes per section (Throughput, Memory, Tiering, CPU, Disk, Throttle, Latency (server), ...)",
+   "hidden": "only the views that chart series have one",
+   "pages": ["Compare", "Cells over time", "Scenarios"]
+  },
+  "Series All None": {
+   "purpose": "Shows every series, or none.",
+   "fields": "none",
+   "format": "\"All\" and \"None\"",
+   "hidden": "with Series Sidebar",
+   "pages": ["Compare", "Cells over time", "Scenarios"]
+  },
+  "Series Group": {
+   "purpose": "One section of series, each with a checkbox.",
+   "fields": "none",
+   "format": "the section's name, then a checkbox per series in it, named as the series is titled (data-ui-of=\"<group>\")",
+   "hidden": "a section no cell on the page has data for is not offered",
+   "pages": ["Compare", "Cells over time", "Scenarios"]
+  },
+  "Cell Chips": {
+   "purpose": "The cells the charts draw, and the way to take one off.",
+   "fields": "cells[].id, cells[].family, run {id, build}",
+   "format": "a chip per cell, each in the colour its line carries",
+   "hidden": "never, in a view that charts cells",
+   "pages": ["Compare", "Cells over time", "Scenarios"]
+  },
+  "Cell Chip": {
+   "purpose": "One cell on the page: its name, its line's colour, and whether its line is drawn.",
+   "fields": "cells[].id, cells[].family, run {id, build.ref, build.sha}",
+   "format": "a checkbox, the cell id linking to its run in Single run, then its scenario and run; \"(no per-second series)\" or \"(run not published)\" when it has no line (data-ui-of=\"<run id>/<cell id>\")",
+   "hidden": "with Cell Chips",
+   "pages": ["Compare", "Cells over time", "Scenarios"]
+  },
+  "Cell Card": {
+   "purpose": "One cell's throughput over its measured run, as one number.",
+   "fields": "cells[].reps[].series.ops",
+   "format": "the median ops/s big, then \"median ops/s over the run \u00b7 <the cell's own name>\", the card's top in the cell's colour (data-ui-of=\"<run id>/<cell id>\")",
+   "hidden": "a cell with no throughput series has no card",
+   "pages": ["Compare", "Cells over time", "Scenarios"]
+  },
+  "Single Run View": {
+   "purpose": "The top of Single run: which run is shown, and the metric it is shown in.",
+   "fields": "run.id, run.build, cells[].family",
+   "format": "the run's title, any notice, then the metric tabs",
+   "hidden": "a run with no cell of the scenario shows a note instead",
+   "pages": ["Single run"]
+  },
+  "Run Title": {
+   "purpose": "Which scenario, branch, commit and run the page is of.",
+   "fields": "cells[].family, run.build {ref, sha}, run.started, run.fingerprint, run.data_set",
+   "format": "\"set commands \u00b7 unstable \u00b7 8c82072a6 \u00b7 2026-11-19\", with what tells it apart from the commit's other runs after it (io-threads 9, a data set, or the fingerprint)",
+   "hidden": "never",
+   "pages": ["Single run"]
+  },
+  "Metric Section": {
+   "purpose": "The run's absolute medians in one section of its scenario, as a panel per command.",
+   "fields": "cells[] {command, shape, mix, metrics, reps}",
+   "format": "the section's heading when its scenario defines sections (No TTLs, With TTLs, Expired but still stored), the legend, then the panels (data-ui-of=\"<section id>\")",
+   "hidden": "a section no cell of the run falls in is not drawn",
+   "pages": ["Single run"]
+  },
+  "Panel Legend": {
+   "purpose": "What a bar's direction, its reference and its spread marks mean.",
+   "fields": "metrics.json <metric>.unit, <metric>.better",
+   "format": "swatches: faster, slower, the reference shape, min to max, \u00b11 std dev, reps (hover), then \"CV: coefficient of variation = std dev / mean \u00d7 100\"",
+   "hidden": "with its Metric Section",
+   "pages": ["Single run"]
+  },
+  "Bar Panel": {
+   "purpose": "One command's cells as bars from the smallest shape, so the cost of each shape and mix reads off one axis.",
+   "fields": "cells[].metrics.<metric>, cells[].reps[].<metric>",
+   "format": "the command's written name as the caption, a column per shape (and mix), a log axis in absolute units with the reference line at the smallest shape, each column labelled with its value, its min-max whisker, its \u00b11 std dev band and its reps on hover; \"(client ops/s)\" after the name when no cell of it has the server-side rate (data-ui-of=\"<panel title>\")",
+   "hidden": "a command with no value in the metric is not drawn",
+   "pages": ["Single run"]
+  },
+  "Exact Values Fold": {
+   "purpose": "The same numbers as tables, for reading a value off exactly.",
+   "fields": "cells[].metrics.<metric>",
+   "format": "\"Exact values (tables)\", built the first time it opens",
+   "hidden": "closed until it is opened",
+   "pages": ["Single run"]
+  },
+  "Exact Values Section": {
+   "purpose": "One section's tables, a table per metric.",
+   "fields": "cells[].metrics",
+   "format": "the section's heading, then a table per metric the run measured (data-ui-of=\"<section id>\")",
+   "hidden": "with Exact Values Fold",
+   "pages": ["Single run"]
+  },
+  "Exact Values Table": {
+   "purpose": "Every cell's median in one metric, a row per command and a column per shape and mix.",
+   "fields": "cells[].metrics.<metric> {median, min, max, cv}, cells[].reps[]",
+   "format": "the metric's name and unit, then Command against shape and mix; each value a button that opens its cell, the median in full in the metric's unit, its reps and CV on hover (data-ui-of=\"<metric>\")",
+   "hidden": "with Exact Values Fold",
+   "pages": ["Single run"]
+  },
+  "Cell Value Button": {
+   "purpose": "Opens that cell.",
+   "fields": "cells[].metrics.<metric>.median",
+   "format": "the median in full; \"missing: <why>\" on hover when the cell has no value (data-ui-of=\"<cell id>\")",
+   "hidden": "with its table",
+   "pages": ["Single run"]
+  },
+  "Compare This Run Link": {
+   "purpose": "Opens this run as A in Compare.",
+   "fields": "run.id",
+   "format": "\"Compare this run with another\"",
+   "hidden": "never, in the Fingerprint Section",
+   "pages": ["Single run"]
+  },
+  "Cell View": {
+   "purpose": "One cell in full: what it ran, every metric it measured, its sessions, its reps, its series and how to rerun it.",
+   "fields": "cells[] (the whole cell), run {id, build, harness, fingerprint, configs, reproduce}",
+   "format": "Back, the cell's title, its facts, the values table, its sessions, the rep strip, its charts over time, the rerun block, its reps and the cell as stored",
+   "hidden": "only while a cell is open (cell= in the address)",
+   "pages": ["Single run"]
+  },
+  "Back Button": {
+   "purpose": "Closes the cell and returns to where the view was.",
+   "fields": "none",
+   "format": "\"\u2190 Back to the run\", on Compare \"\u2190 Back to the comparison\"",
+   "hidden": "with the cell view",
+   "pages": ["Single run", "Compare"]
+  },
+  "Cell Title": {
+   "purpose": "Which cell is open.",
+   "fields": "cells[] {command, shape, mix}",
+   "format": "\"SADD, new member \u00b7 set \u00b7 listpack \u00b7 128 members \u00b7 Members with a TTL: 10%\"",
+   "hidden": "with the cell view",
+   "pages": ["Single run", "Compare"]
+  },
+  "Cell Facts": {
+   "purpose": "What the cell ran, so its numbers can be read in context.",
+   "fields": "cells[] {id, mix, pipeline, clients, command_line}, run {id, data_set, build, harness, fingerprint}",
+   "format": "a list: Scenario, Run, Branch, Commit, Mix id, Pipeline, Clients, io-threads, Server, Client host, Cell id, Command sent, Harness, Data set; on Compare, Scenario, A, B and Command sent",
+   "hidden": "with the cell view",
+   "pages": ["Single run", "Compare"]
+  },
+  "Cell Values Table": {
+   "purpose": "Every metric the cell measured, in the session shown.",
+   "fields": "cells[].metrics, cells[].reps[]",
+   "format": "Metric | Median | Valid reps | Min | Max | CV, grouped (the page's metrics first, then phase times, memory, other)",
+   "hidden": "with the cell view",
+   "pages": ["Single run"]
+  },
+  "Sessions Table": {
+   "purpose": "Each session the cell was measured in, and all of them pooled, so mixing sittings is a choice and not an accident.",
+   "fields": "cells[].reps[] {pair, t, <metric>}",
+   "format": "Session | Valid reps | Median | Min | Max | CV, the session shown marked \"(shown)\", then \"Pooled across 2 sessions\"",
+   "hidden": "a cell measured in one session has none",
+   "pages": ["Single run"]
+  },
+  "Cell As Stored": {
+   "purpose": "The cell exactly as the run file holds it.",
+   "fields": "cells[] (the whole cell)",
+   "format": "\"Cell as stored\", opening to indented JSON",
+   "hidden": "closed until it is opened",
+   "pages": ["Single run"]
+  },
+  "Bar Controls": {
+   "purpose": "The bar a change has to clear to count: a relative and an absolute part.",
+   "fields": "metrics.json <metric>.bar",
+   "format": "two number inputs, \"Bar (%)\" and \"Bar (<the metric's bar unit>)\"; the metric's own bar by default",
+   "hidden": "never",
+   "pages": ["Compare"]
+  },
+  "Bar Input": {
+   "purpose": "One part of the bar.",
+   "fields": "metrics.json <metric>.bar",
+   "format": "a number, stepping by 0.5 for the relative part and by the metric's unit for the absolute one (data-ui-of=\"relative|absolute\")",
+   "hidden": "with Bar Controls",
+   "pages": ["Compare"]
+  },
+  "No Shared Cell Note": {
+   "purpose": "Says that nothing published shares a cell with A, so B has nothing to pick.",
+   "fields": "data/manifest.json runs[].cell_ids",
+   "format": "\"No run shares cells with A.\"",
+   "hidden": "whenever some run shares a cell with A",
+   "pages": ["Compare"]
+  },
+  "Compare Summary": {
+   "purpose": "The top of Compare: which two series are compared, what they were built from, and in which metric.",
+   "fields": "run.build, run.id, run.fingerprint",
+   "format": "the title, any notice, the two build lines, then the metric tabs",
+   "hidden": "never",
+   "pages": ["Compare"]
+  },
+  "Compare Title": {
+   "purpose": "Which two series the page compares.",
+   "fields": "run.build {ref, sha}, run.started, cells[].family",
+   "format": "\"set commands \u00b7 unstable \u00b7 8c82072a6 \u00b7 2026-11-19 vs set commands \u00b7 set-member-ttl \u00b7 2605393f2 \u00b7 2026-11-19\"",
+   "hidden": "never",
+   "pages": ["Compare"]
+  },
+  "Build Lines": {
+   "purpose": "The two builds the comparison is of.",
+   "fields": "run.build, run.fingerprint.build.args",
+   "format": "one line a side",
+   "hidden": "a side with no loaded run has none",
+   "pages": ["Compare"]
+  },
+  "Build Line": {
+   "purpose": "One side's build: where it came from and what it was built with.",
+   "fields": "run.build {repo, ref, sha}, run.fingerprint.build.args",
+   "format": "\"A: valkey-io/valkey unstable \u00b7 8c82072 \u00b7 build args BUILD_TLS=no / \u2260 BUILD_EXT_STORAGE=yes\", each arg the other build does not pass the same way marked \u2260 (data-ui-of=\"A|B\")",
+   "hidden": "with Build Lines",
+   "pages": ["Compare"]
+  },
+  "Verdict Totals": {
+   "purpose": "How the cells on both series came out, in one row.",
+   "fields": "cells[].metrics.<metric>, cells[].reps[], run.order",
+   "format": "the total table, or the note that A and B share no cell",
+   "hidden": "never",
+   "pages": ["Compare"]
+  },
+  "Verdict Totals Table": {
+   "purpose": "Fail, Pass and Exceed over every cell both series have.",
+   "fields": "cells[].metrics.<metric>, cells[].reps[]",
+   "format": "a column per verdict, Fail | Pass | Exceed, with Too few reps, Noisy and No data only when some cell is one of them; one Total row",
+   "hidden": "a comparison with no shared cell shows the note instead",
+   "pages": ["Compare"]
+  },
+  "Compare Panels": {
+   "purpose": "B against A cell by cell, a panel per command.",
+   "fields": "cells[].metrics.<metric>, cells[].reps[], run.order",
+   "format": "the legend, then the panels",
+   "hidden": "a comparison with no shared cell draws none",
+   "pages": ["Compare"]
+  },
+  "Compare Legend": {
+   "purpose": "What a row's colour, its band and its dots mean, and what bar is in force.",
+   "fields": "metrics.json <metric>.bar, <metric>.better",
+   "format": "swatches: Fail, Pass, Exceed, Too few reps (under 5 pairs) when any cell is, \"bar: 5% and 50 ns per call\", min to max, \u00b11 std dev, pairs, B against A (hover)",
+   "hidden": "with Compare Panels",
+   "pages": ["Compare"]
+  },
+  "Compare Panel": {
+   "purpose": "One command's cells as B against A, so a change reads against the bar.",
+   "fields": "cells[].metrics.<metric>, cells[].reps[]",
+   "format": "the command's written name as the caption, a row per shape with its % change, its absolute change, the bar band, its pairs as dots and its verdict's colour; the two cells' config folds under it (data-ui-of=\"<panel title>\")",
+   "hidden": "a command with no cell on both series is not drawn",
+   "pages": ["Compare"]
+  },
+  "Not On Both": {
+   "purpose": "The cells only one series has, so a gap in the comparison is visible.",
+   "fields": "cells[].id, cells[].command, cells[].shape",
+   "format": "\"Not on both\", then a fold a side: \"Only on A: 3 cells\"",
+   "hidden": "a comparison where every cell is on both shows none",
+   "pages": ["Compare"]
+  },
+  "Only On Side Fold": {
+   "purpose": "The cells of one side the other does not have.",
+   "fields": "cells[].command, cells[].shape",
+   "format": "\"Only on B: 11 cells\", opening to a line per cell: \"SADDEX, new member \u00b7 listpack 128\"; open already at 12 cells or fewer (data-ui-of=\"A|B\")",
+   "hidden": "a side with no cell of its own has none",
+   "pages": ["Compare"]
+  },
+  "Fingerprint Pair": {
+   "purpose": "One setup both series ran on: each side's run, build args and Benchmark Fingerprint, and what the two differ in.",
+   "fields": "run {id, build, fingerprint}",
+   "format": "a line a side, both fingerprint lines, the match note, then the fields fold; on History, one block per distinct fingerprint in view",
+   "hidden": "never, in a Fingerprint Section",
+   "pages": ["Compare", "History"]
+  },
+  "Fingerprint Match Note": {
+   "purpose": "Whether the two runs' setups match beyond the build.",
+   "fields": "run.fingerprint (every field but the build ones)",
+   "format": "\"Fingerprints match on every field except repository and commit\", or \"Fingerprints differ beyond repository and commit: io threads, cores\"",
+   "hidden": "with Fingerprint Pair on Compare",
+   "pages": ["Compare"]
+  },
+  "Setups Only One Side Fold": {
+   "purpose": "The setups only one side ran on, which no pair of runs covers.",
+   "fields": "run {id, build, fingerprint}",
+   "format": "\"Setups only A ran on: 1\", opening to that run's line and fingerprint",
+   "hidden": "a comparison whose every setup ran on both sides shows none",
+   "pages": ["Compare"]
+  },
+  "Compare Cell View": {
+   "purpose": "One matched cell in full: the two sides' numbers and verdict, or the two cells over time.",
+   "fields": "cells[] of both sides, run {id, build, configs, reproduce}",
+   "format": "with per-second series: Back, the title, a chip a side, the series sidebar, a card a side and a chart per series; without: Back, the title, the cell's facts, the comparison table, the pairs fold, then each side's reps and rerun",
+   "hidden": "only while a cell is open (cell= in the address)",
+   "pages": ["Compare"]
+  },
+  "Cell Comparison Table": {
+   "purpose": "The cell's two medians, their change and the verdict.",
+   "fields": "cells[].metrics.<metric>, cells[].reps[]",
+   "format": "the metric's name | A | B | Change | Absolute | Pairs | Verdict, one median row; \"not on A\" where a side lacks the cell",
+   "hidden": "a cell charted over time shows the charts instead",
+   "pages": ["Compare"]
+  },
+  "Pairs Fold": {
+   "purpose": "Each pair of reps the verdict was taken over.",
+   "fields": "cells[].reps[] {pair, <metric>}",
+   "format": "\"Pairs (7)\", opening to Pair | A | B | Change; open already at 12 pairs or fewer",
+   "hidden": "a cell judged without pairs has none",
+   "pages": ["Compare"]
+  },
+  "Side Block": {
+   "purpose": "One side of a matched cell: where it ran, its reps and how to rerun it.",
+   "fields": "cells[].reps[], run {id, build, configs, reproduce}",
+   "format": "\"A: <the series' label>\", the cell id and run, the rep strip, the reps table, then the rerun block; \"not on this series\" when the side lacks the cell (data-ui-of=\"A|B\")",
+   "hidden": "a cell charted over time shows the charts instead",
+   "pages": ["Compare"]
+  },
+  "Over Time Link": {
+   "purpose": "Opens the matched cells in Cells over time, where other runs of them can be added.",
+   "fields": "cells[].id, run.id",
+   "format": "\"These cells in Cells over time, with other runs of them\", carrying the view's own series and hidden-line state; on Single run, \"Compare this cell over time with other cells\"",
+   "hidden": "a cell whose runs carry no per-second series has none",
+   "pages": ["Single run", "Compare"]
+  },
+  "History Selectors": {
+   "purpose": "Which branch and scenario the page is of.",
+   "fields": "data/manifest.json runs[] {build.repo, build.ref, families}",
+   "format": "two dropdowns, Branch and Scenario",
+   "hidden": "never",
+   "pages": ["History"]
+  },
+  "History Select": {
+   "purpose": "One of the two choices.",
+   "fields": "runs[].build {repo, ref}, runs[].families",
+   "format": "Branch lists \"<owner/name> <ref>\" and each repository's \"<owner/name> releases\", the ones with the most runs first; Scenario lists the scenarios run on that branch (data-ui-of=\"branch|scenario\")",
+   "hidden": "with History Selectors",
+   "pages": ["History"]
+  },
+  "History View": {
+   "purpose": "One branch and scenario over its commits, as a graph per command.",
+   "fields": "cells[].metrics.<metric>, run.build {sha, ref, time}, run.started",
+   "format": "the metric tabs, then the graphs",
+   "hidden": "a branch and scenario with no run shows a note instead",
+   "pages": ["History"]
+  },
+  "History Graph": {
+   "purpose": "One command's measured value over the branch's commits, so a change shows where it entered.",
+   "fields": "cells[].metrics.<metric>, cells[].reps[], run.build {sha, ref, time}",
+   "format": "the command's written name as the caption, x the commit id in commit-time order (releases in version order), a point per run with its min-max range, a series per shape, mix and setup, never averaged across setups (data-ui-of=\"<graph title>\")",
+   "hidden": "a graph with no value in the metric reads \"no data\"",
+   "pages": ["History"]
+  },
+  "Graph Legend": {
+   "purpose": "Which series each colour is.",
+   "fields": "cells[].shape, cells[].mix, run.fingerprint",
+   "format": "a swatch and label per series: \"listpack 128 \u00b7 TTL 10% \u00b7 io-threads 9\"; past eight series, a colour per shape and setup with the mix on hover",
+   "hidden": "a graph with one series has none",
+   "pages": ["History"]
+  },
+  "Point Tooltip": {
+   "purpose": "What one point is, before opening its run.",
+   "fields": "run.build {sha, ref, time}, run.started, run.id, cells[].metrics.<metric>",
+   "format": "a small table: the series as its caption, then Commit, Commit time, Run date, Median, Min, Max, Reps (Release first, on a releases branch)",
+   "hidden": "until a point is hovered or focused",
+   "pages": ["History"]
+  },
+  "Sources": {
+   "purpose": "The sets of runs Scenarios draws together, each with its own repository, branch and runs.",
+   "fields": "data/manifest.json runs[] {build.repo, build.ref, families, id}",
+   "format": "a block per source, then Add source",
+   "hidden": "never",
+   "pages": ["Scenarios"]
+  },
+  "Source Block": {
+   "purpose": "One source: where its cells come from, and the dimensions its own cells differ in.",
+   "fields": "runs[] {build.repo, build.ref, id}, cells[]",
+   "format": "its repository, branch and runs, then its dimensions; with several sources it carries its colour family on its left edge and a Remove button (data-ui-of=\"<source name>\")",
+   "hidden": "never",
+   "pages": ["Scenarios"]
+  },
+  "Facets": {
+   "purpose": "The dimensions this source's own cells differ in, derived from the cells themselves.",
+   "fields": "cells[] {shape, command_line, pipeline, clients, mix, keyspace}, run.configs[].inline, cells[].server_config, run.fingerprint.server_config",
+   "format": "a group per dimension, in the order the page names them (access pattern, tiering, data size, shape, command, pipeline, clients, mix, R/W mix, cluster mode, eviction policy, keys), any other key keeping its own name (data-ui-of=\"<source name>\")",
+   "hidden": "a source whose cells carry no config that tells them apart offers none",
+   "pages": ["Scenarios"]
+  },
+  "Facet": {
+   "purpose": "One dimension: its values, and which of them the page draws.",
+   "fields": "the dimension's own key, off the cells",
+   "format": "the dimension's name, then a checkbox per value with the key and the cells it has on hover; ticks are OR inside a dimension and AND across them (data-ui-of=\"<dimension>\")",
+   "hidden": "with Facets",
+   "pages": ["Scenarios"]
+  },
+  "Add Source": {
+   "purpose": "Draws another repository and branch beside this one.",
+   "fields": "runs[] {build.repo, build.ref}",
+   "format": "\"Add source\"; it takes the newest pair with runs of the scenario that is not a source yet, with a copy of the last source's ticked values",
+   "hidden": "never",
+   "pages": ["Scenarios"]
+  },
+  "Add Source Note": {
+   "purpose": "Says why Add source added none.",
+   "fields": "runs[] {build.repo, build.ref}",
+   "format": "\"Every repository and branch with runs of mixed-rw is a source already.\"",
+   "hidden": "until Add source finds no pair left",
+   "pages": ["Scenarios"]
+  },
+  "Remove Source Button": {
+   "purpose": "Takes a source off the page.",
+   "fields": "none",
+   "format": "\"Remove\"",
+   "hidden": "a view with one source has none",
+   "pages": ["Scenarios"]
+  },
+  "Match Count Note": {
+   "purpose": "How many of the checked runs' cells the ticked values leave, and how many of them are drawn.",
+   "fields": "cells[] of the checked runs",
+   "format": "\"8 of 96 cells in the runs checked match\"; past 12, \"; the first 12 are drawn. Tick more values to narrow it.\"",
+   "hidden": "never",
+   "pages": ["Scenarios"]
+  },
+  "Grouping Note": {
+   "purpose": "Says when the dimensions cannot tell a source's cells apart, so the lines carry cell ids.",
+   "fields": "cells[].id",
+   "format": "\"the cells of this scenario carry no config that tells them apart, so each cell is its own line, named by its cell id\", or \"4 cells share their values on every dimension; those lines carry their cell id too\", the source's name in front with several sources",
+   "hidden": "a source whose dimensions tell every cell apart shows none",
+   "pages": ["Scenarios"]
+  }
+ }
+}
