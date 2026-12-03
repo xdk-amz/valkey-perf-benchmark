@@ -11,8 +11,16 @@ const POS = ["repo", "branch", "s"];
 function parseHash(hash) {
   const q = new URLSearchParams(hash.replace(/^#/, ""));
   const pos = Object.fromEntries(POS.map((k) => [k, q.get(k)]).filter(([, v]) => v));
-  return { pos, runs: [...new Set(q.getAll("run"))], f: parseFacetSel(q),
-    off: new Set((q.get("off") || "").split(",").filter(Boolean)), hide: new Set(q.getAll("hide")) };
+  return settle({ pos, runs: [...new Set(q.getAll("run"))], f: parseFacetSel(q),
+    off: new Set((q.get("off") || "").split(",").filter(Boolean)), hide: new Set(q.getAll("hide")) });
+}
+// the levels and the runs the picker settles on: a level the hash leaves out, or no run at all, takes its
+// default here, so the state is settled before its hash is taken and render draws what the picker reads
+function settle(st) {
+  const m = pickerModel(st.pos, st.runs);
+  st.pos = { repo: m.repo, branch: m.branch, s: m.s };
+  st.runs = m.picked;
+  return st;
 }
 function toHash(st) {
   const q = new URLSearchParams(POS.map((k) => [k, st.pos[k]]).filter(([, v]) => v));
@@ -23,6 +31,7 @@ function toHash(st) {
   return "#" + q.toString();
 }
 function commit() {
+  settle(S);
   const hsh = toHash(S);
   if (hsh !== location.hash) { lastHash = hsh; location.hash = hsh; }
   render();
@@ -121,8 +130,6 @@ function chips(cs) {
 async function render() {
   const out = document.getElementById("out"), want = toHash(S);
   const m = pickerModel(S.pos, S.runs);
-  S.pos = { repo: m.repo, branch: m.branch, s: m.s };
-  S.runs = m.picked;
   out.setAttribute("aria-busy", "true");
   renderPicker(m);
   let items;

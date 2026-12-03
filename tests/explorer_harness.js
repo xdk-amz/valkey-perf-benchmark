@@ -96,8 +96,8 @@ const SCENARIOS = `(async () => {
   for (const [name, hash] of Object.entries(__query)) {
     S = parseHash(hash);
     const m = pickerModel(S.pos, S.runs);
-    S.pos = { repo: m.repo, branch: m.branch, s: m.s };
-    S.runs = m.picked;
+    // the state render takes its stale check from must already name what the picker reads, or it draws nothing
+    const settled = JSON.stringify([S.pos, S.runs]) === JSON.stringify([{ repo: m.repo, branch: m.branch, s: m.s }, m.picked]);
     const items = await scenarioCells(m);
     const { facets, byId, shared } = deriveFacets(items);
     const sel = cleanFacetSel(S.f, facets);
@@ -107,7 +107,7 @@ const SCENARIOS = `(async () => {
         counts: f.values.map((v) => v.n) })),
       shared: shared.map((g) => g.map((i) => items[i].cell.id)),
       matched: lines.length, cap: FACET_MAX_LINES, labels: lines.map((l) => l.label), ids: lines.map((l) => l.cell.id),
-      hash: toHash(S), roundTrip: flat(parseHash(toHash(S))) === flat(S) };
+      hash: toHash(S), settled, roundTrip: flat(parseHash(toHash(S))) === flat(S) };
   }
   return JSON.stringify(out);
 })()`;

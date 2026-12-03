@@ -446,6 +446,17 @@ def test_pages_read_files_naming_reps_runs(tmp_path):
 
 
 @node
+def test_scenarios_settles_the_default_run_before_it_draws():
+    # the hash names no run, so the state takes the picker's default before render reads it: the cells of that
+    # run are drawn on the first load, with no checkbox touched
+    q = {"pick": "#repo=valkey-io/valkey&branch=unstable&s=continuous", "bare": ""}
+    got = harness("scenarios", q, CI1, CI9)
+    for name in q:
+        assert got[name]["settled"], name
+        assert got[name]["runs"] == [CI1_ID] and got[name]["matched"] == 12
+
+
+@node
 def test_compare_reproduces_the_4959_verdicts():
     q = {"default": "", "plain": series(BASE_ID, "none", PR_ID, "none")}
     for m in TTL + EXPIRED:
