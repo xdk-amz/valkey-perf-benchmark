@@ -24,6 +24,8 @@ RUN_KEYS = {
     "key_names",
 }
 BUILD_KEYS = {"repo", "ref", "sha", "time", "version", "source_date_epoch"}
+ORDER_KEYS = {"scheme", "rounds"}
+ORDER_SCHEMES = ("aba",)
 HARNESS_KEYS = {"repo", "sha"}
 CONFIG_KEYS = {"path", "inline"}
 HOST_KEYS = (
@@ -105,10 +107,28 @@ def _keys(obj: Any, want, where: str) -> List[str]:
     return []
 
 
-def _check_run(run: Dict[str, Any], name: str) -> List[str]:
-    errors = _keys(run, RUN_KEYS, f"{name} run")
+def _check_order(order: Any, name: str) -> List[str]:
+    """run.order, the order the run's reps were made in: scheme "aba" and rounds, its groups of B."""
+    if order is None:
+        return []
+    errors = _keys(order, ORDER_KEYS, f"{name} run.order")
     if errors:
         return errors
+    if order["scheme"] not in ORDER_SCHEMES:
+        errors.append(f"{name}: run.order.scheme {order['scheme']!r}")
+    rounds = order["rounds"]
+    if rounds is not None and (not isinstance(rounds, int) or isinstance(rounds, bool)):
+        errors.append(f"{name}: run.order.rounds is not an integer")
+    return errors
+
+
+def _check_run(run: Dict[str, Any], name: str) -> List[str]:
+    # order came after the other fields, and only a run that ran ABA records one
+    want = RUN_KEYS | ({"order"} if isinstance(run, dict) and "order" in run else set())
+    errors = _keys(run, want, f"{name} run")
+    if errors:
+        return errors
+    errors += _check_order(run.get("order"), name)
     try:
         keynames.declaration(run.get("key_names"))
     except ValueError as e:

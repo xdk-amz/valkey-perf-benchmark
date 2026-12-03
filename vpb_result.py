@@ -49,6 +49,35 @@ LOOPBACK = ("127.0.0.1", "localhost", "::1")
 PAIR_ID = re.compile(r"^[\w.:-]{1,64}$")
 PINNING = re.compile(r"^server CPUs (.*), client CPUs (.*)$")
 
+
+def sequence_pairs(cid: str, anchor: str, seq) -> List[str]:
+    """One pair id per rep of a cell's sequence: the reps of one B group share ``<cell>.<group>``, and an anchor
+    rep takes the group after it. An anchor with no group after it (the last one of a cell that starts with the
+    anchor) gets the next unused group number, so it pairs with nothing and no two reps of a build share an id.
+    """
+    groups, g, in_group = [], -1, False
+    for _, leg, _ in seq:
+        if leg[0] == anchor:
+            in_group = False
+            groups.append(None)
+        else:
+            if not in_group:
+                g += 1
+                in_group = True
+            groups.append(g)
+    out = []
+    for i, gi in enumerate(groups):
+        if gi is None:
+            after = next((x for x in groups[i:] if x is not None), None)
+            gi = (
+                after
+                if after is not None
+                else max(x for x in groups if x is not None) + 1
+            )
+        out.append(f"{cid}.{gi}")
+    return out
+
+
 # Value type of a command, by its name or the first word of its command line.
 TYPES = {
     "string": {"SET", "GET", "MSET", "MGET", "INCR", "GETSET", "SETEX", "APPEND"},
@@ -922,10 +951,13 @@ def run_doc(
     finished: Optional[str],
     id_parts: List[str] = (),
     key_names: Optional[Dict[str, Any]] = None,
+    order: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """A vpb-result run file. facts["server_config"] is the settings every cell shares; each cell carries its
     config's id in configs and its own other settings. run_id None: new_run_id(id_parts). key_names: the config's
-    declaration of the key names it writes itself (keynames.declaration)."""
+    declaration of the key names it writes itself (keynames.declaration). order: the run's ABA order
+    (matrix_order), on the run of a run that ran ABA so a reader judges its reps by the order they ran in.
+    """
     run = {
         "id": run_id,
         "data_set": data_set,
@@ -947,6 +979,8 @@ def run_doc(
         "reproduce": reproduce,
         "key_names": keynames.declaration(key_names),
     }
+    if order:
+        run["order"] = dict(order)
     doc = schema.finish({"schema": schema.SCHEMA, "run": run, "cells": cells_})
     if run_id is None:
         doc["run"]["id"] = new_run_id(doc["run"], id_parts)
@@ -994,13 +1028,20 @@ def group_key(run: Dict[str, Any]) -> str:
     )
 
 
+def canonical_order(run: Dict[str, Any]) -> str:
+    """A run's recorded order, for comparing two writes of one run."""
+    return fingerprint.canonical(run.get("order") or None)
+
+
 def regroup(docs: List[Dict[str, Any]]) -> Dict[str, Any]:
     """One run file of several writes of one run (group_key): every cell once, the reps of a cell in more than one
-    joined, the run's server settings the ones every cell has with one value and each cell's own the rest. One
-    write keeps its id, several take new_run_id."""
+    joined, the run's server settings the ones every cell has with one value and each cell's own the rest, the
+    order they all ran in. One write keeps its id, several take new_run_id."""
     docs = sorted(docs, key=lambda d: d["run"]["started"] or "")
     if len({group_key(d["run"]) for d in docs}) != 1:
         raise ValueError("regroup: the writes are not of one run")
+    if len({canonical_order(d["run"]) for d in docs}) != 1:
+        raise ValueError("regroup: the writes ran in different orders")
     seen: Dict[str, str] = {}
     for d in docs:
         for c in d["cells"]:
@@ -1399,6 +1440,40 @@ MATRIX_METRICS = {
 }
 
 
+def matrix_order(manifest: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """A matrix run's ABA order, for the run file: its scheme and how many groups of B it ran
+    (matrix_runner's --order aba --aba-rounds). None when the run did not run ABA."""
+    if (manifest.get("order") or "rotate") != "aba":
+        return None
+    rounds = manifest.get("aba_rounds")
+    return {"scheme": "aba", "rounds": int(rounds) if rounds else None}
+
+
+def aba_pairs(
+    rows: List[Dict[str, Any]], by_cell: Dict[str, Any], manifest: Dict[str, Any]
+) -> Dict[Tuple[str, str, int], str]:
+    """(build, cell, rep) -> ABA pair id for an ABA matrix run: every build's reps of a cell in the order they
+    ran (window_order_slot), paired by sequence_pairs with manifest's first build as the anchor.
+    """
+    builds = manifest.get("builds") or []
+    anchor = (builds[0] or {}).get("label") if builds else None
+    if not anchor:
+        return {}
+    of_cell: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        if r.get("scenario_id") in by_cell and r.get("commit"):
+            if r.get("window_order_slot") is None:
+                return {}  # no run order recorded: the rotation's own pair ids stand
+            of_cell.setdefault(r["scenario_id"], []).append(r)
+    out = {}
+    for cid, reps in of_cell.items():
+        reps = sorted(reps, key=lambda r: r["window_order_slot"])
+        seq = [(r["window_order_slot"], (r["build"],), r["run"]) for r in reps]
+        for r, pair in zip(reps, sequence_pairs(cid, anchor, seq)):
+            out[(r["build"], cid, r["run"])] = pair
+    return out
+
+
 def matrix_runs(
     cfg: Dict[str, Any],
     cells_: List[Dict[str, Any]],
@@ -1416,7 +1491,9 @@ def matrix_runs(
     do not all share are each cell's own.
 
     manifest["vpb_hosts"] holds the server's and each generator host's facts (preflight), and each rep row its
-    server's build and CONFIG GET (run_rep). Reps of one cell made in the same rotation share a pair id.
+    server's build and CONFIG GET (run_rep). Reps of one cell made in the same rotation share a pair id; in an
+    ABA run (manifest["order"] "aba") the reps of a cell take the ABA pair ids of their run order instead
+    (sequence_pairs over window_order_slot, the anchor manifest["builds"][0]), and the run records its order.
     server_cpus: cell id -> the server's CPUs; network: network_path() of the run.
     """
     h = harness()
@@ -1439,6 +1516,8 @@ def matrix_runs(
     for r in rows:
         if r.get("scenario_id") in by_cell and r.get("commit"):
             reps_of.setdefault((r["build"], r["scenario_id"]), []).append(r)
+    order = matrix_order(manifest)
+    pairs = aba_pairs(rows, by_cell, manifest) if order else {}
     runs: Dict[Tuple[str, str], Dict[str, Any]] = {}
     for (label, cid), reps in reps_of.items():
         spec = by_cell[cid]
@@ -1486,7 +1565,7 @@ def matrix_runs(
                         if k.startswith("mem_") and r.get(k) is not None
                     },
                 },
-                pair=f"r{r['run']}",
+                pair=pairs.get((label, cid, r["run"]), f"r{r['run']}"),
                 t=r.get("timestamp"),
                 ok=r.get("status") == "ok",
                 why=r.get("error") or r.get("status") or "invalid",
@@ -1549,6 +1628,7 @@ def matrix_runs(
                 finished=max(g["t"]) if g["t"] else None,
                 id_parts=[fam, g["label"], g["sha"][:9]],
                 key_names=cfg.get("key_names"),
+                order=order,
             )
         )
     return out

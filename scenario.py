@@ -298,32 +298,8 @@ def main(argv=None) -> int:
     return 0
 
 
-def sequence_pairs(cid: str, anchor: str, seq) -> List[str]:
-    """One pair id per rep of a cell's sequence: the reps of one B group share ``<cell>.<group>``, and an anchor
-    rep takes the group after it. An anchor with no group after it (the last one of a cell that starts with the
-    anchor) gets the next unused group number, so it pairs with nothing and no two reps of a build share an id.
-    """
-    groups, g, in_group = [], -1, False
-    for _, leg, _ in seq:
-        if leg[0] == anchor:
-            in_group = False
-            groups.append(None)
-        else:
-            if not in_group:
-                g += 1
-                in_group = True
-            groups.append(g)
-    out = []
-    for i, gi in enumerate(groups):
-        if gi is None:
-            after = next((x for x in groups[i:] if x is not None), None)
-            gi = (
-                after
-                if after is not None
-                else max(x for x in groups if x is not None) + 1
-            )
-        out.append(f"{cid}.{gi}")
-    return out
+# the ABA pair ids of a cell's sequence, the writer's own rule (vpb_result.sequence_pairs)
+sequence_pairs = vpb_result.sequence_pairs
 
 
 def run_leg(args, leg, pair: str) -> None:

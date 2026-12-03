@@ -359,8 +359,8 @@ function abaSession(ra, rb) {
 }
 // B against A on an ABA session by abaCell, in the metric's direction: throughput with the lineage bar (the bar's
 // % and min(5,000 ops/s, 1% of A)), any other metric with the bar's % and its absolute part in the metric's unit.
-// In a certification (a lineage-<lineage>-<node>-certify-<date> data set) a B rep counts only between two A reps.
-const CERTIFY = /^lineage-.+-certify-\d{4}-\d\d-\d\d$/;
+// Every B rep against its neighbouring A reps, as the lineage gate scores a session; bothA (one group of B, so
+// every cell ran A B A) drops a B rep without an A rep on both sides.
 function judgeAba(ra, rb, m, bothA) {
   const md = DATA.metrics[m], [relBar, absBar] = S.bar, perCall = md.unit === "ops/s";
   const reps = [...ra.reps.map((x) => ["A", x, x.t]), ...rb.reps.map((x) => ["B", x, x.t])].sort((p, q) => when(p[2]) - when(q[2]))
@@ -434,8 +434,11 @@ const compared = (j) => ["pass", "fail", "exceed", "few", "noisy"].includes(j.st
 // The metric a cell is judged on: the tab's, except that TPS takes both sides' client rate where the two do not
 // both have the server-side one (a cell the server rate was not sampled for), so such a cell is still judged.
 const cellMetric = (c, m) => (m === "server_ops" && !(c.a.server_ops && c.b.server_ops) && c.a.ops && c.b.ops ? "ops" : m);
-const certified = (c) => !!(c.da && c.db && CERTIFY.test(c.da.run.data_set) && CERTIFY.test(c.db.run.data_set));
-const verdict = (c, m) => { const mm = cellMetric(c, m); return { ...judge(c.a[mm], c.b[mm], mm, certified(c)), metric: mm }; };
+// Both runs recorded an ABA order of one group of B (run.order, SCHEMA.md): every cell ran A B A, so only a B
+// rep between two A reps counts. With more groups, or no recorded order, every neighbouring-A pair counts.
+const abaRounds = (d) => (d && d.run.order && d.run.order.scheme === "aba" ? d.run.order.rounds : null);
+const bothASides = (c) => abaRounds(c.da) === 1 && abaRounds(c.db) === 1;
+const verdict = (c, m) => { const mm = cellMetric(c, m); return { ...judge(c.a[mm], c.b[mm], mm, bothASides(c)), metric: mm }; };
 
 // ---------- formatting ----------
 const pctText = (v) => `${v >= 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(1)}%`;
@@ -686,7 +689,7 @@ function renderCellSeries(cell, cs, back) {
 
 function renderCellReps(m, cell, back) {
   const mm = cell.a && cell.b ? cellMetric(cell, m) : m;
-  const j = judge(cell.a && cell.a[mm], cell.b && cell.b[mm], mm, certified(cell));
+  const j = judge(cell.a && cell.a[mm], cell.b && cell.b[mm], mm, bothASides(cell));
   const unit = DATA.metrics[m].unit;
   const any = cell.cb || cell.ca;
   const side = (name, st, by, c, doc) => {

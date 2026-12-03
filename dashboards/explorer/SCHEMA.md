@@ -67,6 +67,7 @@ A field the run could not read is null.
 | `fingerprint.pinning` | CPUs the server and the client ran on. |
 | `fingerprint.io_threads`, `fingerprint.cores` | Server io-threads and the number of server CPUs. |
 | `reproduce` | One command that reruns the run. |
+| `order` | The order the run's reps were made in, on a run that ran ABA (`--order aba`): `scheme` `"aba"` and `rounds`, its groups of B per cell (one group means every cell ran A B A, so a reader counts only a B rep with an A rep on both sides). Absent on any other run, and in files written before it. Not a fingerprint field. |
 | `key_names` | The key names the run's config writes itself, from its `key_names` declaration: `prefixes` (each one or more segments ending in `:`, none naming an identifier such as `account:` or `id:`) and `index_digits` (the zero-padded index width, default 12), or null. The identifier scan passes a 12-digit number in this file only when its whole token is VPB's own key name or a declared prefix and an index of that width. Absent in files written before it. Not a fingerprint field. |
 
 | Host fact | Meaning |
@@ -101,7 +102,7 @@ A field the run could not read is null.
 | `config` | The id of the cell's scenario config in `run.configs`. Two cells of one id compare only when they name the same config; a variant (`base`) is meant to differ from its base. |
 | `server_config` | The cell's server settings that not every cell of the run has with one value (`{}` when none). With `run.fingerprint.server_config` they are the cell's whole server config. |
 | `metrics` | Every metric a valid rep measured: `median`, `min`, `max` and `cv` of its valid reps. |
-| `reps` | Every rep: `rep` (1, 2, ...), `pair` (shared by the reps of builds made back to back on one host pair, else null: `matrix_runner.py` sets it per rotation, `benchmark.py` from `--pair-id`, `scenario.py` per ABA group as `<base>.<group>`), `t` (start time), `ok`, `why` when `ok` is false, each metric's value and, when the server was sampled (`per_second_sampling`), `series`. |
+| `reps` | Every rep: `rep` (1, 2, ...), `pair` (shared by the reps of builds made back to back on one host pair, else null: `matrix_runner.py` sets it per rotation, or per ABA group as `<cell>.<group>` when it ran ABA, `benchmark.py` from `--pair-id`, `scenario.py` per ABA group as `<base>.<group>`), `t` (start time), `ok`, `why` when `ok` is false, each metric's value and, when the server was sampled (`per_second_sampling`), `series`. |
 | `missing` | Why no rep is valid; null when `metrics` has any. |
 
 A rep's `series` holds its per-second readings of the server from the populate to the end of

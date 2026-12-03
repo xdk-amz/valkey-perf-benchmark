@@ -906,6 +906,45 @@ def test_compare_a_build_takes_every_run_file_and_pairs_each_setup(tmp_path):
     assert got["files"]["runs"] == [1, 1] and got["files"]["counts"]["exceed"] == 12
 
 
+def with_suffix(doc, run_id, suffix):
+    """A copy of a run whose cells carry a suffix in their id, as a matrix run names a cell by its io-threads:
+    two runs of one build then hold no cell id in common. The cores and the server config follow the run's
+    io-threads, as they do on a matrix run, so several setup fields tell the two runs apart.
+    """
+    d = copy.deepcopy(doc)
+    d["run"]["id"] = run_id
+    fp = d["run"]["fingerprint"]
+    fp["cores"] = 13 + fp["io_threads"]
+    fp["server_config"] = dict(
+        fp["server_config"] or {}, **{"io-threads": str(fp["io_threads"])}
+    )
+    for c in d["cells"]:
+        c["id"] = f"{c['id']}{suffix}"
+    return schema.finish(d)
+
+
+@node
+def test_compare_labels_rows_by_the_setup_of_runs_that_share_no_cell(tmp_path):
+    ci = load(CI1)
+    repo, sha = ci["run"]["build"]["repo"], ci["run"]["build"]["sha"]
+    # one build's cells named by their io-threads, a run file each: the rows a cell id apart carry the setup
+    a1 = with_suffix(ci, "s-a-iot1", "-iot1")
+    a9 = with_suffix(load(CI9), "s-a-iot9", "-iot9")
+    b1 = with_suffix(as_build(ci, "b1", "e" * 40, 1.5), "s-b-iot1", "-iot1")
+    b9 = with_suffix(as_build(load(CI9), "b9", "e" * 40, 0.5), "s-b-iot9", "-iot9")
+    files = write(tmp_path, a1, a9, b1, b9)
+    h = f"#a={repo}%40{sha}&af=continuous&b={repo}%40{'e' * 40}&bf=continuous"
+    g = harness("compare", {"builds": h}, *files)["builds"]
+    assert g["runs"] == [2, 2] and g["counts"]["notOnBoth"] == 0
+    # the one field that tells the runs apart is the whole label: not the cores or the pinning it decides, and
+    # never the run id
+    assert "get · pipeline 1 · io-threads 1" in g["rows"]
+    assert "get · pipeline 1 · io-threads 9" in g["rows"]
+    assert not [
+        r for r in g["rows"] if "cores" in r or "s-a-iot" in r or "s-b-iot" in r
+    ]
+
+
 @node
 def test_compare_a_build_split_over_clients_covers_every_cell(tmp_path):
     ci = load(CI1)
@@ -1829,14 +1868,15 @@ def test_aba_cell_matches_the_lineage_rule_on_its_own_cases():
                 assert abs(g[k] - want[k]) < 1e-4, (c["name"], k, g[k], want[k])
 
 
-def aba_pair(doc, run_id, role, sessions, sha=None, data_set=None):
+def aba_pair(doc, run_id, role, sessions, sha=None, rounds=None):
     """A copy of a CI run as one side of ABA sessions: sessions is [(attempt suffix, [ops/s per rep], start
     minute)], A's reps at even slots and B's at odd ones, ids <group>.<k><suffix> as benchmark.py order_pairs.
+    rounds: the run's recorded ABA order (run.order), one group of B meaning every cell ran A B A.
     """
     d = copy.deepcopy(doc) if sha is None else as_build(doc, run_id, sha, 1.0)
     d["run"]["id"] = run_id
-    if data_set:
-        d["run"]["data_set"] = data_set
+    if rounds:
+        d["run"]["order"] = {"scheme": "aba", "rounds": rounds}
     for c in d["cells"]:
         runs = []
         for suffix, vals, minute in sessions:
@@ -1877,11 +1917,13 @@ def test_aba_reps_are_judged_by_the_lineage_rule(tmp_path):
     # an A-to-A spread past 5%: noisy
     an = aba_pair(ci, "abn-a", "A", [("", [5e5, 5.4e5, 5e5], 0)])
     bn = aba_pair(ci, "abn-b", "B", [("", [4e5, 4e5], 0)], sha="e" * 40)
-    # B A B A: in a certification a B rep without an A rep on both sides does not count
-    cert = "lineage-x-n1-certify-2026-12-02"
-    ac = aba_pair(ci, "abc-a", "B", [("", [5e5, 5e5], 0)], data_set=cert)
-    bc = aba_pair(ci, "abc-b", "A", [("", [4e5, 4e5], 0)], sha="e" * 40, data_set=cert)
-    files = write(tmp_path, a, b, a2, b2, an, bn, ac, bc)
+    # B A B A, the run recording one group of B: a B rep without an A rep on both sides does not count
+    ac = aba_pair(ci, "abc-a", "B", [("", [5e5, 5e5], 0)], rounds=1)
+    bc = aba_pair(ci, "abc-b", "A", [("", [4e5, 4e5], 0)], sha="e" * 40, rounds=1)
+    # the same reps from a run of three groups: every B rep against its neighbouring A reps, as the gate scores
+    ag = aba_pair(ci, "abg-a", "B", [("", [5e5, 5e5], 0)], rounds=3)
+    bg = aba_pair(ci, "abg-b", "A", [("", [4e5, 4e5], 0)], sha="e" * 40, rounds=3)
+    files = write(tmp_path, a, b, a2, b2, an, bn, ac, bc, ag, bg)
     got = harness(
         "compare",
         {
@@ -1903,6 +1945,8 @@ def test_aba_reps_are_judged_by_the_lineage_rule(tmp_path):
         {
             "j": "(async () => { S = parseHash('#a=abc-b&b=abc-a'); const st = await compareState();"
             " const j = verdict([...st.cells.values()][0], st.m); return [j.status, j.aba.pairs, j.how]; })()",
+            "g": "(async () => { S = parseHash('#a=abg-b&b=abg-a'); const st = await compareState();"
+            " const j = verdict([...st.cells.values()][0], st.m); return [j.status, j.aba.pairs, j.how]; })()",
             "k": "(async () => { S = parseHash('#a=aba2-a&b=aba2-b'); const st = await compareState();"
             " const c = [...st.cells.values()][0]; const j = verdict(c, st.m);"
             " return [c.a.ops.session, j.aba.pairs, Math.round(j.pct)]; })()",
@@ -1910,6 +1954,7 @@ def test_aba_reps_are_judged_by_the_lineage_rule(tmp_path):
         *files,
     )
     assert one["j"][:2] == ["exceed", 1] and one["j"][2].startswith("ABA, 1 B rep")
+    assert one["g"][:2] == ["exceed", 2] and one["g"][2].startswith("ABA, 2 B reps")
     assert one["k"] == ["g1.a2", 3, -20]
 
 

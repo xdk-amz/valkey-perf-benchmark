@@ -712,14 +712,16 @@ function setupKey(run) {
   return canonical(Object.fromEntries(FP.fields.map((f) => f.field).filter((k) => !skip.includes(k)).map((k) => [k, v[k] ?? null])));
 }
 const fieldLabel = (k, v) => `${k === "io_threads" ? "io-threads" : fieldName(k)} ${v == null ? "not recorded" : typeof v === "object" ? canonical(v) : v}`;
-// the setup fields that tell apart runs of one commit holding the same cell (CI at io-threads 1 and 9): a cell's
-// series or row carries their values, so those runs are never averaged
+// the setup fields that tell apart runs of one commit (CI at io-threads 1 and 9, a matrix run's io-threads in
+// one run file each): a cell's series or row carries their values, so those runs are never averaged and cells
+// that only such a field tells apart are labelled by it
 function splitFields(docs, family) {
-  const vals = docs.map((d) => fingerprint(d.run).values);
-  const ids = docs.map((d) => new Set(d.cells.filter((c) => !family || c.family === family).map((c) => c.id)));
+  const has = (d) => d.cells.some((c) => !family || c.family === family);
+  const keep = docs.filter(has);
+  const vals = keep.map((d) => fingerprint(d.run).values);
   const skip = buildFields(), out = new Set();
-  docs.forEach((d, i) => docs.forEach((e, j) => {
-    if (j <= i || d.run.build.sha !== e.run.build.sha || ![...ids[i]].some((x) => ids[j].has(x))) return;
+  keep.forEach((d, i) => keep.forEach((e, j) => {
+    if (j <= i || d.run.build.sha !== e.run.build.sha) return;
     for (const k of Object.keys(vals[i])) if (!skip.includes(k) && canonical(vals[i][k] ?? null) !== canonical(vals[j][k] ?? null)) out.add(k);
   }));
   return FP.fields.map((f) => f.field).filter((k) => out.has(k));
@@ -731,7 +733,13 @@ const setupLabel = (run, split) => { const v = fingerprint(run).values; return s
 function setupShort(runs, split) {
   const out = new Map(runs.map((r) => [r.id, []]));
   const vals = runs.map((r) => fingerprint(r).values);
-  for (const k of split) {
+  // one field that tells these runs apart on its own is the whole label (a matrix run's io-threads, where the
+  // cores and the pinning follow from it); a plain field reads better than a config key
+  const vary = (ks) => new Set(vals.map((v) => ks.map((k) => canonical(v[k] ?? null)).join("\u0001"))).size;
+  const varying = split.filter((k) => vary([k]) > 1);
+  const object = (k) => (vals.some((v) => v[k] && typeof v[k] === "object") ? 1 : 0);
+  const one = [...varying].sort((a, b) => object(a) - object(b)).find((k) => vary([k]) === vary(varying));
+  for (const k of one ? [one] : split) {
     if (new Set(vals.map((v) => canonical(v[k] ?? null))).size < 2) continue; // the same on all of these runs
     const plain = vals.every((v) => v[k] == null || typeof v[k] !== "object");
     if (plain) { runs.forEach((r, i) => out.get(r.id).push(fieldLabel(k, vals[i][k]))); continue; }

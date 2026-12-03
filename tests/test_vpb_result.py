@@ -7,7 +7,9 @@ matrix_runner.py), one invocation per compiled scenario, so each config's scenar
 """
 
 import copy
+import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -266,23 +268,45 @@ def test_write_joins_a_later_invocation_of_the_same_run(tmp_path):
     assert p3 != p1 and len(list((tmp_path / "vpb-runs").glob("*.json"))) == 2
 
 
-def matrix_docs(io_threads=None, rows_extra=None):
+BUILDS = (("unstable", "a" * 40), ("candidate", "b" * 40))
+
+
+def matrix_docs(io_threads=None, rows_extra=None, aba_rounds=None):
     cfg = matrix_runner.load("command-throughput", "@iot4-p1")
     cells_ = [c for g in cfg["test_groups"] for c in g["scenarios"]]
     for c, n in zip(cells_, io_threads or []):
         c["io_threads"] = n
     built = {"info": FACTS["build_info"], "time": "2026-11-19T10:00:00+00:00"}
+
+    def row(c, label, sha, rep, slot=None):
+        return {"scenario_id": c["id"], "build": label, "commit": sha, "run": rep, "status": "ok",
+                "timestamp": f"2026-11-19T10:{(slot if slot is not None else rep):02d}:00+00:00",
+                "server_ops_s": 1000.0 + rep, "generator_ops_s": 990.0, "window_order_slot": slot,
+                "p50_ms": 0.3, "p99_ms": 0.9, "p999_ms": None, "window_server_build": built,
+                "window_server_config": {"io-threads": str(c["io_threads"])}, **(rows_extra or {})}  # fmt: skip
+
     rows = [
-        {"scenario_id": c["id"], "build": label, "commit": sha, "run": rep, "status": "ok",
-         "timestamp": f"2026-11-19T10:0{rep}:00+00:00", "server_ops_s": 1000.0 + rep, "generator_ops_s": 990.0,
-         "p50_ms": 0.3, "p99_ms": 0.9, "p999_ms": None, "window_server_build": built,
-         "window_server_config": {"io-threads": str(c["io_threads"])}, **(rows_extra or {})}
-        for c in cells_ for label, sha in (("unstable", "a" * 40), ("candidate", "b" * 40)) for rep in (1, 2, 3)
-    ]  # fmt: skip
+        row(c, label, sha, rep)
+        for c in cells_
+        for label, sha in BUILDS
+        for rep in (1, 2, 3)
+    ]
     manifest = {
         "vpb_hosts": {"server": HOST, "server_cpus": "0-63", "generators": [FACTS["client_host"]]},
         "memtier": "memtier_benchmark 2.5.2", "valkey_benchmark": "valkey-benchmark 9.0.0", "reps": 3,
     }  # fmt: skip
+    if aba_rounds:
+        # the run order matrix_runner.build_order lays out: A [B] A [B] ... , the anchor the first build
+        legs = [(label, sha, "") for label, sha in BUILDS]
+        rows = [
+            row(c, label, sha, rep + 1, slot)
+            for ci, c in enumerate(cells_)
+            for slot, (label, sha, _), rep in matrix_runner.build_order(
+                legs, ci, "aba", 3, aba_rounds
+            )
+        ]
+        manifest["order"], manifest["aba_rounds"] = "aba", aba_rounds
+        manifest["builds"] = [{"label": label, "sha": sha} for label, sha in BUILDS]
     docs = vpb_result.matrix_runs(cfg, cells_, rows, manifest, data_set="community", repository=None,
                                   server_cpus={c["id"]: "1-6" for c in cells_}, client_cpus="16-31",
                                   network="network, separate hosts")  # fmt: skip
@@ -333,6 +357,38 @@ def test_matrix_cells_with_other_io_threads_are_other_runs():
     assert len(eight) == 2 and all(
         [c["id"] for c in d["cells"]] == [cells_[2]["id"]] for d in eight
     )
+
+
+def test_matrix_rotation_reps_keep_the_rotation_pair_ids():
+    docs, _ = matrix_docs()
+    assert all("order" not in d["run"] for d in docs)
+    for d in docs:
+        assert all(
+            [r["pair"] for r in c["reps"]] == ["r1", "r2", "r3"] for c in d["cells"]
+        )
+
+
+def test_matrix_aba_reps_take_the_pair_ids_of_their_run_order():
+    docs, cells_ = matrix_docs(aba_rounds=3)
+    assert all(d["run"]["order"] == {"scheme": "aba", "rounds": 3} for d in docs)
+    assert [schema.check_doc(d, d["run"]["id"]) for d in docs] == [[] for _ in docs]
+    by_build = {d["run"]["build"]["ref"]: d for d in docs}
+    # cell 0 ran A B A B A B A, so the anchor's fourth rep pairs with nothing and B's reps pair with the A
+    # rep before them; cell 1 starts with B, so its first B pairs with the A rep after it
+    first, second = cells_[0]["id"], cells_[1]["id"]
+    pairs = lambda ref, cid: [  # noqa: E731
+        r["pair"] for c in by_build[ref]["cells"] if c["id"] == cid for r in c["reps"]
+    ]
+    assert pairs("unstable", first) == [f"{first}.{k}" for k in (0, 1, 2, 3)]
+    assert pairs("candidate", first) == [f"{first}.{k}" for k in (0, 1, 2)]
+    assert pairs("unstable", second) == [f"{second}.{k}" for k in (1, 2, 3)]
+    assert pairs("candidate", second) == [f"{second}.{k}" for k in (0, 1, 2, 3)]
+
+
+def test_matrix_aba_without_a_recorded_run_order_keeps_the_rotation_pair_ids():
+    docs, _ = matrix_docs(aba_rounds=3, rows_extra={"window_order_slot": None})
+    for d in docs:
+        assert all(r["pair"].startswith("r") for c in d["cells"] for r in c["reps"])
 
 
 def test_matrix_rows_without_server_facts_leave_those_facts_null():
@@ -1068,6 +1124,66 @@ def test_one_session_on_one_build_is_one_run(tmp_path):
         tmp_path, session_doc("zipf80", "0", "2026-12-02T09:00:00+00:00")
     )
     assert len(list((tmp_path / "vpb-runs").glob("*.json"))) == 2
+
+
+def convert_module(data_dir):
+    """scripts/convert_runs.py as a module. Its command line runs on import, so it is given an empty data
+    directory to convert."""
+    path = Path(__file__).resolve().parent.parent / "scripts" / "convert_runs.py"
+    argv = sys.argv
+    sys.argv = ["convert_runs.py", str(path.parent.parent), str(data_dir)]
+    try:
+        spec = importlib.util.spec_from_file_location("convert_runs", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    finally:
+        sys.argv = argv
+
+
+def old_format(doc):
+    """A run file as it was written before runs were grouped: its one config in harness, no scenario or session,
+    and no config, keyspace or settings of its own on a cell."""
+    d = copy.deepcopy(doc)
+    r = d["run"]
+    (entry,) = r.pop("configs").values()
+    r["harness"] = dict(
+        r["harness"], config=entry["path"], config_inline=entry["inline"]
+    )
+    for k in ("scenario", "session"):
+        r.pop(k)
+    for c in d["cells"]:
+        for k in ("config", "keyspace", "server_config"):
+            c.pop(k, None)
+    return d
+
+
+def test_convert_carries_the_runs_recorded_order(tmp_path):
+    mod = convert_module(tmp_path)
+    old = old_format(session_doc("zipf80", "0"))
+    assert "order" not in mod.convert(copy.deepcopy(old))["run"]
+    old["run"]["order"] = {"scheme": "aba", "rounds": 3}
+    got = mod.convert(old)
+    assert got["run"]["order"] == {"scheme": "aba", "rounds": 3}
+    assert schema.check_doc(got, "converted") == []
+
+
+def test_the_order_of_one_run_joins_and_two_orders_do_not(tmp_path):
+    aba = {"scheme": "aba", "rounds": 3}
+    a, b = session_doc("zipf80", "0"), session_doc("zipf80-tiering", "1073741824")
+    for d in (a, b):
+        d["run"]["order"] = dict(aba)
+        schema.finish(d)
+    vpb_result.write_run(tmp_path, a)
+    vpb_result.write_run(tmp_path, b)
+    (only,) = (tmp_path / "vpb-runs").glob("*.json")
+    doc = json.loads(only.read_text())
+    assert doc["run"]["order"] == aba and schema.check_doc(doc, "joined") == []
+    c = session_doc("unif80", "0")
+    c["run"]["order"] = {"scheme": "aba", "rounds": 1}
+    schema.finish(c)
+    with pytest.raises(ValueError, match="different orders"):
+        vpb_result.regroup([a, c])
 
 
 def test_a_cell_id_under_another_config_is_written_apart(tmp_path):

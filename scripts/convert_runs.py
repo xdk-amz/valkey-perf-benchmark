@@ -61,6 +61,8 @@ def convert(doc):
         "reproduce": r["reproduce"],
         "key_names": r.get("key_names"),
     }
+    if r.get("order"):  # the order the run's reps ran in, on a run that ran ABA
+        run["order"] = r["order"]
     fams = {c["family"] for c in out_cells}
     assert len(fams) == 1, f"{r['id']}: cells of {sorted(fams)}"
     return schema.finish({"schema": schema.SCHEMA, "run": run, "cells": out_cells})
