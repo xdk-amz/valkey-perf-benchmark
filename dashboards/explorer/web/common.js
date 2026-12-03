@@ -729,15 +729,26 @@ function configSummary(rows) {
   const nd = rows.filter((r) => !r.same).length;
   return `Config: ${nd ? `${nd} of ${rows.length} keys differ` : "Identical"}`;
 }
-// the args a build was made with ("BUILD_TLS=no BUILD_EXT_STORAGE=yes"), as a build header states them
-function buildArgsText(fp) {
-  const v = fp.values.build_args;
-  return v === undefined || v === null ? "not recorded"
-    : Array.isArray(v) ? v.map((x) => (typeof x === "string" ? x : canonical(x))).join(" ")
-      : typeof v === "object" ? readableJson(v) : String(v);
+// the args a build was made with, one by one ("BUILD_TLS=no", "BUILD_EXT_STORAGE=yes")
+function buildArgsList(fp) {
+  const v = fp && fp.values.build_args;
+  return v === undefined || v === null ? []
+    : Array.isArray(v) ? v.map((x) => (typeof x === "string" ? x : canonical(x)))
+      : [typeof v === "object" ? readableJson(v) : String(v)];
+}
+// those args as a line ("BUILD_TLS=no BUILD_EXT_STORAGE=yes"), or "not recorded" when the build records none
+const buildArgsText = (fp) => buildArgsList(fp).join(" ") || "not recorded";
+// Each arg of a build as [arg, differs]: an arg differs when the other build does not pass it at all, or passes
+// it with another value. The arg's own name (what it has before the =) is what the two are matched on, so
+// BUILD_TLS=no against BUILD_TLS=yes differs and BUILD_TLS=no against BUILD_TLS=no does not. With no other build
+// to compare (a setup only one side ran), nothing differs.
+function buildArgMarks(fp, other) {
+  const name = (a) => a.split("=")[0];
+  const theirs = other ? new Map(buildArgsList(other).map((a) => [name(a), a])) : null;
+  return buildArgsList(fp).map((a) => [a, !!theirs && theirs.get(name(a)) !== a]);
 }
 // the mark a differing value carries, for a reader and for a screen reader
-const diffMark = () => [h("span", { class: "mark", "aria-hidden": "true" }, "\u2260 "), h("span", { class: "sr" }, "differs: ")];
+const diffMark = () => [h("span", { class: "mark", "aria-hidden": "true" }, "\u2260\u00a0"), h("span", { class: "sr" }, "differs: ")];
 // A table of key | A | B with the differing rows marked, and a toggle that hides the rest (on when any differ)
 function diffTable(rows, names = ["A", "B"]) {
   const nd = rows.filter((r) => !r.same).length;

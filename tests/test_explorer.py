@@ -1847,14 +1847,27 @@ def test_a_config_summary_says_the_config_and_the_build_header_the_args(tmp_path
             "args": "(async () => { const a = fingerprint((await getRun('u-plain')).run), b = fingerprint((await getRun('t-tiering')).run);"
             " return [buildArgsText(a), buildArgsText(b),"
             " fingerprintDiff(a, b, ['repository', 'commit', 'build_version', 'build_binary_sha256'])]; })()",
+            "marks": "(async () => { const a = fingerprint((await getRun('u-plain')).run), b = fingerprint((await getRun('t-tiering')).run);"
+            " return [buildArgMarks(a, b), buildArgMarks(b, a), buildArgMarks(b, null)]; })()",
         },
         *write(tmp_path, plain, tier, same),
     )
     assert re.fullmatch(r"Config: \d+ of \d+ keys differ", got["differ"])
     assert got["identical"] == "Config: Identical"
-    # the args are the build header's, each side stated in full, and the header marks them as differing
+    # the args are the build header's, each side stated in full
     assert got["args"][:2] == ["BUILD_TLS=no", "BUILD_TLS=no BUILD_EXT_STORAGE=yes"]
     assert "build_args" in got["args"][2]
+    # the mark is on the arg that differs, not on the field: the arg both sides pass carries none
+    assert got["marks"][0] == [["BUILD_TLS=no", False]]
+    assert got["marks"][1] == [
+        ["BUILD_TLS=no", False],
+        ["BUILD_EXT_STORAGE=yes", True],
+    ]
+    # a setup only one side ran on has nothing to differ from
+    assert got["marks"][2] == [
+        ["BUILD_TLS=no", False],
+        ["BUILD_EXT_STORAGE=yes", False],
+    ]
 
 
 def configured(doc, run_id, sha, name, big):

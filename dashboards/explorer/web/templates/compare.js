@@ -617,12 +617,15 @@ const runHref = (f, id) => `index.html#${new URLSearchParams({ s: f, run: id })}
 // each setup both series ran on: the two runs' identity and fingerprints, and the fields they differ in, A against
 // B in a fold
 function header(setups) {
-  const id = (name, doc, sd, argsDiffer) => {
+  // each build arg is its own word, and the ones the other build does not pass the same way carry the mark
+  const id = (name, doc, sd, otherFp) => {
     const b = doc.run.build;
+    const args = buildArgMarks(fingerprint(doc.run), otherFp);
     return h("p", { class: "ids" }, `${name}: `, h("a", { href: `https://github.com/${b.repo}/tree/${b.ref}` }, `${b.repo} ${b.ref}`), " ",
       h("a", { href: `https://github.com/${b.repo}/commit/${b.sha}`, class: "mono" }, b.sha.slice(0, 9)),
       sd.sl ? ` · ${sliceOf(sd.f).label(sd.sl)}` : "", " · run ", h("a", { href: runHref(sd.f, doc.run.id), target: "_self", class: "mono" }, doc.run.id),
-      " · build args ", argsDiffer ? diffMark() : null, h("span", { class: "mono" }, buildArgsText(fingerprint(doc.run))));
+      " · build args ", args.length ? args.map(([a, differs], i) => [i ? " " : null, differs ? diffMark() : null, h("span", { class: "mono" }, a)])
+        : h("span", { class: "nr" }, "not recorded"));
   };
   // a differing slice is named once; a scenario without slices has none to name
   const sl = sliceOf(S.a.f) || sliceOf(S.b.f);
@@ -633,15 +636,14 @@ function header(setups) {
     const ps = setups.filter((p) => !p[k === "a" ? "b" : "a"]);
     const name = k.toUpperCase();
     return ps.length ? h("details", { class: "only" }, h("summary", {}, `Setups only ${name} ran on: ${ps.length}`),
-      ps.map((p) => h("div", { class: "fprun" }, id(name, p[k], S[k]), fingerprintLine(fingerprint(p[k].run), `${name} Benchmark Fingerprint`)))) : null;
+      ps.map((p) => h("div", { class: "fprun" }, id(name, p[k], S[k], null), fingerprintLine(fingerprint(p[k].run), `${name} Benchmark Fingerprint`)))) : null;
   };
   return [...setups.filter((p) => p.a && p.b).map((p) => {
     const fa = fingerprint(p.a.run), fb = fingerprint(p.b.run);
     // the binary and its version follow the commit
     const diff = fingerprintDiff(fa, fb, BUILD_ONLY);
     const rows = configDiffRows(fingerprintLeaves(fa), fingerprintLeaves(fb));
-    const argsDiffer = diff.includes("build_args");
-    return h("div", { class: "fprun" }, id("A", p.a, S.a, argsDiffer), id("B", p.b, S.b, argsDiffer),
+    return h("div", { class: "fprun" }, id("A", p.a, S.a, fb), id("B", p.b, S.b, fa),
       fingerprintLine(fa, "A Benchmark Fingerprint"), fingerprintLine(fb, "B Benchmark Fingerprint"),
       h("p", { class: "fp-match" }, diff.length
         ? `Fingerprints differ beyond ${sameText}: ${diff.map(fieldName).join(", ")}`
