@@ -2453,6 +2453,8 @@ DISK_SPILL = {
     "disk_util_pct": [0, 0, 50.0, 53.01, 73.97],
     "disk_in_flight": [0, 0, 2, 3, 13],
     "disk_req_sz_kb": [None, None, 5.483, 5.598, 94.94],
+    "disk_hit_pct": [None, None, 11.0, 12.5, 25.0],
+    "spill_submitted_s": [None, None, 200, 250, 310],
     "spill_mean_bytes": [640, 640, 640, 640, 640],
     "spill_inflight_bytes": [0, 0, 12800, 19840, 64000],
 }
@@ -2478,6 +2480,7 @@ def test_disk_and_spill_series_chart_in_their_own_sections(tmp_path):
             "await": "getRun('ts-disk').then((d) => cellLine(d.cells[0], 'disk_r_await_ms').med)",
             "fmt": "[['disk_read_iops', 23000], ['disk_read_mb', 109], ['disk_r_await_ms', 0.0907],"
             " ['disk_aqu_sz', 2.127], ['disk_in_flight', 13], ['disk_req_sz_kb', 5.598],"
+            " ['disk_hit_pct', 12.5], ['spill_submitted_s', 250],"
             " ['spill_mean_bytes', 640], ['spill_inflight_bytes', 64000]]"
             ".map(([id, v]) => seriesFmt(v, SERIES_DEFS.find((s) => s.id === id).unit))",
         },
@@ -2494,6 +2497,8 @@ def test_disk_and_spill_series_chart_in_their_own_sections(tmp_path):
         "2.13",
         "13",
         "5.6",
+        "12.5%",
+        "250",
         "640 B",
         "62.5 KiB",
     ]

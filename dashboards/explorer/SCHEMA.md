@@ -157,9 +157,9 @@ run whose server is on another host has the INFO series and not these three.
 
 ### Disk
 
-Every disk series comes from the `stat` of the whole disk backing the server's data directory
-(`disk.stat`, `/sys/block/<dev>/stat`), over the seconds between two readings. The source reads
-`/sys`, so a run whose server is on another machine has no Disk series at all, and a rate is
+Every disk series but `disk_hit_pct` comes from the `stat` of the whole disk backing the server's
+data directory (`disk.stat`, `/sys/block/<dev>/stat`), over the seconds between two readings. The
+source reads `/sys`, so a run whose server is on another machine has none of them, and a rate is
 absent for a reading whose device changed or whose counters went backwards.
 
 | Series | Unit | From |
@@ -172,6 +172,7 @@ absent for a reading whose device changed or whose counters went backwards.
 | `disk_util_pct` | % | Milliseconds the disk was busy over the interval, capped at 100. |
 | `disk_in_flight` | requests | Requests in flight at the reading. |
 | `disk_req_sz_kb` | KiB | Sectors read and written over the requests that completed. |
+| `disk_hit_pct` | % | `ext_storage_total_num_items_fetched_from_storage` over `keyspace_hits`, each the change between two readings: the share of key hits external storage served. From INFO, so a run whose server is on another machine has it. |
 
 ### Throttle
 
@@ -187,8 +188,12 @@ absent for a reading whose device changed or whose counters went backwards.
 
 | Series | Unit | From |
 |---|---|---|
+| `spill_submitted_s` | items/s | `ext_storage_total_num_items_spilled_to_storage` and `ext_storage_num_items_spilling_to_storage` added, rate: the spills handed over, finished or still in flight. |
 | `spill_mean_bytes` | B | `ext_storage_spilling_mean_bytes`. |
 | `spill_inflight_bytes` | B | `ext_storage_spilling_bytes`: memory the spills in flight hold. |
+
+Spills serialized are `spilled_s` in Tiering: the build counts an item as spilled when its write to
+external storage finishes, so the two are one reading.
 
 ### Latency (server)
 
@@ -201,12 +206,10 @@ absent for a reading whose device changed or whose counters went backwards.
 
 | Section | Metric | Why |
 |---|---|---|
-| Tiering | completion read ok, dram value hits, kbc fetching block, flash admit writes | Storage-engine counters the build does not report. Its `Ext_storage` and `Storage_engine` INFO sections hold no field of this meaning, so DRAM hit rate and disk hit rate cannot be derived either. |
-| Promotion | total transient promotions, transient promotion clients served, permanent promotions | The build reports no promotion counter; the whole section is absent. |
-| Disk | disk hit pct | `completion read ok` over `dram value hits`, and neither is reported. |
+| Tiering | completion read ok, dram value hits, kbc fetching block, flash admit writes | The first three are fields of a key-spilling branch of the data tiering build, not of the branch benchmarked: its `Ext_storage` and `Storage_engine` INFO sections hold no field of that meaning, and no branch reports flash admit writes. `disk_hit_pct` takes the fetches external storage served instead. |
+| Promotion | total transient promotions, transient promotion clients served, permanent promotions | No branch of the data tiering build reports a promotion counter, and the data tiering dashboard neither collects nor charts one, so the section has no source on either side. |
 | Throttle | throttle total throttled, as the framework counts it | `total_throttled_commands` counts every throttler, so `throttled_s` takes the external storage throttler's own counter instead. |
-| Spill Pipeline | spill submitted count, spill serialized count | Counts the build does not report. Its nearest readings are the spills in flight (`spilling_items`) and `ext_storage_num_items_spilling_unsized`, the ones not yet sized, neither of which counts how many were submitted or serialized. |
-| Latency (client) | client get latency, client set latency | The load generator reports one latency per rep, not a reading per second: `valkey-benchmark --csv` prints its row once the rep ends, and memtier's `--json-out-file` holds the rep's totals and percentiles. memtier's progress line does carry a latency while it runs, but on stderr, which the matrix runner keeps only for the tail of a failure message, and with no timestamp to put a reading on a second. A series would need the generator asked for live latency (memtier `--realtime-latencies`, StatsD or its Prometheus endpoint) and a sampler source reading it. A cell's `p50_ms` and `p99_ms` metrics carry the per-rep figures; the server's own command time is the Latency (server) section. |
+| Latency (client) | client get latency, client set latency | The load generator reports one latency per rep, not a reading per second, and the data tiering dashboard charts that same per-rep summary. A cell's `p50_ms` and `p99_ms` metrics carry those figures. |
 
 A file written before December 2026 names `reps` `runs`. `check`, `build`,
 `publish`, `vpb_result.py` and the pages read both and write `reps`.

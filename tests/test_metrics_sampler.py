@@ -9,6 +9,8 @@ import pytest
 
 from metrics_sampler import (
     SOCKET_TIMEOUT_SEC,
+    SPILL_SUBMITTED,
+    STORAGE_FETCHED,
     MetricsSampler,
     append_jsonl,
     is_local_address,
@@ -604,3 +606,41 @@ def test_series_has_no_command_time_across_a_reset_or_for_a_command_without_cmds
     )
     assert "server_get_us" not in s
     assert "server_set_us" not in s  # the reading has no cmdstat_set
+
+
+def _spills(finished, in_flight):
+    return {SPILL_SUBMITTED[0]: str(finished), SPILL_SUBMITTED[1]: str(in_flight)}
+
+
+def test_series_counts_a_spill_submitted_when_it_is_handed_over():
+    rows = [
+        _row(0, 0, **_spills(1000, 40)),
+        _row(1, 0, **_spills(1200, 90)),  # 200 finished, 50 more in flight
+        _row(2, 0, **_spills(1540, 0)),  # the 90 finished and 160 more were handed over
+    ]
+    assert series(rows)["spill_submitted_s"] == [None, 250, 250]
+    # a reset leaves that reading missing
+    reset = series(rows[:2] + [_row(2, 0, **_spills(0, 0))])
+    assert reset["spill_submitted_s"] == [None, 250, None]
+    # a build that reports neither counter has no such series at all
+    assert "spill_submitted_s" not in series([_row(0, 0), _row(1, 10)])
+
+
+def _hits(hits, fetched):
+    return {"keyspace_hits": str(hits), STORAGE_FETCHED: str(fetched)}
+
+
+def test_series_reads_the_share_of_key_hits_external_storage_served():
+    rows = [
+        _disk_row(0, [0] * 11, **_hits(1000, 100)),
+        _disk_row(1, _STAT, **_hits(1400, 200)),  # 100 of the 400 hits came from disk
+        _disk_row(2, [n * 2 for n in _STAT], **_hits(1400, 200)),  # no hit at all
+    ]
+    s = series(rows)
+    assert s["disk_hit_pct"] == [None, 25.0, None]
+    # the reading comes from INFO, so a server on another machine has it without a disk reading
+    assert series([_row(0, 0, **_hits(1000, 100)), _row(1, 0, **_hits(1400, 200))])[
+        "disk_hit_pct"
+    ] == [None, 25.0]
+    # a build without the fetch counter reports no share
+    assert "disk_hit_pct" not in series([_row(0, 0), _row(1, 10)])

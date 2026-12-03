@@ -385,6 +385,15 @@ SERIES_SPILL = {
     "spill_mean_bytes": "ext_storage_spilling_mean_bytes",
     "spill_inflight_bytes": "ext_storage_spilling_bytes",
 }
+# Items fetched from external storage: a read external storage had to serve. Over the key hits of the same
+# interval it is the share of hits that did not come from memory.
+STORAGE_FETCHED = "ext_storage_total_num_items_fetched_from_storage"
+# The spills submitted: the ones whose write to external storage finished, plus the ones still in flight. The
+# build counts an item as spilled when its write finishes, so the two added are what was handed over.
+SPILL_SUBMITTED = (
+    "ext_storage_total_num_items_spilled_to_storage",
+    "ext_storage_num_items_spilling_to_storage",
+)
 
 
 def _disk_series(
@@ -394,7 +403,9 @@ def _disk_series(
     row before, over the seconds between the two INFO readings, and the requests in flight as read. A rate is None
     on the first row, when the sampler took no `disk` reading (the server does not run on this machine, or the
     source is off), when the device changed between the two rows, or when a counter went backwards, which is a
-    device that was swapped under us or a counter that wrapped."""
+    device that was swapped under us or a counter that wrapped. `disk_hit_pct` is the one series here that comes
+    from INFO instead of the disk's stat, so a run whose server is on another machine still has it.
+    """
     reading = lambda row: row.get("disk") if isinstance(row.get("disk"), dict) else {}
     now, was = reading(r), reading(prev or {})
     stat, before = now.get("stat") or [], was.get("stat") or []
@@ -436,12 +447,39 @@ def _disk_series(
         if d and sum(d[k] for k in ios) > 0
         else None
     )
+    # the share of this interval's key hits that external storage served, from the two INFO counters
+    from_storage = None
+    try:
+        after, before = r["valkey_info"], prev["valkey_info"]
+        hits = int(after["keyspace_hits"]) - int(before["keyspace_hits"])
+        fetched = int(after[STORAGE_FETCHED]) - int(before[STORAGE_FETCHED])
+        if hits > 0 and fetched >= 0:
+            from_storage = sig(100 * fetched / hits)
+    except (KeyError, TypeError, ValueError):
+        pass  # the first row, a build without external storage, or a counter reset
+    vals["disk_hit_pct"].append(from_storage)
 
 
-def _spill_series(vals: Dict[str, List[Any]], info: Dict[str, Any]) -> None:
-    """Append the Spill Pipeline series of one row: the mean size of a value being spilled and the memory the
-    spills in flight hold, both read as they are. None where the build reports no such field.
+def _spill_series(
+    vals: Dict[str, List[Any]], prev: Optional[Dict[str, Any]], r: Dict[str, Any]
+) -> None:
+    """Append the Spill Pipeline series of one row: the spills submitted per second, the mean size of a value
+    being spilled and the memory the spills in flight hold. The two gauges are read as they are. None where the
+    build reports no such field, and None for the rate on the first row or across a counter reset.
     """
+    info = r["valkey_info"]
+    submitted = None
+    try:
+        before = prev["valkey_info"]
+        secs = (int(info["server_time_usec"]) - int(before["server_time_usec"])) / 1e6
+        n = sum(int(info[f]) for f in SPILL_SUBMITTED) - sum(
+            int(before[f]) for f in SPILL_SUBMITTED
+        )
+        if secs > 0 and n >= 0:
+            submitted = round(n / secs)
+    except (KeyError, TypeError, ValueError):
+        pass
+    vals["spill_submitted_s"].append(submitted)
     for k, f in SERIES_SPILL.items():
         vals[k].append(_number(info.get(f)))
 
@@ -541,7 +579,7 @@ def series(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         _memory_series(info, vals)
         _tiering_series(prev["valkey_info"] if prev is not None else None, info, vals)
         _disk_series(vals, prev, r)
-        _spill_series(vals, info)
+        _spill_series(vals, prev, r)
         prev = r
     out.update({k: v for k, v in vals.items() if any(x is not None for x in v)})
     return out

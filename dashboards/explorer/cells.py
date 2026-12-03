@@ -71,6 +71,7 @@ SERIES_IDS = (
     "disk_util_pct",
     "disk_in_flight",
     "disk_req_sz_kb",
+    "disk_hit_pct",
     # Throttle
     "throttled_s",
     "throttle_queued_clients",
@@ -78,6 +79,7 @@ SERIES_IDS = (
     "throttle_allowed_ops_s",
     "blocked_clients",
     # Spill Pipeline
+    "spill_submitted_s",
     "spill_mean_bytes",
     "spill_inflight_bytes",
     # Latency (server)
