@@ -86,6 +86,8 @@ The selection is in the URL, so a page opens where a link says:
 | `compare.html#a=<run id>&b=<run id>&m=tps` | run B against run A in Compare, any two run files, such as a node against its parent |
 | `compare.html#a=<repo>@<sha>&af=<scenario>&b=<repo>@<sha>&bf=<scenario>` | build B against build A, every run file of each |
 | `history.html#b=<repo>:<ref>&s=<scenario>` | a branch over commits; `<repo>:*releases` for a repo's releases |
+| `cells.html#c=<run id>/<cell id>` | cells over time, one `c` per cell |
+| `scenarios.html#repo=<repo>&branch=<ref>&s=<scenario>&run=<run id>&f.<dimension>=<value>` | the cells of a scenario that take the ticked values, over time; one `f.<dimension>` per value ticked, such as `f.tiering=On&f.data-size=512 B` |
 
 `m` is `tps`, `p50`, `p99` or `mem`, and Compare also takes `rel` and `abs` for the bar.
 

@@ -16,7 +16,13 @@ from .fingerprint import SPEC_PATH
 WEB = Path(__file__).resolve().parent / "web"
 ROOT = WEB.parents[2]
 GITHUB_REMOTE = re.compile(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
-PAGES = ("index.html", "compare.html", "history.html", "cells.html")
+PAGES = (
+    "index.html",
+    "compare.html",
+    "history.html",
+    "cells.html",
+    "scenarios.html",
+)
 NAV = re.compile(r'\s*<nav class="views"[^>]*>.*?</nav>', re.S)
 
 

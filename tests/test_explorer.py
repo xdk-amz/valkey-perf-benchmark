@@ -348,6 +348,7 @@ def test_build_inline_writes_self_contained_pages(tmp_path):
         "compare.html",
         "history.html",
         "index.html",
+        "scenarios.html",
     ]
     page = (out / "compare.html").read_text()
     assert "<script src=" not in page and '<link rel="stylesheet"' not in page

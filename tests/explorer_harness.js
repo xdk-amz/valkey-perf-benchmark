@@ -1,6 +1,6 @@
 // Runs the explorer's own template code (web/common.js plus one template) in node, with no DOM, over vpb-result
 // run files, and prints what the template computes as JSON. Used by tests/test_explorer.py.
-// usage: node explorer_harness.js compare|single-run|history <query JSON> <run file>...
+// usage: node explorer_harness.js compare|single-run|history|scenarios <query JSON> <run file>...
 //        node explorer_harness.js eval:<template> <{name: JS expression} JSON> <run file>...  (each expression's value)
 "use strict";
 const fs = require("fs");
@@ -18,6 +18,7 @@ const ctx = vm.createContext({ console, URLSearchParams, Promise, addEventListen
 const run = (code, name) => vm.runInContext(code, ctx, { filename: name });
 run(fs.readFileSync(path.join(WEB, "common.js"), "utf8"), "common.js");
 run(fs.readFileSync(path.join(WEB, "series.js"), "utf8"), "series.js");
+run(fs.readFileSync(path.join(WEB, "facets.js"), "utf8"), "facets.js");
 ctx.start = noop; // the template's boot step needs a page; the harness drives it instead
 run(fs.readFileSync(path.join(WEB, "templates", `${template}.js`), "utf8"), `${template}.js`);
 ctx.__docs = files.map(read);
@@ -89,12 +90,33 @@ const HISTORY = `(async () => {
   }
   return JSON.stringify(out);
 })()`;
+const SCENARIOS = `(async () => {
+  const out = {};
+  const flat = (st) => JSON.stringify({ pos: st.pos, runs: st.runs, f: st.f, off: [...st.off], hide: [...st.hide] });
+  for (const [name, hash] of Object.entries(__query)) {
+    S = parseHash(hash);
+    const m = pickerModel(S.pos, S.runs);
+    S.pos = { repo: m.repo, branch: m.branch, s: m.s };
+    S.runs = m.picked;
+    const items = await scenarioCells(m);
+    const { facets, byId, shared } = deriveFacets(items);
+    const sel = cleanFacetSel(S.f, facets);
+    const lines = linesOf(items, facets, byId, shared, m.picked, sel);
+    out[name] = { repo: m.repo, branch: m.branch, s: m.s, runs: m.picked, cells: items.length, byId, sel,
+      facets: facets.map((f) => ({ key: f.key, label: f.label, path: f.path, values: f.values.map((v) => v.value),
+        counts: f.values.map((v) => v.n) })),
+      shared: shared.map((g) => g.map((i) => items[i].cell.id)),
+      matched: lines.length, cap: FACET_MAX_LINES, labels: lines.map((l) => l.label), ids: lines.map((l) => l.cell.id),
+      hash: toHash(S), roundTrip: flat(parseHash(toHash(S))) === flat(S) };
+  }
+  return JSON.stringify(out);
+})()`;
 const EVAL = `(async () => {
   const out = {};
   for (const [name, expr] of Object.entries(__query)) out[name] = await eval(expr);
   return JSON.stringify(out);
 })()`;
-run(mode.startsWith("eval:") ? EVAL : { compare: COMPARE, history: HISTORY }[template] || SINGLE, "query").then((s) => process.stdout.write(s)).catch((e) => {
+run(mode.startsWith("eval:") ? EVAL : { compare: COMPARE, history: HISTORY, scenarios: SCENARIOS }[template] || SINGLE, "query").then((s) => process.stdout.write(s)).catch((e) => {
   console.error(e.stack || e);
   process.exit(1);
 });

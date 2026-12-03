@@ -1,0 +1,5 @@
+/* Scenarios: the dimensions as a row of value lists; the chips, sidebar, cards and charts are the shared view in app.css */
+.facets { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s5); align-items: start; }
+.facets .facet { border: 0; margin: 0; padding: 0; display: grid; gap: 2px; min-width: 0; font-size: var(--step--1); }
+.facets .facet > legend { font-weight: 650; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-2); padding: 0; margin-bottom: 2px; }
+.facets .facet label { display: flex; gap: 6px; align-items: baseline; cursor: pointer; }
