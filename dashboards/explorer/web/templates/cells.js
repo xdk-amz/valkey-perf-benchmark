@@ -148,11 +148,11 @@ function wire() {
   levels = { repo: combobox("Repository", at(0)), branch: combobox("Branch", at(1)), s: combobox("Scenario", at(2)), cell: combobox("Cell", at(3)) };
   levels.s.el.classList.add("combo-scenario");
   box.prepend(levels.repo.el, levels.branch.el, levels.s.el, levels.cell.el);
-  window.addEventListener("hashchange", () => {
+  onHashChange(() => {
     if (location.hash === lastHash) return;
     lastHash = location.hash;
     S = parseHash(location.hash);
-    render();
+    return render();
   });
 }
 

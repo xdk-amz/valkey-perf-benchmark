@@ -880,13 +880,30 @@ function setupShort(runs, split) {
   return new Map([...out].map(([id, xs]) => [id, xs.join(", ")]));
 }
 
+// what a page shows in place of its view when the data it needs did not load
+function dataError(e) {
+  document.getElementById("out").replaceChildren(h("p", { "data-ui": "Load Error" }, `The data did not load: ${e.message}`));
+}
+
 // load the run list, then hand over to the page's template
 function start(init) {
   load().then(() => {
     if (DATA.runs.length) return init();
     document.getElementById("meta").textContent = "0 runs";
     document.getElementById("out").replaceChildren(h("p", { "data-ui": "Empty Note" }, "No runs are published yet."));
-  }).catch((e) => {
-    document.getElementById("out").replaceChildren(h("p", { "data-ui": "Load Error" }, `The data did not load: ${e.message}`));
+  }).catch(dataError);
+}
+
+// A hash the page did not set itself (Back, Forward, a hash a reader edited): the page reads it and renders, and
+// a render that fails shows the same Load Error a failed first load shows, so the old view is never left
+// standing on data it could not load.
+function onHashChange(reopen) {
+  window.addEventListener("hashchange", () => {
+    try {
+      const r = reopen();
+      if (r) Promise.resolve(r).catch(dataError);
+    } catch (e) {
+      dataError(e);
+    }
   });
 }

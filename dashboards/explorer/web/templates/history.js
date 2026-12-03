@@ -52,7 +52,7 @@ const toHash = (st) => "#" + new URLSearchParams({ b: st.b, s: st.s, m: st.m || 
 function commit() {
   const hsh = toHash(S);
   if (hsh !== location.hash) { lastHash = hsh; location.hash = hsh; }
-  render();
+  render().catch(dataError);
 }
 const runsInView = () => DATA.runs.filter((r) => inBranch(r.build, S.b) && r.families.includes(S.s));
 
@@ -220,11 +220,11 @@ async function render() {
 function wire() {
   document.getElementById("sel-branch").addEventListener("change", (e) => { S = parseHash(toHash({ b: e.target.value, s: S.s, m: S.m })); commit(); });
   document.getElementById("sel-scenario").addEventListener("change", (e) => { S = { ...S, s: e.target.value }; commit(); });
-  window.addEventListener("hashchange", () => {
+  onHashChange(() => {
     if (location.hash === lastHash) return;
     lastHash = location.hash;
     S = parseHash(location.hash);
-    render();
+    return render();
   });
 }
 

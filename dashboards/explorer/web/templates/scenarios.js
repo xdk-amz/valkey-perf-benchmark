@@ -299,11 +299,11 @@ function wire() {
   scenarioLevel = combobox("Scenario", pickScenario);
   scenarioLevel.el.classList.add("combo-scenario");
   document.getElementById("pick-scenario").prepend(scenarioLevel.el);
-  window.addEventListener("hashchange", () => {
+  onHashChange(() => {
     if (location.hash === lastHash) return;
     lastHash = location.hash;
     S = parseHash(location.hash);
-    render();
+    return render();
   });
 }
 

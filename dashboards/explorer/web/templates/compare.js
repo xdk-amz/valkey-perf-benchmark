@@ -913,11 +913,11 @@ function wire() {
       commit();
     });
   }
-  window.addEventListener("hashchange", () => {
+  onHashChange(() => {
     if (location.hash === lastHash) return;
     lastHash = location.hash;
     S = parseHash(location.hash);
-    render();
+    return render();
   });
 }
 

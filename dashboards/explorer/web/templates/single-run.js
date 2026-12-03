@@ -401,11 +401,11 @@ async function render() {
 
 function wire() {
   picker = runPicker(document.getElementById("pick-run"), "", (v) => { const x = JSON.parse(v); S = { s: x.s, r: x.r, m: S.m, cell: "" }; commit(); });
-  window.addEventListener("hashchange", () => {
+  onHashChange(() => {
     if (location.hash === lastHash) return;
     lastHash = location.hash;
     S = parseHash(location.hash);
-    render();
+    return render();
   });
 }
 

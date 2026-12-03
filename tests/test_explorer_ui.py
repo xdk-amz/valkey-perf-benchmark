@@ -340,6 +340,15 @@ def states(d):
             "do": [],
             "net404": True,
         },
+        # the same branch reached by a hash change, from a branch the page did draw
+        {
+            "name": "history-load-error-on-hash-change",
+            "page": "History",
+            "url": f"history.html#b=valkey-io/valkey:unstable&s={sets}",
+            "do": ["hashgone"],
+            "hash": "#b=valkey-io/valkey:gone&s=gone",
+            "net404": True,
+        },
         {
             "name": "cells-empty",
             "page": "Cells over time",
@@ -491,6 +500,16 @@ def test_each_element_is_drawn_on_the_pages_it_names(report):
             gaps[page] = gap
     assert unnamed == {}
     assert gaps == {p: sorted(v) for p, v in PAGE_ALLOWANCE.items()}
+
+
+def test_a_hash_change_the_page_cannot_render_replaces_the_view(report):
+    """History, on a branch it drew, sent to a branch whose run file the site does not serve: the page shows the
+    Load Error and the view it drew before is gone, as on a first load that fails."""
+    st = next(
+        s for s in report["states"] if s["state"] == "history-load-error-on-hash-change"
+    )
+    assert "Load Error" in st["drawn"]
+    assert [n for n in ("History View", "History Graph") if n in st["drawn"]] == []
 
 
 def test_every_state_opened_what_it_names(report):

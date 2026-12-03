@@ -2,8 +2,9 @@
    names (dashboards/explorer/ui/schema.json), no visible text sits outside a named element, and nothing throws.
 
    usage: node tests/schema_ui.js <base url> <shots dir> <states json> <schema json>
-   The states file is [{name, page, url, do: [<action>], net404}]; the actions are the ones NEXT below. A state
-   with `net404` is one whose run file the site does not serve, so the browser's own 404 is not an error there.
+   The states file is [{name, page, url, do: [<action>], hash, net404}]; the actions are the ones NEXT below,
+   and `hash` is the hash an action sets. A state with `net404` is one whose run file the site does not serve, so
+   the browser's own 404 is not an error there.
    Writes a
    screenshot per state and prints a JSON report; exit 1 when a state breaks the schema. Used by
    tests/test_explorer_ui.py. */
@@ -137,6 +138,15 @@ const ACTIONS = {
     }, null, { timeout: 10000 });
     return null;
   },
+  // The state's own `hash`, set the way a reader editing the address bar or going Back sets it. A hash whose run
+  // file the site does not serve must leave the Load Error in place of the view, never the view it drew before.
+  hashgone: async (p, st) => {
+    if (!st.hash) return "the state names no hash";
+    await p.evaluate((x) => { location.hash = x; }, st.hash);
+    // the state's own test reads what the page drew, so a page that draws no error is reported, not thrown
+    await p.waitForSelector('[data-ui="Load Error"]', { timeout: 10000 }).catch(() => null);
+    return null;
+  },
   addsource: async (p) => {
     const b = await p.$('[data-ui="Add Source"] button');
     if (!b) return "the page has no Add source";
@@ -178,7 +188,7 @@ const ACTIONS = {
         errs.push(`${st.name}: there is no action ${a}`);
         continue;
       }
-      const why = await ACTIONS[a](p).catch((e) => {
+      const why = await ACTIONS[a](p, st).catch((e) => {
         errs.push(`${st.name}: ${a}: ${String(e.message || e).split("\n")[0]}`);
         return null;
       });
@@ -191,7 +201,7 @@ const ACTIONS = {
     await p.screenshot({ path: path.join(shots, `${st.name}.png`), fullPage: true });
     const wide = await p.evaluate(() => document.documentElement.scrollWidth > innerWidth + 2);
     const s = { state: st.name, page: st.page, errs: mine, unknown: c.unknown, stray: c.stray,
-      elements: c.drawn.length, horizontal_scroll: wide };
+      elements: c.drawn.length, drawn: c.drawn, horizontal_scroll: wide };
     if (off.length) s.off = off;
     report.states.push(s);
     for (const n of c.drawn) {
