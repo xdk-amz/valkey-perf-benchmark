@@ -1,6 +1,6 @@
 """Benchmark Fingerprint of a run: sha256 over the canonical JSON of the run's fingerprint fields.
 
-fingerprint-fields.json (vpb-fingerprint-fields/3, fingerprint v5) names every field and its path in the run
+fingerprint-fields.json (vpb-fingerprint-fields/4, fingerprint v6) names every field and its path in the run
 object of a vpb-result file. The hash input is {field: value} over every field in the spec, null included.
 Canonical JSON: keys sorted, no whitespace, UTF-8.
 """
@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 SPEC_PATH = Path(__file__).resolve().parent / "fingerprint-fields.json"
-SPEC_SCHEMA = "vpb-fingerprint-fields/3"
+SPEC_SCHEMA = "vpb-fingerprint-fields/4"
 
 
 def load_spec(path: Path = SPEC_PATH) -> List[Dict[str, Any]]:

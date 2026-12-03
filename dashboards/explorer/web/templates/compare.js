@@ -223,20 +223,32 @@ function cellsOf(docs, setups = setupsOf(docs)) {
   const split = [...new Set([...splitFields(docs.a, S.a.f), ...splitFields(docs.b, S.b.f)])];
   const cs = setups.flatMap((p, g) => {
     const own = p.a ? p.a.run : p.b.run;
-    // a cell matched by its base carries its own id as the variant, on both sides of the pair
+    // a cell matched by its base carries its own id as the variant; the base cell meets its own id on the other
+    // side and, apart, each variant of it there (a run holds a config and its variants: zipf80, zipf80-tiering)
     const m = p.a && p.b ? matchIds(p.a, p.b) : { a: (c) => c.id, b: (c) => c.id };
-    const variant = new Map();
-    for (const k of ["a", "b"]) if (p[k]) for (const c of seriesCells(p[k], S[k])) if (m[k](c) !== c.id) variant.set(m[k](c), c.id);
-    return ["a", "b"].filter((k) => p[k]).flatMap((k) => seriesCells(p[k], S[k]).map((c) => ({ c, side: k, g, doc: p[k], own,
-      mid: m[k](c), variant: variant.get(m[k](c)) || null, setup: setupLabel(own, split) })));
+    const out = [];
+    for (const k of ["a", "b"].filter((x) => p[x])) {
+      const o = k === "a" ? "b" : "a", others = p[o] ? seriesCells(p[o], S[o]) : [];
+      const at = (c, mid, variant) => out.push({ c, side: k, g, doc: p[k], own, mid, variant, setup: setupLabel(own, split) });
+      for (const c of seriesCells(p[k], S[k])) {
+        const mid = m[k](c);
+        if (mid !== c.id) { at(c, mid, c.id); continue; }
+        const vs = others.filter((v) => v.id !== c.id && m[o](v) === c.id);
+        // on its own row too unless the other side has only variants of it
+        if (!vs.length || others.some((v) => v.id === c.id)) at(c, mid, null);
+        for (const v of vs) at(c, mid, v.id);
+      }
+    }
+    return out;
   });
   const varying = ROW_DIMS.filter(([, , get]) => new Set(cs.map((x) => get(x.c))).size > 1);
   const base = (x) => [x.variant || x.c.command, ...varying.map(([, name, get]) => `${name} ${get(x.c)}`)].join(" · ");
   const cells = new Map();
   for (const x of cs) {
     // a cell id is one cell per setup (the full setup text, so cell links keep opening); one run file a side keeps
-    // its old key, so its cell links still open
-    const key = `${x.c.family}\u0001${unslice(x.mid, S[x.side].sl)}${x.variant ? `\u0001${x.variant}` : ""}${x.setup ? `\u0001${x.setup}` : ""}`;
+    // its old key, so its cell links still open. Cells of one id compare only when their configs match; a variant
+    // is meant to differ from its base
+    const key = `${x.c.family}\u0001${unslice(x.mid, S[x.side].sl)}${x.variant ? `\u0001${x.variant}` : `\u0002${x.c.config}`}${x.setup ? `\u0001${x.setup}` : ""}`;
     const k = `${key}\u0001${x.g}`;
     let y = cells.get(k);
     if (!y) { y = { key, hash: fnv(key), row: base(x), own: x.own, shape: shapeKey(x.c), a: null, b: null, ca: null, cb: null, da: null, db: null }; cells.set(k, y); }
@@ -260,7 +272,7 @@ function cellsOf(docs, setups = setupsOf(docs)) {
   // tells them apart: the short setup label among those cells' setups, then the data set, then the run, then the
   // cell id, as far as it takes.
   const tells = [(ys) => { const m = setupShort([...new Set(ys.map((y) => y.own))], split); return (y) => m.get(y.own.id); },
-    () => (y) => (y.da || y.db).run.data_set, () => (y) => (y.da || y.db).run.id, () => (y) => (y.ca || y.cb).id];
+    configShort, () => (y) => (y.da || y.db).run.data_set, () => (y) => (y.da || y.db).run.id, () => (y) => (y.ca || y.cb).id];
   for (const of of tells) {
     const at = new Map();
     for (const y of cells.values()) { const k = `${y.row}\u0001${y.shape}`; at.set(k, [...(at.get(k) || []), y]); }
@@ -271,6 +283,18 @@ function cellsOf(docs, setups = setupsOf(docs)) {
     }
   }
   return cells;
+}
+
+// Cells on one row told apart by their scenario configs: the key whose value differs among them in the fewest
+// characters (32 at most), as "<key> <value>"; none when no such key.
+function configShort(ys) {
+  const ls = ys.map((y) => new Map(leaves(cellConfig((y.da || y.db).run, y.ca || y.cb).inline || {})));
+  const keys = [...new Set(ls.flatMap((m) => [...m.keys()]))]
+    .filter((p) => ls.every((m) => m.get(p) !== undefined) && new Set(ls.map((m) => m.get(p))).size > 1)
+    .map((p) => [p, Math.max(...ls.map((m) => m.get(p).length))]).filter(([, n]) => n <= 32)
+    .sort((x, y) => x[1] - y[1] || x[0].length - y[0].length || x[0].localeCompare(y[0]));
+  const at = new Map(ys.map((y, i) => [y, keys.length ? `${keys[0][0].split(".").pop()} ${ls[i].get(keys[0][0])}` : null]));
+  return (y) => at.get(y);
 }
 
 // B against A for one metric, against that metric's bar (metrics.json: a relative % and an absolute part, in ns
@@ -500,16 +524,21 @@ function openCell(cell) { backTo = { y: window.scrollY, cell: cell.hash }; S.cel
 
 // The scenario config of a panel's A and B runs, key by key, in a fold under the panel; the summary also names the
 // other setup fields the two runs differ in (the Fingerprint section has them all).
-const scenarioLeaves = (fp) => fp.fields.filter((f) => f.group === "scenario").flatMap((f) => leaves(f.value, f.field));
+// a cell's config key by key: its scenario config, its server settings, and the run's other scenario fields
+const cellLeaves = (d, c) => [...leaves(cellConfig(d.run, c).inline || cellConfig(d.run, c).path, "config"),
+  ...leaves(serverConfig(d.run, c), "server_config"),
+  ...fingerprint(d.run).fields.filter((f) => f.group === "scenario" && f.field !== "server_config").flatMap((f) => leaves(f.value, f.field))];
 const BUILD_ONLY = ["repository", "commit", "build_version", "build_binary_sha256"];
 function panelConfig(rows) {
-  const pairs = [...new Map(rows.map((r) => [`${r.cell.da ? r.cell.da.run.id : ""}\u0001${r.cell.db ? r.cell.db.run.id : ""}`, r.cell])).values()];
+  const key = (d, c) => (d ? `${d.run.id}\u0002${c.config}` : "");
+  const pairs = [...new Map(rows.map((r) => [`${key(r.cell.da, r.cell.ca)}\u0001${key(r.cell.db, r.cell.cb)}`, r.cell])).values()];
   const scen = new Set(FP.fields.filter((f) => f.group === "scenario").map((f) => f.field));
-  const names = keySettingNames(pairs.flatMap((c) => [c.da, c.db].filter(Boolean).map((d) => d.run)));
-  const settings = pairs.flatMap((c) => [c.da && keySettingsLine(c.da.run, names, "A server"), c.db && keySettingsLine(c.db.run, names, "B server")]);
+  const scs = (c) => [c.da && serverConfig(c.da.run, c.ca), c.db && serverConfig(c.db.run, c.cb)];
+  const names = keySettingNames(pairs.flatMap((c) => scs(c).filter(Boolean)));
+  const settings = pairs.flatMap((c) => { const [sa, sb] = scs(c); return [sa && keySettingsLine(sa, names, "A server"), sb && keySettingsLine(sb, names, "B server")]; });
   return [...settings, ...pairs.map((c) => {
     const fa = c.da && fingerprint(c.da.run), fb = c.db && fingerprint(c.db.run);
-    const ds = diffRows(fa && scenarioLeaves(fa), fb && scenarioLeaves(fb));
+    const ds = diffRows(c.da && cellLeaves(c.da, c.ca), c.db && cellLeaves(c.db, c.cb));
     const nd = ds.filter((x) => !x.same).length;
     const more = fa && fb ? fingerprintDiff(fa, fb, BUILD_ONLY).filter((k) => !scen.has(k)) : [];
     const head = `Config: ${nd ? `${nd} of ${ds.length} keys differ` : "the same"}${more.length ? `; setups also differ in ${more.map(fieldName).join(", ")}` : ""}` +
@@ -664,15 +693,15 @@ function renderCellReps(m, cell, back) {
       strip(by[mm] || (mm === "server_ops" ? by.ops : null)),
       repsTable(c, ms),
       h("h3", { style: "margin-top: 16px" }, `Rerun ${name}`),
-      reproBlock(doc.run));
+      reproBlock(doc.run, c));
   };
   return [h("section", { class: "block", id: "cell" },
     back,
     h("h2", { style: "margin-top: 12px", tabindex: "-1", class: "cell-title" }, cellTitle(cell)),
     h("dl", { class: "kv" }, [
       ["Scenario", any.family], ["A", seriesLabel(S.a)], ["B", seriesLabel(S.b)], ["Command sent", any.command_line || "not recorded"],
-      ...((names) => [cell.da && ["A server", keySettings(cell.da.run, names)], cell.db && ["B server", keySettings(cell.db.run, names)]].filter(Boolean))(
-        keySettingNames([cell.da, cell.db].filter(Boolean).map((d) => d.run))),
+      ...((sa, sb) => ((names) => [sa && ["A server", keySettings(sa, names)], sb && ["B server", keySettings(sb, names)]].filter(Boolean))(
+        keySettingNames([sa, sb].filter(Boolean))))(cell.da && serverConfig(cell.da.run, cell.ca), cell.db && serverConfig(cell.db.run, cell.cb)),
     ].map(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))])),
     h("div", { class: "scroll" }, h("table", {},
       h("thead", {}, h("tr", {}, [mm === m ? mlabel(m) : "Client throughput (ops/s)", "A", "B", "Change", "Absolute", "Pairs", "Verdict"].map((x, i) => h("th", { scope: "col", class: i && i < 5 ? "num" : "" }, x)))),

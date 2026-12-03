@@ -22,6 +22,7 @@ Standard library only, so matrix_runner.py stays runnable on a bench host's Pyth
 
 import argparse
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -35,7 +36,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from dashboards.explorer import cells, idscan, keynames, schema
+from dashboards.explorer import cells, fingerprint, idscan, keynames, schema
 
 RUNS_DIR = "vpb-runs"
 HARNESS_REPO = "valkey-io/valkey-perf-benchmark"
@@ -885,13 +886,35 @@ def fingerprint_of(facts: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def config_entry(config: Tuple[Optional[str], Any]) -> Tuple[str, Dict[str, Any]]:
+    """(its id, the run's configs entry) of a scenario config (harness_config)."""
+    entry = {"path": config[0], "inline": config[1]}
+    return cells.config_key(entry), entry
+
+
+def run_hash(run: Dict[str, Any]) -> str:
+    """The 8 hex a run's id ends in: of its fingerprint and its session, so two sessions on one setup are two runs."""
+    h = run["fingerprint"]["hash"]
+    if run.get("session"):
+        h = hashlib.sha256(f"{h} {run['session']}".encode("utf-8")).hexdigest()
+    return h[:8]
+
+
+def new_run_id(run: Dict[str, Any], id_parts: List[str]) -> str:
+    """'<started date>-<id parts>-<run hash>'."""
+    date = (run["started"] or now())[:10]
+    return "-".join([date, *map(slug, id_parts), run_hash(run)])[:128]
+
+
 def run_doc(
     *,
     run_id: Optional[str],
     data_set: str,
+    scenario: str,
+    session: Optional[str],
     build: Dict[str, Any],
     harness_: Dict[str, Any],
-    config: Tuple[Optional[str], Any],
+    configs: Dict[str, Dict[str, Any]],
     facts: Dict[str, Any],
     cells_: List[Dict[str, Any]],
     reproduce: str,
@@ -900,11 +923,14 @@ def run_doc(
     id_parts: List[str] = (),
     key_names: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """A vpb-result run file. run_id None: '<started date>-<id parts>-<fingerprint hash prefix>'. key_names: the
-    config's declaration of the key names it writes itself (keynames.declaration)."""
+    """A vpb-result run file. facts["server_config"] is the settings every cell shares; each cell carries its
+    config's id in configs and its own other settings. run_id None: new_run_id(id_parts). key_names: the config's
+    declaration of the key names it writes itself (keynames.declaration)."""
     run = {
         "id": run_id,
         "data_set": data_set,
+        "scenario": scenario,
+        "session": session,
         "started": started,
         "finished": finished,
         "build": {
@@ -915,21 +941,100 @@ def run_doc(
             "version": facts["build_info"].get("version"),
             "source_date_epoch": facts["build_info"].get("source_date_epoch"),
         },
-        "harness": {
-            "repo": harness_["repo"],
-            "sha": harness_["sha"],
-            "config": config[0],
-            "config_inline": config[1],
-        },
+        "harness": {"repo": harness_["repo"], "sha": harness_["sha"]},
+        "configs": configs,
         "fingerprint": fingerprint_of(facts),
         "reproduce": reproduce,
         "key_names": keynames.declaration(key_names),
     }
     doc = schema.finish({"schema": schema.SCHEMA, "run": run, "cells": cells_})
     if run_id is None:
-        date = (started or now())[:10]
-        h = doc["run"]["fingerprint"]["hash"][:8]
-        doc["run"]["id"] = "-".join([date, *map(slug, id_parts), h])[:128]
+        doc["run"]["id"] = new_run_id(doc["run"], id_parts)
+    return doc
+
+
+# ---------------------------------------------------------------- one run from several writes
+CONFIG_ARG = re.compile(r"--config (\S+)")
+
+
+def merge_reproduce(a: Optional[str], b: Optional[str]) -> Optional[str]:
+    """One command for two writes of a run: the same command once; two that differ only in --config, with both
+    configs; else each command on its own line."""
+    if not a or not b or a == b:
+        return a or b
+    ma, mb = CONFIG_ARG.search(a), CONFIG_ARG.search(b)
+    if (
+        ma
+        and mb
+        and CONFIG_ARG.sub("--config ?", a, 1) == CONFIG_ARG.sub("--config ?", b, 1)
+    ):
+        names = ",".join(dict.fromkeys(ma.group(1).split(",") + mb.group(1).split(",")))
+        return CONFIG_ARG.sub(lambda _: f"--config {names}", a, 1)
+    return a if b in a.split("\n") else f"{a}\n{b}"
+
+
+def merge_key_names(a: Optional[Dict[str, Any]], b: Optional[Dict[str, Any]]):
+    """The key names two writes of a run declare: every prefix of either, at the first's index width."""
+    if not a or not b or a == b:
+        return a or b
+    if a.get("index_digits") != b.get("index_digits"):
+        logging.warning(
+            f"key_names index widths differ: {a} and {b}, keeping the first"
+        )
+    return dict(a, prefixes=list(dict.fromkeys(a["prefixes"] + b["prefixes"])))
+
+
+def group_key(run: Dict[str, Any]) -> str:
+    """What makes two writes one run: the data set, the session and every fingerprint field but the server
+    settings, which split between the run and its cells."""
+    f = fingerprint.fields(run)
+    f.pop("server_config")
+    return fingerprint.canonical(
+        {"fields": f, "session": run["session"], "data_set": run["data_set"]}
+    )
+
+
+def regroup(docs: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """One run file of several writes of one run (group_key): every cell once, the reps of a cell in more than one
+    joined, the run's server settings the ones every cell has with one value and each cell's own the rest. One
+    write keeps its id, several take new_run_id."""
+    docs = sorted(docs, key=lambda d: d["run"]["started"] or "")
+    if len({group_key(d["run"]) for d in docs}) != 1:
+        raise ValueError("regroup: the writes are not of one run")
+    seen: Dict[str, str] = {}
+    for d in docs:
+        for c in d["cells"]:
+            if seen.setdefault(c["id"], c["config"]) != c["config"]:
+                raise ValueError(f"regroup: cell {c['id']} ran under two configs")
+    merged: List[Dict[str, Any]] = []
+    for d in docs:
+        shared = d["run"]["fingerprint"]["server_config"]
+        own = copy.deepcopy(d["cells"])
+        for c in own:
+            c["server_config"] = (
+                None
+                if shared is None and not c["server_config"]
+                else {**(shared or {}), **c["server_config"]}
+            )
+        merged = cells.merge_cells(merged, own)
+    shared, own = cells.split_server_config([c["server_config"] for c in merged])
+    for c, o in zip(merged, own):
+        c["server_config"] = o
+    run = copy.deepcopy(docs[0]["run"])
+    for d in docs[1:]:
+        r = d["run"]
+        run["configs"].update(r["configs"])
+        run["reproduce"] = merge_reproduce(run["reproduce"], r["reproduce"])
+        run["key_names"] = merge_key_names(run["key_names"], r["key_names"])
+    times = [d["run"]["started"] for d in docs if d["run"]["started"]]
+    ends = [d["run"]["finished"] for d in docs if d["run"]["finished"]]
+    run["started"] = min(times) if times else None
+    run["finished"] = max(ends) if ends else None
+    run["fingerprint"]["server_config"] = shared
+    doc = schema.finish({"schema": schema.SCHEMA, "run": run, "cells": merged})
+    if len(docs) > 1:
+        b = run["build"]
+        doc["run"]["id"] = new_run_id(run, [run["scenario"], b["ref"], b["sha"][:9]])
     return doc
 
 
@@ -982,19 +1087,25 @@ def rewrite(
     build = dict(r["build"])
     if not build.get("time") and entry:
         build["time"] = entry["time"]
-    fam = cells_[0]["family"] if cells_ else "run"
     return run_doc(
         run_id=None,
         data_set=r["data_set"],
+        scenario=r["scenario"],
+        session=r["session"],
         build=build,
         harness_=r["harness"],
-        config=(r["harness"]["config"], r["harness"]["config_inline"]),
+        configs=r["configs"],
         facts=facts,
         cells_=cells_,
         reproduce=r["reproduce"],
         started=r["started"],
         finished=r["finished"],
-        id_parts=[fam, *([name] if name else []), build["ref"], build["sha"][:9]],
+        id_parts=[
+            r["scenario"],
+            *([name] if name else []),
+            build["ref"],
+            build["sha"][:9],
+        ],
         key_names=key_names if key_names is not None else r.get("key_names"),
     )
 
@@ -1148,10 +1259,26 @@ def _cell(cfg, inv) -> Dict[str, Any]:
     }
 
 
+def keyspace(cfg: Dict[str, Any], sc: Dict[str, Any]) -> Optional[int]:
+    """The keys a scenario's cell works on: its keyspacelen, else the config's one keyspacelen, else for a set
+    matrix its shape's population; None when the config does not say."""
+    v = sc.get("keyspacelen")
+    if v is None:
+        ks = cfg.get("keyspacelen")
+        v = ks[0] if isinstance(ks, list) and len(ks) == 1 else ks
+    if v is None and "set_matrix" in cfg:
+        shape = (cfg["set_matrix"].get("shapes") or {}).get(
+            str(sc.get("id", "")).split(".")[0]
+        ) or {}
+        v = shape.get("population")
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
 def benchmark_cells(
-    cfg: Dict[str, Any], invocations: List[Dict[str, Any]]
+    cfg: Dict[str, Any], invocations: List[Dict[str, Any]], config_id: str
 ) -> List[Dict[str, Any]]:
-    """The cells of benchmark.py invocations of one run.
+    """The cells of benchmark.py invocations of one run, each with config_id, its config's id in the run's
+    configs, and no settings of its own (one write reads the server's settings once).
 
     invocations: one per scenario run, ``{"scenario", "group", "rows", "time", "pair", "rep"}``, with the metric
     rows it wrote to metrics.json. Reps of a cell are numbered in order unless an invocation gives its own.
@@ -1169,6 +1296,9 @@ def benchmark_cells(
             inv["rows"] if inv["scenario"].get("type") == "mixed" else inv["rows"][:1]
         )
         cell["clients"] = sum(int(r.get("clients") or 0) for r in rows)
+        cell.update(
+            keyspace=keyspace(cfg, inv["scenario"]), config=config_id, server_config={}
+        )
         c = out.setdefault(cell["id"], dict(cell, metrics={}, reps=[], missing=None))
         n = inv.get("rep") or len(c["reps"]) + 1
         c["reps"].append(
@@ -1208,32 +1338,30 @@ def benchmark_run(
     rerun: str = "",
     run_id: Optional[str] = None,
     reproduce: Optional[str] = None,
+    session: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """The run file of benchmark.py invocations of one build on one setup (one fingerprint). facts:
-    ``server_host``, ``client_host``, ``server_cpus``, ``client_cpus``, ``build_info``, ``server_config``,
-    ``load_generator``, ``network_path``, ``io_threads``. reproduce replaces the benchmark.py command line
-    (scenario.py runs give their own)."""
+    """The run file of benchmark.py invocations of one build on one setup in one session (session: when the
+    harness sitting started; write_run joins the writes of one session). facts: ``server_host``,
+    ``client_host``, ``server_cpus``, ``client_cpus``, ``build_info``, ``server_config``, ``load_generator``,
+    ``network_path``, ``io_threads``. reproduce replaces the benchmark.py command line (scenario.py runs give
+    their own)."""
     h = harness()
     times = [i["time"] for i in invocations if i.get("time")]
+    cid, entry = config_entry(config)
     return run_doc(
         run_id=run_id,
         data_set=data_set,
+        scenario=family(cfg),
+        session=session,
         build=build,
         harness_=h,
-        config=config,
+        configs={cid: entry},
         facts=facts,
-        cells_=benchmark_cells(cfg, invocations),
+        cells_=benchmark_cells(cfg, invocations, cid),
         reproduce=reproduce or benchmark_reproduce(h, build, config, rerun),
         started=min(times) if times else None,
         finished=now(),
-        # scenario.py runs one file per config of a family, so a one-group config names the file too
-        id_parts=[family(cfg)]
-        + (
-            [cfg["scenario_model"]["config"]]
-            if (cfg.get("scenario_model") or {}).get("cell")
-            else []
-        )
-        + [build["ref"], build["sha"][:9]],
+        id_parts=[family(cfg), build["ref"], build["sha"][:9]],
         key_names=cfg.get("key_names"),
     )
 
@@ -1283,8 +1411,9 @@ def matrix_runs(
     client_cpus: Optional[str],
     network: str,
 ) -> List[Dict[str, Any]]:
-    """The run files of a matrix run: one per build and fingerprint. A cell's io-threads, server mode and
-    settings, generator and TLS are run-level facts, so cells that differ in them are in different runs.
+    """The run files of a matrix run, one session: one per build and setup. A cell's io-threads, generator and
+    TLS are run-level facts, so cells that differ in them are in different runs; the server settings a run's cells
+    do not all share are each cell's own.
 
     manifest["vpb_hosts"] holds the server's and each generator host's facts (preflight), and each rep row its
     server's build and CONFIG GET (run_rep). Reps of one cell made in the same rotation share a pair id.
@@ -1299,6 +1428,8 @@ def matrix_runs(
     client_host = merge_hosts(gens) if gens else dict.fromkeys(HOST_KEYS)
     # every cell's definition is in the run file, so a window run names its scenario, not its configs or set
     config = harness_config(cfg, f"scenarios/{cfg['scenario_model']['scenario']}")
+    config_id, config_doc = config_entry(config)
+    session = min((r["timestamp"] for r in rows if r.get("timestamp")), default=None)
     versions = {
         "memtier": manifest.get("memtier") or None,
         "valkey-benchmark": manifest.get("valkey_benchmark") or None,
@@ -1332,7 +1463,14 @@ def matrix_runs(
             "network_path": network + (", TLS" if tls and "TLS" not in network else ""),
             "io_threads": int(spec["io_threads"]),
         }
-        cell = dict(_matrix_cell(spec, fam), metrics={}, missing=None)
+        cell = dict(
+            _matrix_cell(spec, fam),
+            keyspace=spec["point"].get("keys"),
+            config=config_id,
+            server_config=conf,
+            metrics={},
+            missing=None,
+        )
         cell["reps"] = [
             cells.rep(
                 r["run"],
@@ -1355,7 +1493,10 @@ def matrix_runs(
             )
             for r in sorted(reps, key=lambda r: r["run"])
         ]
-        key = (label, json.dumps(fingerprint_of(facts), sort_keys=True))
+        key = (
+            label,
+            json.dumps(dict(fingerprint_of(facts), server_config=None), sort_keys=True),
+        )
         g = runs.setdefault(
             key,
             {
@@ -1372,6 +1513,12 @@ def matrix_runs(
     out = []
     sm = cfg["scenario_model"]
     for g in runs.values():
+        shared, own = cells.split_server_config(
+            [c["server_config"] for c in g["cells"]]
+        )
+        for c, o in zip(g["cells"], own):
+            c["server_config"] = o
+        g["facts"] = dict(g["facts"], server_config=shared)
         reproduce = (
             f"git clone https://github.com/{h['repo']} vpb && cd vpb && git checkout {h['sha'] or '<harness commit>'}"
             f" && git clone https://github.com/{repo} ../valkey && git -C ../valkey checkout {g['sha']}"
@@ -1385,6 +1532,8 @@ def matrix_runs(
             run_doc(
                 run_id=None,
                 data_set=data_set,
+                scenario=fam,
+                session=session,
                 build={
                     "repo": repo,
                     "ref": g["label"],
@@ -1392,7 +1541,7 @@ def matrix_runs(
                     "time": g["time"],
                 },
                 harness_=h,
-                config=config,
+                configs={config_id: config_doc},
                 facts=g["facts"],
                 cells_=g["cells"],
                 reproduce=reproduce,
@@ -1434,35 +1583,33 @@ def _dump(path: Path, doc: Dict[str, Any]) -> None:
 
 
 def write_run(results_dir: Path, doc: Dict[str, Any], merge: bool = True) -> Path:
-    """Write a run file to results_dir/vpb-runs/<run id>.json. With merge, a file there with the same
-    fingerprint is the same run: the new reps join its cells. Problems are logged, never raised: the run's
-    metrics.json stands either way."""
+    """Write a run file to results_dir/vpb-runs/<run id>.json. With merge, a file there of the same run (the same
+    data set, session and setup: group_key) takes the new cells and reps (regroup), under the id the joined run
+    takes. Problems are logged, never raised: the run's metrics.json stands either way.
+    """
     folder = Path(results_dir) / RUNS_DIR
+    old_path = None
     if merge and folder.is_dir():
+        key = group_key(doc["run"])
         for f in sorted(folder.glob("*.json")):
             try:
                 old = json.loads(f.read_text(encoding="utf-8"))
             except ValueError:
                 continue
-            if not schema.is_run_doc(old):
+            if not schema.is_run_doc(old) or schema.check_doc(old, str(f)):
                 continue
-            cells.with_reps(old)
-            if old["run"]["fingerprint"]["hash"] != doc["run"]["fingerprint"]["hash"]:
+            if group_key(old["run"]) != key:
                 continue
-            run = dict(doc["run"], id=old["run"]["id"])
-            times = [t for t in (old["run"]["started"], doc["run"]["started"]) if t]
-            run["started"] = min(times) if times else None
-            ends = [t for t in (old["run"]["finished"], doc["run"]["finished"]) if t]
-            run["finished"] = max(ends) if ends else None
-            merged = {
-                "schema": schema.SCHEMA,
-                "run": run,
-                "cells": cells.merge_cells(old["cells"], doc["cells"]),
-            }
-            doc = schema.finish(merged)
+            try:
+                doc, old_path = regroup([old, doc]), f
+            except ValueError as e:  # a cell id under another config: its own run file
+                logging.warning(f"vpb-result: {e}, written apart")
+                doc["run"]["id"] = f"{doc['run']['id']}-{doc['cells'][0]['config'][:6]}"
             break
     path = folder / f"{doc['run']['id']}.json"
     _dump(path, doc)
+    if old_path is not None and old_path != path:
+        old_path.unlink()
     _check(path, doc)
     logging.info(f"Wrote run {doc['run']['id']} ({len(doc['cells'])} cells) to {path}")
     return path

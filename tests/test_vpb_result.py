@@ -152,10 +152,12 @@ def test_every_scenario_config_writes_one_run_with_every_fact(name, tmp_path):
     for cfg in load(name):
         doc, invs = emit(name, cfg)
         assert doc["schema"] == "vpb-result" and schema.check_doc(doc, name) == []
-        # the config is named by its path in the harness, so the inline copy is the only null
-        assert nulls(doc["run"]) == ["config_inline"]
+        assert nulls(doc["run"]) == []
+        # the config is named by its path in the harness, with no inline copy; every cell names it
         s, _, c = name.partition("/")
-        assert doc["run"]["harness"]["config"] == f"scenarios/{s}/configs/{c}.json"
+        ((key, conf),) = doc["run"]["configs"].items()
+        assert conf == {"path": f"scenarios/{s}/configs/{c}.json", "inline": None}
+        assert {x["config"] for x in doc["cells"]} == {key}
         f = vpb_result.write_run(tmp_path / name, doc, merge=False)
         assert f.parent.name == "vpb-runs" and f.name == doc["run"]["id"] + ".json"
         assert list(idscan.scan(f)) == []
@@ -180,7 +182,7 @@ def test_a_fact_the_host_cannot_report_is_null():
     facts["build_info"]["args"] = None
     doc, _ = emit("sampler-smoke.json", cfg, facts)
     assert schema.check_doc(doc, "x") == []
-    assert nulls(doc["run"]) == ["build_args", "config_inline", "cpu_microcode"]
+    assert nulls(doc["run"]) == ["build_args", "cpu_microcode"]
 
 
 def test_set_scenarios_keep_shape_mix_and_server_throughput():
@@ -258,17 +260,6 @@ def test_write_joins_a_later_invocation_of_the_same_run(tmp_path):
     merged = json.loads(p1.read_text())
     assert schema.check_doc(merged, "merged") == []
     assert all([r["rep"] for r in c["reps"]] == [1, 2] for c in merged["cells"])
-    # a file written before the rename names a cell's reps "runs": the new reps join them under "reps"
-    old = json.loads(p1.read_text())
-    old["cells"] = [
-        {("runs" if k == "reps" else k): v for k, v in c.items()} for c in old["cells"]
-    ]
-    p1.write_text(json.dumps(old))
-    again = json.loads(vpb_result.write_run(tmp_path, copy.deepcopy(doc)).read_text())
-    assert schema.check_doc(again, "again") == [] and '"runs"' not in json.dumps(
-        again["cells"]
-    )
-    assert all([r["rep"] for r in c["reps"]] == [1, 2, 3] for c in again["cells"])
     other = copy.deepcopy(FACTS)
     other["io_threads"] = 8  # another setup: another run, another file
     p3 = vpb_result.write_run(tmp_path, emit("sampler-smoke.json", cfg, other)[0])
@@ -303,7 +294,7 @@ def test_matrix_run_writes_one_file_per_build_and_fingerprint():
     assert sorted(d["run"]["build"]["ref"] for d in docs) == ["candidate", "unstable"]
     for d in docs:
         assert schema.check_doc(d, d["run"]["id"]) == []
-        assert nulls(d["run"]) == ["config_inline"]
+        assert nulls(d["run"]) == []
         assert len(d["cells"]) == len(cells_)
     d = next(x for x in docs if x["run"]["build"]["ref"] == "candidate")
     c = next(x for x in d["cells"] if x["id"] == "iot4-p1-hget")
@@ -975,8 +966,7 @@ def test_a_config_declares_its_key_names_and_the_run_file_records_them(tmp_path)
 def test_rewrite_adds_a_configs_key_names_and_keeps_the_run_id(tmp_path):
     cfg = load("write-read/sampler-smoke")[0]
     doc, _ = emit("sampler-smoke.json", cfg)
-    del doc["run"]["key_names"]  # a file written before run files carried it
-    assert schema.check_doc(doc, "x") == []
+    assert doc["run"]["key_names"] is None and schema.check_doc(doc, "x") == []
     f = vpb_result.write_run(tmp_path / "in", doc)
     conf = tmp_path / "config.json"
     conf.write_text(json.dumps([dict(cfg, key_names={"prefixes": ["g:", "t:"]})]))
@@ -1033,3 +1023,73 @@ def test_a_rep_carries_its_per_second_series_and_check_reads_it():
     ]:
         rep["series"] = bad
         assert any(why in e for e in schema.check_doc(doc, "x")), why
+
+
+def session_doc(name, maxmemory, session="2026-12-01T21:00:00+00:00"):
+    """A scenario.py leg's run file: one config of mixed-rw in one session, its server at a maxmemory."""
+    cfg = load(f"mixed-rw/{name}")[0]
+    f = copy.deepcopy(FACTS)
+    f["server_config"] = dict(f["server_config"], maxmemory=maxmemory)
+    doc = vpb_result.benchmark_run(
+        cfg,
+        invocations(cfg),
+        data_set="community",
+        build=BUILD,
+        config=vpb_result.harness_config(cfg, cfg["scenario_model"]["path"]),
+        facts=f,
+        session=session,
+    )
+    return doc
+
+
+def test_one_session_on_one_build_is_one_run(tmp_path):
+    a, b = session_doc("zipf80", "0"), session_doc("zipf80-tiering", "1073741824")
+    vpb_result.write_run(tmp_path, a)
+    p = vpb_result.write_run(tmp_path, b)
+    (only,) = (tmp_path / "vpb-runs").glob("*.json")
+    doc = json.loads(only.read_text())
+    assert p == only and schema.check_doc(doc, "joined") == []
+    # the run holds both configs' cells; what they share is the run's, maxmemory each cell's own
+    assert {c["id"] for c in doc["cells"]} == {"zipf80", "zipf80-tiering"}
+    assert len(doc["run"]["configs"]) == 2
+    assert "maxmemory" not in doc["run"]["fingerprint"]["server_config"]
+    assert doc["run"]["fingerprint"]["server_config"]["io-threads"] == "4"
+    assert {c["id"]: c["server_config"] for c in doc["cells"]} == {
+        "zipf80": {"maxmemory": "0"},
+        "zipf80-tiering": {"maxmemory": "1073741824"},
+    }
+    # one command reruns both configs
+    assert (
+        "--config scenarios/mixed-rw/configs/zipf80.json,scenarios/mixed-rw/configs/zipf80-tiering.json"
+        in doc["run"]["reproduce"]
+    )
+    # another session is another run
+    vpb_result.write_run(
+        tmp_path, session_doc("zipf80", "0", "2026-12-02T09:00:00+00:00")
+    )
+    assert len(list((tmp_path / "vpb-runs").glob("*.json"))) == 2
+
+
+def test_a_cell_id_under_another_config_is_written_apart(tmp_path):
+    a = session_doc("zipf80", "0")
+    b = copy.deepcopy(a)
+    ((key, conf),) = b["run"]["configs"].items()
+    conf = {"path": None, "inline": {"other": 1}}
+    k2 = cells.config_key(conf)
+    b["run"]["configs"] = {k2: conf}
+    for c in b["cells"]:
+        c["config"] = k2
+    schema.finish(b)
+    vpb_result.write_run(tmp_path, a)
+    vpb_result.write_run(tmp_path, b)
+    docs = [json.loads(f.read_text()) for f in (tmp_path / "vpb-runs").glob("*.json")]
+    assert len(docs) == 2 and all(schema.check_doc(d, "x") == [] for d in docs)
+
+
+def test_merge_reproduce_joins_configs():
+    a = "python scenario.py --scenario mixed-rw --config zipf80 --build u=../v"
+    b = "python scenario.py --scenario mixed-rw --config unif80 --build u=../v"
+    assert vpb_result.merge_reproduce(a, b) == a.replace("zipf80", "zipf80,unif80")
+    assert vpb_result.merge_reproduce(a, a) == a
+    c = "python other.py"
+    assert vpb_result.merge_reproduce(a, c) == f"{a}\n{c}"

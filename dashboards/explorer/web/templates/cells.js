@@ -9,7 +9,9 @@ let lastHash = "";
 const POS = ["repo", "branch", "s", "cell"];
 function parseHash(hash) {
   const q = new URLSearchParams(hash.replace(/^#/, ""));
-  const cells = [...new Set(q.getAll("c").filter((k) => k.includes("/")))];
+  // a cell of a run joined into another is that cell of the run it joined
+  const moved = (k) => { const [rid, cid] = splitKey(k), m = !entry(rid) && DATA.redirects[rid]; return m ? cellKey(m.run, cid) : k; };
+  const cells = [...new Set(q.getAll("c").filter((k) => k.includes("/")).map(moved))];
   const pos = Object.fromEntries(POS.map((k) => [k, q.get(k)]).filter(([, v]) => v));
   return { cells, pos: Object.keys(pos).length ? pos : startPos(cells), off: new Set((q.get("off") || "").split(",").filter(Boolean)),
     hide: new Set(q.getAll("hide").filter((k) => cells.includes(k))) };

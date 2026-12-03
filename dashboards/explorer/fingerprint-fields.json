@@ -1,6 +1,6 @@
 {
- "schema": "vpb-fingerprint-fields/3",
- "version": 5,
+ "schema": "vpb-fingerprint-fields/4",
+ "version": 6,
  "result_schema": "vpb-result",
  "fields": [
   {
@@ -34,14 +34,9 @@
    "path": "fingerprint.build.binary_sha256"
   },
   {
-   "field": "config",
+   "field": "scenario",
    "group": "scenario",
-   "path": "harness.config"
-  },
-  {
-   "field": "config_inline",
-   "group": "scenario",
-   "path": "harness.config_inline"
+   "path": "scenario"
   },
   {
    "field": "server_config",
@@ -202,6 +197,11 @@
    "field": "client_kernel_runtime_settings",
    "group": "client host",
    "path": "fingerprint.client.kernel_runtime_settings"
+  },
+  {
+   "field": "harness_commit",
+   "group": "harness",
+   "path": "harness.sha"
   }
  ]
 }

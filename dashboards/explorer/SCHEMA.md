@@ -4,22 +4,26 @@
 |---|---|
 | rep | One measurement of a cell. |
 | cell | One config of a scenario (`mixed-rw` `zipf80-v5120-tiering`) on given hardware, branch and commit, with its reps. |
-| run | The cells run for a scenario on the same hardware, branch, commit and session. |
-| run file | The runs of one fingerprint: one build on one host setup with one config. |
+| run | The cells run for a scenario on the same hardware, branch, commit and session. One file. |
+| session | One sitting of the harness: a `scenario.py` or `benchmark.py` invocation, or a matrix run. |
 
-A run file usually holds one run. A file whose config runs several scenarios
-holds one run per scenario, and a later session with the same fingerprint adds
-its reps to the file, its pair ids telling the sessions apart. In a same-host
-A/B the two builds are two runs, two files, whose reps share pair ids.
-`vpb_result.py` writes them, `<results>/<commit or run name>/vpb-runs/<run id>.json`.
+One file per run. What every cell of the run shares is the run's: the build, the
+hosts, the load generator, network path, pinning, io-threads, the harness commit,
+the scenario and the server settings every cell has with one value. What a cell
+has of its own is the cell's: its scenario config, its other server settings, its
+keyspace, value size and clients. In a same-host A/B the two builds are two runs,
+two files, whose reps share pair ids. `vpb_result.py` writes them,
+`<results>/<commit or build label>/vpb-runs/<run id>.json`; each write of a
+session joins the run file of its build there.
 
 ```json
 {
   "schema": "vpb-result",
   "run": {
-    "id": "...", "data_set": "...", "started": "...", "finished": "...",
+    "id": "...", "data_set": "...", "scenario": "mixed-rw", "session": "...", "started": "...", "finished": "...",
     "build": {"repo": "...", "ref": "...", "sha": "...", "time": "...", "version": "...", "source_date_epoch": 0},
-    "harness": {"repo": "...", "sha": "...", "config": "...", "config_inline": null},
+    "harness": {"repo": "...", "sha": "..."},
+    "configs": {"<config id>": {"path": "scenarios/mixed-rw/configs/zipf80.json", "inline": null}},
     "fingerprint": {"hash": "...", "build": {}, "server": {}, "client": {}, "server_config": {},
                     "load_generator": "...", "network_path": "...", "pinning": "...", "io_threads": 4, "cores": 4},
     "reproduce": "<one command>",
@@ -28,7 +32,8 @@ A/B the two builds are two runs, two files, whose reps share pair ids.
   "cells": [
     {"id": "...", "family": "...", "command": "...", "command_line": "...",
      "shape": {"type": "...", "encoding": null, "size": 16, "size_unit": "B"}, "mix": "none",
-     "pipeline": 1, "clients": 50,
+     "pipeline": 1, "clients": 50, "keyspace": 4000000, "config": "<config id>",
+     "server_config": {"maxmemory": "1072693248"},
      "metrics": {"server_ops": {"median": 0, "min": 0, "max": 0, "cv": 0}},
      "reps": [{"rep": 1, "pair": "u3r1", "t": "...", "ok": true, "server_ops": 0, "p50_ms": 0}],
      "missing": null}
@@ -36,14 +41,15 @@ A/B the two builds are two runs, two files, whose reps share pair ids.
 }
 ```
 
-A field the run could not read is null. Run-level facts (build, harness,
-hardware, io-threads) are only in `run`, never in a cell.
+A field the run could not read is null.
 
 ## Run
 
 | Field | Meaning |
 |---|---|
-| `id` | Lowercase id, unique in a results repository; the file is `<id>.json`. |
+| `id` | Lowercase id, unique in a results repository; the file is `<id>.json`. Written as `<started date>-<scenario>-<ref>-<commit, 9 hex>-<8 hex of the fingerprint hash and the session>`. |
+| `scenario` | The scenario every cell ran (each cell's `family`). |
+| `session` | When the session that ran the run started (ISO 8601), or null. |
 | `data_set` | `official-ci`, `curated:<owner>`, `community`, `fork:<owner>/<repo>` (`--data-set`), or a published data set: `lineage-<lineage>-<node>-<screen\|certify>-<date>`, `pr-<repo>-<number>-<date>`, `version-matrix-<span>-<date>` or `baseline-<scenario>-<label>-<date>` (`publish --dataset`). |
 | `started`, `finished` | ISO 8601 times of the first and last rep. |
 | `build.repo`, `build.ref`, `build.sha` | `owner/name`, the branch or tag, the 40-hex commit. |
@@ -51,11 +57,11 @@ hardware, io-threads) are only in `run`, never in a cell.
 | `build.version` | Server version from `INFO server`. |
 | `build.source_date_epoch` | The `SOURCE_DATE_EPOCH` the build was made with, from VPB's build stamp: the commit's committer time in Unix seconds. With it, and the checkout's path mapped out of the debug info, builds of one commit with one toolchain have one sha256 in any directory on any host. Null for a build VPB did not make. |
 | `harness.repo`, `harness.sha` | The VPB checkout that ran. |
-| `harness.config`, `harness.config_inline` | The config's path in the harness repo, and the config itself when the path does not say it all (overrides, a generated config). |
+| `configs` | Every scenario config the cells ran, by id (12 hex of the sha256 of its canonical JSON): `path` in the harness repo, and `inline`, the config itself when the path does not say it all (overrides, a generated config). |
 | `fingerprint.hash` | The Benchmark Fingerprint (below). |
 | `fingerprint.build` | `settings` (allocator, bits, compiler, multiplexing, clock, git dirty flag from `INFO`), `args` (make arguments from VPB's build stamp), `binary_sha256`. |
 | `fingerprint.server`, `fingerprint.client` | Host facts of the server's host and the client's (several client hosts: a value they agree on, else their values joined). |
-| `fingerprint.server_config` | `CONFIG GET` of the performance settings and every setting the run set; secrets, paths and addresses are never asked for. |
+| `fingerprint.server_config` | The server settings every cell has with one value: `CONFIG GET` of the performance settings and every setting the run set; secrets, paths and addresses are never asked for. |
 | `fingerprint.load_generator` | The load generator's `--version`. |
 | `fingerprint.network_path` | `loopback`, `same host, non-loopback address` or `network, separate hosts`, with `, TLS` when on. |
 | `fingerprint.pinning` | CPUs the server and the client ran on. |
@@ -91,6 +97,9 @@ hardware, io-threads) are only in `run`, never in a cell.
 | `shape` | `type` (`string`, `set`, `hash`, `list`, `zset`, `stream`), `encoding` (expected server encoding without TTLs), `size` (bytes, or members per key), `size_unit` (`B` or `members`). |
 | `mix` | TTL or expiry mix: `none`, or the scenario's mix id (`10pct`, `exp_half`). |
 | `pipeline`, `clients` | Pipeline depth per connection and total client connections. |
+| `keyspace` | The keys the cell works on, from its config; null when the config does not say. |
+| `config` | The id of the cell's scenario config in `run.configs`. Two cells of one id compare only when they name the same config; a variant (`base`) is meant to differ from its base. |
+| `server_config` | The cell's server settings that not every cell of the run has with one value (`{}` when none). With `run.fingerprint.server_config` they are the cell's whole server config. |
 | `metrics` | Every metric a valid rep measured: `median`, `min`, `max` and `cv` of its valid reps. |
 | `reps` | Every rep: `rep` (1, 2, ...), `pair` (shared by the reps of builds made back to back on one host pair, else null: `matrix_runner.py` sets it per rotation, `benchmark.py` from `--pair-id`, `scenario.py` per ABA group as `<base>.<group>`), `t` (start time), `ok`, `why` when `ok` is false, each metric's value and, when the server was sampled (`per_second_sampling`), `series`. |
 | `missing` | Why no rep is valid; null when `metrics` has any. |
@@ -114,12 +123,13 @@ A file written before December 2026 names `reps` `runs`. `check`, `build`,
 
 ## Benchmark Fingerprint
 
-`fingerprint-fields.json` (`vpb-fingerprint-fields/3`, fingerprint v5)
-names every field and its path in `run`: the build, the config, the server
-settings, io-threads, load generator, network path, pinning, cores and every
-host fact of the server and the client. The hash is sha256 over the canonical
-JSON (keys sorted, no whitespace, UTF-8) of `{field: value}` over every field,
-null included. Two runs of one build with one fingerprint are one run.
+`fingerprint-fields.json` (`vpb-fingerprint-fields/4`, fingerprint v6)
+names every field and its path in `run`: the build, the scenario, the server
+settings every cell shares, io-threads, load generator, network path, pinning,
+cores, every host fact of the server and the client, and the harness commit. The
+hash is sha256 over the canonical JSON (keys sorted, no whitespace, UTF-8) of
+`{field: value}` over every field, null included. Two sessions on one
+fingerprint are two runs; their ids differ in the 8 hex the session adds.
 
 ## Results repository
 
@@ -127,6 +137,7 @@ null included. Two runs of one build with one fingerprint are one run.
 |---|---|
 | `data/<data set directory>/<run id>.json` | One run. `official-ci/`, `curated/<owner>/`, `community/`, `fork/<owner>/<repo>/`, or the published data set's name. |
 | `metrics.json` | `{"schema": "vpb-metrics", "metrics": {<id>: {"name", "unit", "better", "bar"}}}`, every metric the runs use. |
+| `data/redirects.json` | `{"schema": "vpb-redirects", "runs": {<old run id>: {"run": <run id>, "cell": <cell id or null>}}}`: where each run id no longer published went when its files joined into one run (`scripts/convert_runs.py`), and for a one-cell file its cell. The pages open the run, and its cell. |
 
 | Metric | Name | Unit | Worse | Bar |
 |---|---|---|---|---|
@@ -146,6 +157,12 @@ null included. Two runs of one build with one fingerprint are one run.
 - Every metric is defined in `metrics.json` (`--metrics`); each cell's
   `metrics` summarize its valid reps; `missing` is set exactly when no metric
   was measured; rep numbers and cell ids do not repeat.
+- Every cell's `family` is `run.scenario` and its `config` an id in
+  `run.configs`, each config named by a cell and keyed by its own id;
+  `run.fingerprint.server_config` is exactly the settings every cell has with one
+  value, and no cell's `server_config` repeats one of them.
+- `data/redirects.json` names only ids no longer published, each pointing at a
+  published run and, when it names one, a cell of it.
 - With `--data-root`, the file is `data/<data set directory>/<run id>.json`
   and no two files hold one run id.
 - No key (outside the harness config) names a host identifier: hostname, IP,

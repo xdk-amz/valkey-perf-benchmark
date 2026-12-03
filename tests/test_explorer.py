@@ -136,6 +136,7 @@ def test_fingerprint_hashes_every_field_of_the_spec_nulls_included():
         "build",
         "harness",
         "fingerprint",
+        "scenario",
     }
 
 
@@ -1347,6 +1348,7 @@ def test_a_single_run_link_to_a_republished_id_opens_it(tmp_path):
 def fork_only(tmp_path):
     """The PR run again, under a scenario only the fork's repository has."""
     d = renamed(load(PR), "2026-11-19-fork-only-set-member-ttl")
+    d["run"]["scenario"] = "fork only"
     for c in d["cells"]:
         c["family"] = "fork only"
     return write(tmp_path, schema.finish(d))[0]
@@ -1484,15 +1486,19 @@ def test_a_b_tables_mark_what_differs():
 def configured(doc, run_id, sha, name, big):
     """A run whose inline config names its data set, with a long value besides."""
     d = as_build(doc, run_id, sha, 1.0) if sha else renamed(doc, run_id)
-    d["run"]["harness"]["config_inline"] = {
-        "scenario_model": {"config": name},
-        "notes": big * 300,
+    entry = {
+        "path": None,
+        "inline": {"scenario_model": {"config": name}, "notes": big * 300},
     }
+    key = cells.config_key(entry)
+    d["run"]["configs"] = {key: entry}
+    for c in d["cells"]:
+        c["config"] = key
     return schema.finish(d)
 
 
 @node
-def test_rows_name_an_inline_config_by_its_short_key(tmp_path):
+def test_rows_name_a_cells_config_by_its_short_key(tmp_path):
     ci = load(CI1)
     sha = ci["run"]["build"]["sha"]
     # each build ran the same cells under two inline configs; the rows must tell them apart in a few words
@@ -1951,8 +1957,9 @@ def test_a_variant_cell_pairs_with_the_base_cell_of_another_build(tmp_path):
         {
             "k": "(async () => { const a = (await getRun('"
             + CI1_ID
-            + "')).run, b = (await getRun('b-on')).run;"
-            " const n = keySettingNames([a, b]); return [n, keySettings(a, n), keySettings(b, n)]; })()"
+            + "')), b = await getRun('b-on');"
+            " const sa = serverConfig(a.run, a.cells[0]), sb = serverConfig(b.run, b.cells[0]);"
+            " const n = keySettingNames([sa, sb]); return [n, keySettings(sa, n), keySettings(sb, n)]; })()"
         },
         *files,
     )["k"]
@@ -2073,3 +2080,83 @@ def test_compare_opens_a_cell_as_the_cells_over_time_view(tmp_path):
     assert (cell, off, hidden) == ("abcdef12", ["used_memory"], [f"ts-b/{ca}"])
     assert "&off=used_memory" in hsh and hide in hsh and stable
     assert "off=" not in got["closed"] and "hide=" not in got["closed"]
+
+# ---------- one run per session ----------
+def test_check_holds_a_run_to_what_its_cells_share():
+    good = load(CI1)
+    assert schema.check_doc(good, "ok") == []
+    bad = [
+        ("family 'x' is not run.scenario", lambda d: d["cells"][0].update(family="x")),
+        ("is not in run.configs", lambda d: d["cells"][0].update(config="0" * 12)),
+        (
+            "not exactly the settings every cell has",
+            lambda d: [c.update(server_config={"save": ""}) for c in d["cells"]],
+        ),
+        (
+            "is not its config's id",
+            lambda d: d["run"]["configs"].update(
+                {"f" * 12: {"path": "x", "inline": None}}
+            ),
+        ),
+    ]
+    for why, change in bad:
+        d = load(CI1)
+        change(d)
+        schema.finish(d)
+        assert any(why in e for e in schema.check_doc(d, "x")), why
+
+
+def test_redirects_name_published_runs_and_their_cells(tmp_path):
+    data = tmp_path / "data"
+    ci = load(CI1)
+    (data / "official-ci").mkdir(parents=True)
+    (data / "official-ci" / f"{CI1_ID}.json").write_text(json.dumps(ci))
+    cid = ci["cells"][0]["id"]
+    m = {
+        "schema": "vpb-redirects",
+        "runs": {
+            "2026-11-20-old-one-cell-6c11c7fb2-0000abcd": {"run": CI1_ID, "cell": cid}
+        },
+    }
+    (data / "redirects.json").write_text(json.dumps(m))
+    args = ["check", str(data), "--data-root", str(data)]
+    assert cli.main(args) == 0
+    m["runs"]["2026-11-20-gone-6c11c7fb2-0000abce"] = {
+        "run": "2026-11-20-nowhere",
+        "cell": None,
+    }
+    (data / "redirects.json").write_text(json.dumps(m))
+    assert cli.main(args) == 1
+    del m["runs"]["2026-11-20-gone-6c11c7fb2-0000abce"]
+    (data / "redirects.json").write_text(json.dumps(m))
+    out = tmp_path / "site"
+    assert cli.main(["build", str(data), "--out", str(out)]) == 0
+    manifest = json.loads((out / "data" / "manifest.json").read_text())
+    assert manifest["redirects"] == m["runs"]
+
+
+@node
+def test_a_link_to_a_joined_run_opens_its_cell_in_the_run_it_joined(tmp_path):
+    ci = load(CI1)
+    cid = ci["cells"][0]["id"]
+    old = "2026-11-20-ci-unstable-one-cell-6c11c7fb2-0000abcd"
+    moved = tmp_path / "redirects.json"
+    moved.write_text(
+        json.dumps(
+            {"schema": "vpb-redirects", "runs": {old: {"run": CI1_ID, "cell": cid}}}
+        )
+    )
+    got = harness(
+        "eval:cells",
+        {
+            "run": f"resolveRun('{old}')",
+            "cells": f"parseHash('#c={old}%2F{cid}').cells",
+        },
+        CI1,
+        moved,
+    )
+    assert got["run"]["id"] == CI1_ID and got["run"]["cell"] == cid
+    assert got["cells"] == [f"{CI1_ID}/{cid}"]
+    q = f"(() => {{ const s = parseHash('#s=continuous&run={old}&m=ops'); return [s.r, s.cell, fnv('{cid}')]; }})()"
+    one = harness("eval:single-run", {"x": q}, CI1, moved)["x"]
+    assert one[0] == CI1_ID and one[1] == one[2]
