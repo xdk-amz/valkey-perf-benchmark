@@ -51,6 +51,10 @@ SERIES_IDS = (
     "spilled_s",
     "fetched_s",
     "spilling_items",
+    # Promotion
+    "transient_promotions_s",
+    "promotion_clients_served_s",
+    "permanent_promotions_s",
     # CPU
     "host_cpu_user_pct",
     "host_cpu_sys_pct",

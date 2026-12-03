@@ -644,3 +644,58 @@ def test_series_reads_the_share_of_key_hits_external_storage_served():
     ] == [None, 25.0]
     # a build without the fetch counter reports no share
     assert "disk_hit_pct" not in series([_row(0, 0), _row(1, 10)])
+
+
+def test_series_takes_the_hit_share_from_the_counters_a_build_names_itself():
+    # the same reading under the names a promoting build uses, with the other pair reading differently
+    native = lambda served, hits: {
+        "completion_read_ok": str(served),
+        "dram_value_hits": str(hits),
+        **_hits(1000, 100),
+    }
+    s = series([_row(0, 0, **native(100, 1000)), _row(2, 0, **native(300, 1800))])
+    assert s["disk_hit_pct"] == [None, 25.0]  # 200 of the 800, not the other pair's 0
+
+
+def test_series_counts_the_spills_submitted_from_the_counter_a_build_keeps_itself():
+    submitted = lambda n: {"spill_submitted_count": str(n), **_spills(1000, 40)}
+    s = series([_row(0, 0, **submitted(500)), _row(2, 0, **submitted(1100))])
+    assert s["spill_submitted_s"] == [None, 300]  # 600 over the 2 s, not the pair's 0
+
+
+def test_series_rates_the_items_spilled_under_either_name_a_build_uses():
+    s = series(
+        [
+            _row(0, 0, spill_serialized_count="800"),
+            _row(2, 0, spill_serialized_count="1000"),
+        ]
+    )
+    assert s["spilled_s"] == [None, 100.0]
+
+
+# ---------- Promotion series ----------
+def _promotions(transient, clients, permanent):
+    return {
+        "total_transient_promotions": str(transient),
+        "transient_promotion_clients_served": str(clients),
+        "total_permanent_promotions": str(permanent),
+    }
+
+
+def test_series_rates_the_promotions_when_the_build_reports_them():
+    rows = [
+        _row(0, 0, **_promotions(1000, 2000, 10)),
+        _row(2, 0, **_promotions(1400, 2600, 30)),
+        _row(
+            3, 0, **_promotions(7, 9, 1)
+        ),  # the server restarted and its counters fell
+    ]
+    s = series(rows)
+    assert s["transient_promotions_s"] == [None, 200.0, None]
+    assert s["promotion_clients_served_s"] == [None, 300.0, None]
+    assert s["permanent_promotions_s"] == [None, 10.0, None]
+
+
+def test_series_leaves_out_the_promotion_series_of_a_build_that_does_not_promote():
+    s = series([_row(0, 0), _row(1, 100)])
+    assert [k for k in s if "promotion" in k] == []

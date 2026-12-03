@@ -19,6 +19,9 @@ const SERIES_DEFS = [
   { id: "spilled_s", group: "Tiering", name: "Items spilled to external storage", unit: "items/s" },
   { id: "fetched_s", group: "Tiering", name: "Items fetched from external storage", unit: "items/s" },
   { id: "spilling_items", group: "Tiering", name: "Items spilling now", unit: "items" },
+  { id: "transient_promotions_s", group: "Promotion", name: "Transient promotions", unit: "items/s" },
+  { id: "promotion_clients_served_s", group: "Promotion", name: "Clients a transient promotion served", unit: "clients/s" },
+  { id: "permanent_promotions_s", group: "Promotion", name: "Permanent promotions", unit: "items/s" },
   { id: "host_cpu_user_pct", group: "CPU", name: "Host CPU user", unit: "%" },
   { id: "host_cpu_sys_pct", group: "CPU", name: "Host CPU system", unit: "%" },
   { id: "valkey_cpu_user_pct", group: "CPU", name: "Server main thread CPU user", unit: "%" },
@@ -54,8 +57,8 @@ const SERIES_DEFS = [
 const SERIES_NOTE = "0 s is the start of the measured run; the populate and warmup before it are negative. A counter is "
   + "shown as its per-second rate, a gauge as it was read. Server command time is the time the server spent in each "
   + "command (LATENCY HISTOGRAM, interpolated in its power-of-2 buckets), not the client's latency. Values in memory are "
-  + "the keys whose value is not in external storage (INFO). Tiering, Throttle and Spill Pipeline need a build with "
-  + "external storage on.";
+  + "the keys whose value is not in external storage (INFO). Tiering, Throttle, Spill Pipeline and Promotion need a "
+  + "build with external storage on.";
 const PHASE_LABEL = { populate: "populate", after_populate: "after populate", warmup: "warmup", run: "run" };
 
 const hasSeries = (cell) => cell.reps.some((r) => r.series);

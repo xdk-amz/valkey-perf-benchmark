@@ -344,6 +344,14 @@ def _memory_series(info: Dict[str, Any], vals: Dict[str, List[Any]]) -> None:
     vals["mem_frag_ratio"].append(_number(info.get("mem_fragmentation_ratio")))
 
 
+# Items whose write to external storage finished. A build reports one of the two names, so spilled_s takes
+# whichever it has: the second is the field the data tiering dashboard charted as spills serialized.
+STORAGE_SPILLED = (
+    "ext_storage_total_num_items_spilled_to_storage",
+    "spill_serialized_count",
+)
+
+
 def _tiering_series(
     prev: Optional[Dict[str, Any]], info: Dict[str, Any], vals: Dict[str, List[Any]]
 ) -> None:
@@ -352,9 +360,8 @@ def _tiering_series(
     keyspace. A build without external storage reports none of these, so the series are left out.
     """
     secs = _interval_sec(info, prev)
-    vals["spilled_s"].append(
-        _rate(info, prev, "ext_storage_total_num_items_spilled_to_storage", secs)
-    )
+    spilled = next((f for f in STORAGE_SPILLED if f in info), STORAGE_SPILLED[0])
+    vals["spilled_s"].append(_rate(info, prev, spilled, secs))
     vals["fetched_s"].append(
         _rate(info, prev, "ext_storage_total_num_items_fetched_from_storage", secs)
     )
@@ -394,6 +401,12 @@ SPILL_SUBMITTED = (
     "ext_storage_total_num_items_spilled_to_storage",
     "ext_storage_num_items_spilling_to_storage",
 )
+# A build that counts the spills handed over itself; where it does, spill_submitted_s takes this one counter
+# instead of adding the two above.
+SPILL_SUBMITTED_COUNT = "spill_submitted_count"
+# The reads external storage served and the hits to compare them with, where a build counts the pair itself. Where
+# it does, disk_hit_pct is their share instead of the fetches over the keyspace hits.
+DISK_HIT_COUNTERS = ("completion_read_ok", "dram_value_hits")
 
 
 def _disk_series(
@@ -447,12 +460,18 @@ def _disk_series(
         if d and sum(d[k] for k in ios) > 0
         else None
     )
-    # the share of this interval's key hits that external storage served, from the two INFO counters
+    # the share of this interval's hits that external storage served, from the two INFO counters the build has
+    info = r["valkey_info"]
+    served, over = (
+        DISK_HIT_COUNTERS
+        if all(f in info for f in DISK_HIT_COUNTERS)
+        else (STORAGE_FETCHED, "keyspace_hits")
+    )
     from_storage = None
     try:
-        after, before = r["valkey_info"], prev["valkey_info"]
-        hits = int(after["keyspace_hits"]) - int(before["keyspace_hits"])
-        fetched = int(after[STORAGE_FETCHED]) - int(before[STORAGE_FETCHED])
+        before = prev["valkey_info"]
+        hits = int(info[over]) - int(before[over])
+        fetched = int(info[served]) - int(before[served])
         if hits > 0 and fetched >= 0:
             from_storage = sig(100 * fetched / hits)
     except (KeyError, TypeError, ValueError):
@@ -464,17 +483,20 @@ def _spill_series(
     vals: Dict[str, List[Any]], prev: Optional[Dict[str, Any]], r: Dict[str, Any]
 ) -> None:
     """Append the Spill Pipeline series of one row: the spills submitted per second, the mean size of a value
-    being spilled and the memory the spills in flight hold. The two gauges are read as they are. None where the
-    build reports no such field, and None for the rate on the first row or across a counter reset.
+    being spilled and the memory the spills in flight hold. The spills submitted come from the build's own
+    counter of them where it has one, else from the finished and the in-flight counters added. The two gauges are
+    read as they are. None where the build reports no such field, and None for the rate on the first row or
+    across a counter reset.
     """
     info = r["valkey_info"]
+    fields = (
+        (SPILL_SUBMITTED_COUNT,) if SPILL_SUBMITTED_COUNT in info else SPILL_SUBMITTED
+    )
     submitted = None
     try:
         before = prev["valkey_info"]
         secs = (int(info["server_time_usec"]) - int(before["server_time_usec"])) / 1e6
-        n = sum(int(info[f]) for f in SPILL_SUBMITTED) - sum(
-            int(before[f]) for f in SPILL_SUBMITTED
-        )
+        n = sum(int(info[f]) for f in fields) - sum(int(before[f]) for f in fields)
         if secs > 0 and n >= 0:
             submitted = round(n / secs)
     except (KeyError, TypeError, ValueError):
@@ -482,6 +504,27 @@ def _spill_series(
     vals["spill_submitted_s"].append(submitted)
     for k, f in SERIES_SPILL.items():
         vals[k].append(_number(info.get(f)))
+
+
+# The INFO counters the Promotion series rate, by series id. Only a build with promotion reports them, and it
+# names the last one total_permanent_promotions.
+SERIES_PROMOTION = {
+    "transient_promotions_s": "total_transient_promotions",
+    "promotion_clients_served_s": "transient_promotion_clients_served",
+    "permanent_promotions_s": "total_permanent_promotions",
+}
+
+
+def _promotion_series(
+    vals: Dict[str, List[Any]], info: Dict[str, Any], pinfo: Optional[Dict[str, Any]]
+) -> None:
+    """Append the Promotion section's readings of one tick: the values external storage promoted back into
+    memory for the read that wanted them, the clients such a promotion served, and the values promoted for good,
+    each per second. A build that reports none of the counters gives all-null series, which series() leaves out.
+    """
+    secs = _interval_sec(info, pinfo)
+    for key, field in SERIES_PROMOTION.items():
+        vals[key].append(_rate(info, pinfo, field, secs))
 
 
 # the commands the Latency (server) section times one by one, by series id
@@ -578,6 +621,7 @@ def series(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         _throttle_series(vals, r, prev)
         _memory_series(info, vals)
         _tiering_series(prev["valkey_info"] if prev is not None else None, info, vals)
+        _promotion_series(vals, info, prev["valkey_info"] if prev is not None else None)
         _disk_series(vals, prev, r)
         _spill_series(vals, prev, r)
         prev = r

@@ -115,7 +115,10 @@ A counter is recorded as its per-second rate over the two readings, a gauge as t
 the pages chart every series over time. `cells.py` `SERIES_IDS` lists the ids the run-file check
 accepts; `web/series.js` `SERIES_DEFS` holds the same ids with the section and unit the pages show.
 A series no reading of the run has is left out of the file, and a section whose series are all
-absent is not shown. Tiering, Throttle and Spill Pipeline need a build with external storage on.
+absent is not shown. Tiering, Throttle, Spill Pipeline and Promotion need a build with external storage on.
+
+Builds name some of the same readings differently. Where a series has two sources below, the sampler takes the
+first field the reading carries, so one series holds the same quantity whichever build wrote the run.
 
 ### Throughput
 
@@ -139,9 +142,22 @@ absent is not shown. Tiering, Throttle and Spill Pipeline need a build with exte
 |---|---|---|
 | `values_in_memory_pct` | % | Keys (`INFO keyspace`) whose value is not in external storage (`storage_engine_total_num_items`). |
 | `storage_bytes` | B | `storage_engine_allocated_db_size_bytes`: the values external storage holds. |
-| `spilled_s` | items/s | `ext_storage_total_num_items_spilled_to_storage`, rate. |
+| `spilled_s` | items/s | `ext_storage_total_num_items_spilled_to_storage`, or `spill_serialized_count` on a build that names it that, rate. |
 | `fetched_s` | items/s | `ext_storage_total_num_items_fetched_from_storage`, rate. |
 | `spilling_items` | items | `ext_storage_num_items_spilling_to_storage`: the spills in flight. |
+
+### Promotion
+
+A value external storage holds is promoted when a read brings it back into memory: transiently for
+that read, or permanently, so it stays. Only a build whose external storage promotes reports these
+counters, and the data tiering build `7d134bd82` reports none of them, so its runs have no
+Promotion section at all.
+
+| Series | Unit | From |
+|---|---|---|
+| `transient_promotions_s` | items/s | `total_transient_promotions`, rate. |
+| `promotion_clients_served_s` | clients/s | `transient_promotion_clients_served`, rate: the clients those promotions served, several of which one promotion can serve. |
+| `permanent_promotions_s` | items/s | `total_permanent_promotions`, rate. |
 
 ### CPU
 
@@ -172,7 +188,7 @@ absent for a reading whose device changed or whose counters went backwards.
 | `disk_util_pct` | % | Milliseconds the disk was busy over the interval, capped at 100. |
 | `disk_in_flight` | requests | Requests in flight at the reading. |
 | `disk_req_sz_kb` | KiB | Sectors read and written over the requests that completed. |
-| `disk_hit_pct` | % | `ext_storage_total_num_items_fetched_from_storage` over `keyspace_hits`, each the change between two readings: the share of key hits external storage served. From INFO, so a run whose server is on another machine has it. |
+| `disk_hit_pct` | % | `completion_read_ok` over `dram_value_hits` on a build that reports the pair, else `ext_storage_total_num_items_fetched_from_storage` over `keyspace_hits`, each the change between two readings: the share of hits external storage served. From INFO, so a run whose server is on another machine has it. |
 
 ### Throttle
 
@@ -188,12 +204,14 @@ absent for a reading whose device changed or whose counters went backwards.
 
 | Series | Unit | From |
 |---|---|---|
-| `spill_submitted_s` | items/s | `ext_storage_total_num_items_spilled_to_storage` and `ext_storage_num_items_spilling_to_storage` added, rate: the spills handed over, finished or still in flight. |
+| `spill_submitted_s` | items/s | `spill_submitted_count` on a build that counts the spills handed over itself, else `ext_storage_total_num_items_spilled_to_storage` and `ext_storage_num_items_spilling_to_storage` added, rate: the spills handed over, finished or still in flight. |
 | `spill_mean_bytes` | B | `ext_storage_spilling_mean_bytes`. |
 | `spill_inflight_bytes` | B | `ext_storage_spilling_bytes`: memory the spills in flight hold. |
 
 Spills serialized are `spilled_s` in Tiering: the build counts an item as spilled when its write to
-external storage finishes, so the two are one reading.
+external storage finishes, so `spill_serialized_count` and
+`ext_storage_total_num_items_spilled_to_storage` are one reading under two names and there is no
+separate series for them.
 
 ### Latency (server)
 
@@ -206,10 +224,9 @@ external storage finishes, so the two are one reading.
 
 | Section | Metric | Why |
 |---|---|---|
-| Tiering | completion read ok, dram value hits, kbc fetching block, flash admit writes | The first three are fields of a key-spilling branch of the data tiering build, not of the branch benchmarked: its `Ext_storage` and `Storage_engine` INFO sections hold no field of that meaning, and no branch reports flash admit writes. `disk_hit_pct` takes the fetches external storage served instead. |
-| Promotion | total transient promotions, transient promotion clients served, permanent promotions | No branch of the data tiering build reports a promotion counter, and the data tiering dashboard neither collects nor charts one, so the section has no source on either side. |
+| Tiering | kbc fetching block, flash admit writes | Fields of tiering branches other than the build benchmarked: `7d134bd82` reports neither, and its `Ext_storage` and `Storage_engine` INFO sections hold no field of that meaning. |
 | Throttle | throttle total throttled, as the framework counts it | `total_throttled_commands` counts every throttler, so `throttled_s` takes the external storage throttler's own counter instead. |
-| Latency (client) | client get latency, client set latency | The load generator reports one latency per rep, not a reading per second, and the data tiering dashboard charts that same per-rep summary. A cell's `p50_ms` and `p99_ms` metrics carry those figures. |
+| Latency (client) | client get latency, client set latency | No build reports a client latency per second. The load generator reports one latency per rep, which a cell's `p50_ms` and `p99_ms` metrics carry, and it suppresses its own per-interval line under `--csv`, which every run passes. A reading per second needs a `valkey-benchmark` change to print its per-interval histogram. |
 
 A file written before December 2026 names `reps` `runs`. `check`, `build`,
 `publish`, `vpb_result.py` and the pages read both and write `reps`.
