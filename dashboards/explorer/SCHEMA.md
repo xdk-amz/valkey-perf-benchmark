@@ -145,12 +145,15 @@ absent is not shown. Tiering, Throttle and Spill Pipeline need a build with exte
 
 ### CPU
 
+`host_cpu_user_pct`, `host_cpu_sys_pct` and `asio_cpu_pct` read `/proc` on the machine the sampler runs on, so a
+run whose server is on another host has the INFO series and not these three.
+
 | Series | Unit | From |
 |---|---|---|
 | `host_cpu_user_pct`, `host_cpu_sys_pct` | % | The `cpu` line of `/proc/stat` (`process_cpu.proc_stat`): the change in user and nice, and in system, over the change in user, nice, system and idle. |
 | `valkey_cpu_user_pct`, `valkey_cpu_sys_pct` | % | `used_cpu_user_main_thread`, `used_cpu_sys_main_thread`: the change in seconds over the seconds between the readings. |
 | `valkey_cpu_total_pct` | % | The two above added. |
-| `asio_cpu_pct` | % | `process_cpu.threads`, the server threads whose `comm` starts `fc_io` (the storage engine's IO threads): the change in their `utime` and `stime` ticks over the ticks the interval holds. |
+| `asio_cpu_pct` | % | `process_cpu.threads`, the server threads whose `comm` starts `fc_io` (the storage engine's IO threads): the change in their `utime` and `stime` ticks over the ticks the interval holds, 100 a second. A thread read once, because it started or went inside the interval, is left out. |
 
 ### Disk
 

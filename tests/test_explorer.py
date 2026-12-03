@@ -2240,6 +2240,29 @@ def grouped(doc, run_id, sha, factor):
     return schema.finish(d)
 
 
+def with_section_series(doc, run_id):
+    """A copy of a run whose first cell's reps carry Throughput, CPU and Throttle series: 3 s of run whose rate
+    falls as the storage IO threads take more CPU and the throttler starts holding clients back.
+    """
+    d = copy.deepcopy(doc)
+    d["run"]["id"] = run_id
+    for r in d["cells"][0]["reps"]:
+        r["series"] = {
+            "t0": "2026-12-02T10:00:00+00:00",
+            "phases": {"run": 0.0},
+            "t": [0.0, 1.0, 2.0],
+            "total_commands_s": [100000.0, 110000.0, 90000.0],
+            "keyspace_hits_s": [80000.0, 88000.0, 72000.0],
+            "host_cpu_user_pct": [6.4, 6.9, 6.1],
+            "valkey_cpu_total_pct": [96.9, 97.2, 97.0],
+            "asio_cpu_pct": [59.0, 61.0, 80.0],
+            "throttled_s": [0.0, 0.0, 2500.0],
+            "throttle_rate": [None, None, 48000.0],
+            "blocked_clients": [0, 12, 70],
+        }
+    return schema.finish(d)
+
+
 @node
 def test_compare_opens_a_cell_over_time_on_grouped_runs(tmp_path):
     a = grouped(with_series(load(CI1), "g-a"), "g-a", None, 1.0)
@@ -2326,3 +2349,37 @@ def test_a_compare_cell_link_made_before_grouping_opens_the_cell(tmp_path):
     assert got["oldBase"] == cid and got["newBase"] == cid
     assert got["oldBig"] == f"{cid}-big" and got["newBig"] == f"{cid}-big"
     assert got["none"] is None
+
+
+def test_cells_over_time_charts_the_throughput_cpu_and_throttle_series(tmp_path):
+    """A cell's series are charted in SERIES_DEFS order under their own sections, each read out in its unit; a
+    series the run has no value for is not charted, and a null is a gap in the line."""
+    doc = with_section_series(load(CI1), "ts-sections")
+    ids = "getRun('ts-sections').then((d) => seriesIds([d.cells[0]]))"
+    got = harness(
+        "eval:cells",
+        {
+            "ids": ids,
+            "groups": f"{ids}.then((ids) => ids.map((id) => SERIES_DEFS.find((s) => s.id === id).group))",
+            "line": "getRun('ts-sections').then((d) => cellLine(d.cells[0], 'asio_cpu_pct').med)",
+            # the seconds the throttler was not throttling have no rate, so the line starts at the one that has
+            "rate": "getRun('ts-sections').then((d) => cellLine(d.cells[0], 'throttle_rate').med)",
+            "fmt": "[['total_commands_s', 110000], ['valkey_cpu_total_pct', 97.2], ['blocked_clients', 70]]"
+            ".map(([id, v]) => seriesFmt(v, SERIES_DEFS.find((s) => s.id === id).unit))",
+        },
+        *write(tmp_path, doc),
+    )
+    assert got["ids"] == [
+        "total_commands_s",
+        "keyspace_hits_s",
+        "host_cpu_user_pct",
+        "valkey_cpu_total_pct",
+        "asio_cpu_pct",
+        "throttled_s",
+        "throttle_rate",
+        "blocked_clients",
+    ]
+    assert got["groups"] == ["Throughput"] * 2 + ["CPU"] * 3 + ["Throttle"] * 3
+    assert got["line"] == [[0, 59.0], [1, 61.0], [2, 80.0]]
+    assert got["rate"] == [[2, 48000.0]]
+    assert got["fmt"] == ["110k", "97.2%", "70"]

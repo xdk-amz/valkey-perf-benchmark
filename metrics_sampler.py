@@ -200,6 +200,143 @@ def _percentiles(before: Dict[int, int], after: Dict[int, int], qs) -> List[Any]
     return out
 
 
+# USER_HZ: /proc counts CPU and thread time in it, and Linux reports it as 100 whatever its own tick rate.
+CLOCK_TICKS_PER_SEC = 100
+# the storage engine's IO threads name themselves this; a thread of any other name is not one of them
+ASIO_THREAD_PREFIX = "fc_io"
+
+
+def _interval_sec(
+    info: Dict[str, Any], pinfo: Optional[Dict[str, Any]]
+) -> Optional[float]:
+    """The seconds between two INFO readings by the server's own clock; None without an earlier reading or a
+    clock that reads."""
+    if pinfo is None:
+        return None
+    try:
+        secs = (int(info["server_time_usec"]) - int(pinfo["server_time_usec"])) / 1e6
+    except (KeyError, ValueError):
+        return None
+    return secs if secs > 0 else None
+
+
+def _number(value: Any) -> Optional[float]:
+    """An INFO reading as a number, an int when the server reported no decimals; None when it is absent or is
+    not a number."""
+    if value is None or value == "":
+        return None
+    try:
+        return float(value) if "." in str(value) else int(value)
+    except ValueError:
+        return None
+
+
+def _rate(
+    info: Dict[str, Any],
+    pinfo: Optional[Dict[str, Any]],
+    field: str,
+    secs: Optional[float],
+) -> Optional[float]:
+    """A cumulative INFO counter per second between two readings; None when either reading, or the interval, is
+    missing, and across a counter that fell (a stats reset)."""
+    now, before = _number(info.get(field)), _number((pinfo or {}).get(field))
+    if secs is None or now is None or before is None or now < before:
+        return None
+    return round((now - before) / secs, 2)
+
+
+def _throughput_series(
+    vals: Dict[str, List[Any]], row: Dict[str, Any], prev: Optional[Dict[str, Any]]
+) -> None:
+    """Append one tick of the Throughput section: the commands the server processed and its keyspace hits and
+    misses, each per second over this reading and the one before."""
+    info, pinfo = row["valkey_info"], (prev or {}).get("valkey_info")
+    secs = _interval_sec(info, pinfo)
+    for key, field in (
+        ("total_commands_s", "total_commands_processed"),
+        ("keyspace_hits_s", "keyspace_hits"),
+        ("keyspace_misses_s", "keyspace_misses"),
+    ):
+        vals[key].append(_rate(info, pinfo, field, secs))
+
+
+def _cpu_series(
+    vals: Dict[str, List[Any]], row: Dict[str, Any], prev: Optional[Dict[str, Any]]
+) -> None:
+    """Append one tick of the CPU section: the machine's user and system CPU over every core (/proc/stat), the
+    server main thread's user and system CPU and the two added (INFO), and the storage engine's IO threads
+    (/proc/<pid>/task). The /proc readings are None unless the server runs on the machine that sampled it.
+    """
+    info, pinfo = row["valkey_info"], (prev or {}).get("valkey_info")
+    secs = _interval_sec(info, pinfo)
+    now, before = row.get("process_cpu") or {}, (prev or {}).get("process_cpu") or {}
+    host_user = host_sys = None
+    a = (before.get("proc_stat") or {}).get("cpu")
+    b = (now.get("proc_stat") or {}).get("cpu")
+    if a and b and len(a) >= 4 and len(b) >= 4:
+        # user, nice, system, idle, as /proc/stat orders them
+        user, nice, system, idle = (y - x for x, y in zip(a[:4], b[:4]))
+        busy = user + nice + system + idle
+        if busy > 0:
+            host_user = round(100 * (user + nice) / busy, 2)
+            host_sys = round(100 * system / busy, 2)
+    vals["host_cpu_user_pct"].append(host_user)
+    vals["host_cpu_sys_pct"].append(host_sys)
+    main = []
+    for key, field in (
+        ("valkey_cpu_user_pct", "used_cpu_user_main_thread"),
+        ("valkey_cpu_sys_pct", "used_cpu_sys_main_thread"),
+    ):
+        spent, spent_before = _number(info.get(field)), _number(
+            (pinfo or {}).get(field)
+        )
+        pct = None
+        if secs is not None and None not in (spent, spent_before):
+            pct = round(100 * max(0.0, spent - spent_before) / secs, 2)
+        vals[key].append(pct)
+        main.append(pct)
+    vals["valkey_cpu_total_pct"].append(
+        None if None in main else round(main[0] + main[1], 2)
+    )
+    ticks = lambda reading: {
+        tid: thread.get("utime", 0) + thread.get("stime", 0)
+        for tid, thread in (reading.get("threads") or {}).items()
+        if str(thread.get("comm", "")).startswith(ASIO_THREAD_PREFIX)
+    }
+    then, this = ticks(before), ticks(now)
+    # a thread that started or went inside the interval has no pair of readings, so it is left out
+    paired = [this[tid] - then[tid] for tid in this if tid in then]
+    asio = None
+    if secs is not None and paired:
+        asio = round(100 * sum(paired) / (secs * CLOCK_TICKS_PER_SEC), 2)
+    vals["asio_cpu_pct"].append(asio)
+
+
+def _throttle_series(
+    vals: Dict[str, List[Any]], row: Dict[str, Any], prev: Optional[Dict[str, Any]]
+) -> None:
+    """Append one tick of the Throttle section: the commands the external storage throttler held back per second,
+    the clients it has queued, the rate it holds them to (None while it is not throttling, which the server
+    reports as -1), the baseline it allows, and the clients the server has blocked."""
+    info, pinfo = row["valkey_info"], (prev or {}).get("valkey_info")
+    vals["throttled_s"].append(
+        _rate(
+            info,
+            pinfo,
+            "ext_storage_throttle_total_commands",
+            _interval_sec(info, pinfo),
+        )
+    )
+    rate = _number(info.get("ext_storage_throttle_rate"))
+    vals["throttle_rate"].append(rate if rate is not None and rate >= 0 else None)
+    for key, field in (
+        ("throttle_queued_clients", "ext_storage_throttle_queued_clients"),
+        ("throttle_allowed_ops_s", "ext_storage_throttle_baseline_ops_per_sec"),
+        ("blocked_clients", "blocked_clients"),
+    ):
+        vals[key].append(_number(info.get(field)))
+
+
 def series(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The per-second series of one rep from its sampled rows, in time order: t (seconds since the first row),
     phases (the t each phase's rows start at), and for each of SERIES_IDS a value per t, null where a reading is
@@ -259,6 +396,9 @@ def series(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         if keys and items not in (None, ""):
             pct = round(100 * max(0, keys - int(items)) / keys, 2)
         vals["values_in_memory_pct"].append(pct)
+        _throughput_series(vals, r, prev)
+        _cpu_series(vals, r, prev)
+        _throttle_series(vals, r, prev)
         prev = r
     out.update({k: v for k, v in vals.items() if any(x is not None for x in v)})
     return out

@@ -343,3 +343,125 @@ def test_series_keeps_the_later_of_two_rows_in_one_tenth_of_a_second():
 
 def test_series_is_none_without_an_info_reading():
     assert series([{"sample_time": "2026-12-02T10:00:00+00:00"}]) is None
+
+
+# ---------- series: Throughput, CPU, Throttle ----------
+def _cpu_row(sec, calls, cpu, threads, **info):
+    """A row whose process_cpu reading holds the `cpu` line of /proc/stat and the server's threads."""
+    row = _row(sec, calls, **info)
+    return dict(row, process_cpu={"proc_stat": {"cpu": cpu}, "threads": threads})
+
+
+def test_series_records_the_throughput_counters_as_rates():
+    rows = [
+        _row(
+            0,
+            0,
+            total_commands_processed="1000",
+            keyspace_hits="100",
+            keyspace_misses="10",
+        ),
+        _row(
+            2,
+            100,
+            total_commands_processed="3000",
+            keyspace_hits="700",
+            keyspace_misses="30",
+        ),
+        # the server restarted and its counters fell, so no rate spans the restart
+        _row(
+            3,
+            150,
+            total_commands_processed="50",
+            keyspace_hits="5",
+            keyspace_misses="1",
+        ),
+    ]
+    s = series(rows)
+    assert s["total_commands_s"] == [None, 1000.0, None]
+    assert s["keyspace_hits_s"] == [None, 300.0, None]
+    assert s["keyspace_misses_s"] == [None, 10.0, None]
+
+
+def test_series_leaves_out_throughput_counters_a_build_does_not_report():
+    s = series([_row(0, 0), _row(1, 100)])
+    assert "total_commands_s" not in s and "keyspace_hits_s" not in s
+
+
+def test_series_records_host_server_and_storage_io_cpu():
+    cpu = {"used_cpu_user_main_thread": "1.0", "used_cpu_sys_main_thread": "2.0"}
+    rows = [
+        _cpu_row(
+            0,
+            0,
+            [100, 0, 50, 850],
+            {
+                "11": {"comm": "valkey-server", "utime": 400, "stime": 200},
+                "21": {"comm": "fc_io", "utime": 100, "stime": 50},
+            },
+            **cpu,
+        ),
+        _cpu_row(
+            1,
+            100,
+            [160, 10, 100, 1730],
+            {
+                "11": {"comm": "valkey-server", "utime": 450, "stime": 220},
+                "21": {"comm": "fc_io", "utime": 160, "stime": 80},
+                # a thread that started inside the interval has no earlier reading and is left out
+                "22": {"comm": "fc_io", "utime": 7, "stime": 3},
+            },
+            used_cpu_user_main_thread="1.4",
+            used_cpu_sys_main_thread="2.25",
+        ),
+    ]
+    s = series(rows)
+    # 60 user and 10 nice ticks, and 50 system ticks, of the 1000 the four counters moved by
+    assert s["host_cpu_user_pct"] == [None, 7.0] and s["host_cpu_sys_pct"] == [
+        None,
+        5.0,
+    ]
+    assert s["valkey_cpu_user_pct"] == [None, 40.0]
+    assert s["valkey_cpu_sys_pct"] == [None, 25.0]
+    assert s["valkey_cpu_total_pct"] == [None, 65.0]
+    # the storage IO thread read twice moved 90 ticks of the 100 the second holds
+    assert s["asio_cpu_pct"] == [None, 90.0]
+
+
+def test_series_takes_cpu_from_info_alone_when_the_server_is_not_on_this_machine():
+    rows = [
+        _row(0, 0, used_cpu_user_main_thread="1.0", used_cpu_sys_main_thread="2.0"),
+        _row(1, 100, used_cpu_user_main_thread="1.5", used_cpu_sys_main_thread="2.5"),
+    ]
+    s = series(rows)
+    assert s["valkey_cpu_total_pct"] == [None, 100.0]
+    assert "host_cpu_user_pct" not in s and "asio_cpu_pct" not in s
+
+
+def test_series_records_the_throttle_section_while_it_holds_clients_back():
+    throttling = {
+        "ext_storage_throttle_total_commands": "40",
+        "ext_storage_throttle_queued_clients": "3",
+        "ext_storage_throttle_rate": "12000.50",
+        "ext_storage_throttle_baseline_ops_per_sec": "50000.00",
+        "blocked_clients": "7",
+    }
+    idle = dict(
+        throttling,
+        ext_storage_throttle_total_commands="0",
+        ext_storage_throttle_queued_clients="0",
+        ext_storage_throttle_rate="-1.00",
+        blocked_clients="0",
+    )
+    s = series([_row(0, 0, **idle), _row(2, 100, **throttling)])
+    assert s["throttled_s"] == [None, 20.0]
+    assert s["throttle_queued_clients"] == [0, 3] and s["blocked_clients"] == [0, 7]
+    # -1 is the server saying it is not throttling, not a rate it holds clients to
+    assert s["throttle_rate"] == [None, 12000.5]
+    assert s["throttle_allowed_ops_s"] == [50000.0, 50000.0]
+
+
+def test_series_leaves_out_the_throttle_series_of_a_build_without_external_storage():
+    s = series([_row(0, 0, blocked_clients="0"), _row(1, 100, blocked_clients="4")])
+    assert s["blocked_clients"] == [0, 4]
+    assert [k for k in s if k.startswith("throttle")] == []
