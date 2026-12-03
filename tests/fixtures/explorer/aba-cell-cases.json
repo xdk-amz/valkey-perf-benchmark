@@ -1,8 +1,8 @@
 {
- "note": "lineage_manager.verdict.aba_cell (lineage manager 2a54e4f) with pct 2, gap 5000, gap_kind ops, on each case's reps [role, ops/s] in rep order; written by make_cases.py",
+ "note": "lineage_manager.verdict.aba_cell (lineage manager 83b5da2) with pct 2, gap 5000, gap_kind ops, on each case's reps [role, ops/s] in rep order; written by make_cases.py",
  "cases": [
   {
-   "name": "b-to-b noisy",
+   "name": "b jitters, judged by its delta",
    "both_a": false,
    "reps": [
     [
@@ -35,7 +35,7 @@
     ]
    ],
    "want": {
-    "class": "noisy",
+    "class": "faster",
     "change_pct": 10.0,
     "bar_pct": 2.0,
     "gap": 5000.0,
@@ -45,7 +45,7 @@
    }
   },
   {
-   "name": "b-to-b noisy",
+   "name": "b jitters, judged by its delta",
    "both_a": true,
    "reps": [
     [
@@ -78,7 +78,7 @@
     ]
    ],
    "want": {
-    "class": "noisy",
+    "class": "faster",
     "change_pct": 10.0,
     "bar_pct": 2.0,
     "gap": 5000.0,
@@ -174,7 +174,7 @@
    }
   },
   {
-   "name": "a-to-a 3% widens the b limit",
+   "name": "a-to-a 3% widens the bar",
    "both_a": false,
    "reps": [
     [
@@ -217,7 +217,7 @@
    }
   },
   {
-   "name": "a-to-a 3% widens the b limit",
+   "name": "a-to-a 3% widens the bar",
    "both_a": true,
    "reps": [
     [
@@ -314,7 +314,7 @@
    }
   },
   {
-   "name": "b unstable slower",
+   "name": "b jitters, every delta slower",
    "both_a": false,
    "reps": [
     [
@@ -353,12 +353,11 @@
     "gap": 5000.0,
     "spread_pct": 0.0,
     "b_spread_pct": 6.6667,
-    "pairs": 3,
-    "note": "B unstable"
+    "pairs": 3
    }
   },
   {
-   "name": "b unstable slower",
+   "name": "b jitters, every delta slower",
    "both_a": true,
    "reps": [
     [
@@ -397,12 +396,11 @@
     "gap": 5000.0,
     "spread_pct": 0.0,
     "b_spread_pct": 6.6667,
-    "pairs": 3,
-    "note": "B unstable"
+    "pairs": 3
    }
   },
   {
-   "name": "b unstable stall",
+   "name": "b stalls on one rep",
    "both_a": false,
    "reps": [
     [
@@ -441,12 +439,11 @@
     "gap": 5000.0,
     "spread_pct": 0.0,
     "b_spread_pct": 31.4286,
-    "pairs": 3,
-    "note": "B unstable"
+    "pairs": 3
    }
   },
   {
-   "name": "b unstable stall",
+   "name": "b stalls on one rep",
    "both_a": true,
    "reps": [
     [
@@ -485,8 +482,93 @@
     "gap": 5000.0,
     "spread_pct": 0.0,
     "b_spread_pct": 31.4286,
-    "pairs": 3,
-    "note": "B unstable"
+    "pairs": 3
+   }
+  },
+  {
+   "name": "b jitters, its median inside the bar",
+   "both_a": false,
+   "reps": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1000000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     900000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1000000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ]
+   ],
+   "want": {
+    "class": "tie",
+    "change_pct": 0.0,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 11.1111,
+    "pairs": 3
+   }
+  },
+  {
+   "name": "b jitters, its median inside the bar",
+   "both_a": true,
+   "reps": [
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1000000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     900000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ],
+    [
+     "B",
+     1000000.0
+    ],
+    [
+     "A",
+     1000000.0
+    ]
+   ],
+   "want": {
+    "class": "tie",
+    "change_pct": 0.0,
+    "bar_pct": 2.0,
+    "gap": 5000.0,
+    "spread_pct": 0.0,
+    "b_spread_pct": 11.1111,
+    "pairs": 3
    }
   },
   {

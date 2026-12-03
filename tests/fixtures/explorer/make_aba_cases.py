@@ -22,7 +22,7 @@ def seq(order, vals):
 
 a = ("A", "u", 1e6)
 CASES = {
-    "b-to-b noisy": [
+    "b jitters, judged by its delta": [
         a,
         ("B", "c", 1.10e6),
         a,
@@ -40,15 +40,18 @@ CASES = {
         ("B", "c", 1.10e6),
         a,
     ],
-    "a-to-a 3% widens the b limit": seq(
+    "a-to-a 3% widens the bar": seq(
         "A B A B A B A", [1e6, 1.10e6, 1.03e6, 1.04e6, 1e6, 1.10e6, 1.03e6]
     ),
     "a-to-a 6% noisy": seq("A B A", [1.0e6, 0.90e6, 1.06e6]),
-    "b unstable slower": seq(
+    "b jitters, every delta slower": seq(
         "A B A B A B A", [1.0e6, 0.80e6, 1.0e6, 0.75e6, 1.0e6, 0.80e6, 1.0e6]
     ),
-    "b unstable stall": seq(
+    "b stalls on one rep": seq(
         "A B A B A B A", [1.0e6, 0.92e6, 1.0e6, 0.70e6, 1.0e6, 0.92e6, 1.0e6]
+    ),
+    "b jitters, its median inside the bar": seq(
+        "A B A B A B A", [1.0e6, 1.0e6, 1.0e6, 0.90e6, 1.0e6, 1.0e6, 1.0e6]
     ),
     "a-to-a 6% noisy whatever b does": seq(
         "A B A B A", [1.0e6, 0.80e6, 1.06e6, 0.75e6, 1.06e6]

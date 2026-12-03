@@ -325,8 +325,8 @@ const abaSpread = (vs) => vs.slice(1).reduce((mx, b, i) => (vs[i] ? Math.max(mx,
 // reps: [[role "A" or "B", value or null], ...] in time order. Each B rep against the mean of its nearest A rep on
 // each side (one at the ends); change = median of those deltas, diff = median of the differences. Bar = max(pct,
 // the A-to-A spread); the change must also pass the absolute part: gapKind "ops", min(gap, 1% of the median A
-// run); else gap as given. Noisy: A-to-A spread above 5%, or B-to-B spread above max(5%, 2 x A-to-A) unless every
-// delta is past the bar one way (then note "B unstable"). bothA: a B rep counts only between two A reps.
+// run); else gap as given. Noisy: the A-to-A spread above 5%, and nothing else; the B-to-B spread is reported as
+// b_spread_pct for the reader and never classes a cell. bothA: a B rep counts only between two A reps.
 function abaCell(reps, { pct = 2, gap = 5000, gapKind = "ops", bothA = false } = {}) {
   const ai = reps.map(([r, v], i) => (r === "A" && v ? i : -1)).filter((i) => i >= 0);
   let bi = reps.map(([r, v], i) => (r !== "A" && v ? i : -1)).filter((i) => i >= 0);
@@ -348,11 +348,6 @@ function abaCell(reps, { pct = 2, gap = 5000, gapKind = "ops", bothA = false } =
     spread_pct: round(sp * 100, 4), b_spread_pct: round(bsp * 100, 4), pairs: deltas.length, deltas, refs,
     values: bi.map((i) => reps[i][1]) };
   if (round(sp * 100, 9) > ABA_NOISY_PCT) return { ...out, class: "noisy" };
-  if (round(bsp, 12) > Math.max(ABA_NOISY_PCT / 100, 2 * sp)) {
-    const rd = deltas.map((d) => round(d, 12));
-    if (!(rd.every((d) => d < -bar) || rd.every((d) => d > bar))) return { ...out, class: "noisy" };
-    out.note = "B unstable";
-  }
   const over = Math.abs(diff) > g, c = round(ch, 12); // exactly on the bar is inside it
   return { ...out, class: over && c > bar ? "faster" : over && c < -bar ? "slower" : "tie" };
 }
@@ -385,8 +380,7 @@ function judgeAba(ra, rb, m, bothA) {
     pct: c.change * 100, dabs: perCall ? median(b.map((v, i) => 1e9 / v - 1e9 / c.refs[i])) : c.diff,
     pairs: b.map((v, i) => ({ p: `B ${i + 1}`, a: c.refs[i], b: v })), ratios: c.deltas.map((d) => 1 + d),
     band: [Math.max(0.01, 1 - bandRel), 1 + bandRel], how, a: ra.value, b: rb.value, na: ra.n, nb: rb.n, aba: c,
-    why: c.class === "noisy" ? `noisy: A-to-A spread ${c.spread_pct}%, B-to-B ${c.b_spread_pct}% (above 5%, or B above max(5%, 2 x A-to-A))`
-      : c.note ? `${STATUS_TEXT[up || down ? (worse ? "fail" : "exceed") : "pass"]}, B unstable` : null };
+    why: c.class === "noisy" ? `noisy: A-to-A spread ${c.spread_pct}% (above 5%); B-to-B spread ${c.b_spread_pct}%` : null };
 }
 
 function judge(ra, rb, m, bothA = false) {

@@ -2637,6 +2637,56 @@ def test_aba_reps_are_judged_by_the_lineage_rule(tmp_path):
     assert one["k"] == ["g1.a2", 3, -20]
 
 
+@node
+def test_only_the_a_to_a_spread_makes_a_cell_noisy(tmp_path):
+    ci = load(CI1)
+    # A steady, B jumping 11% between its own reps: judged by its delta (+10%), its own spread no verdict
+    aj = aba_pair(ci, "abj-a", "A", [("", [1e6, 1e6, 1e6, 1e6], 0)])
+    bj = aba_pair(ci, "abj-b", "B", [("", [1.10e6, 0.99e6, 1.10e6], 0)], sha="d" * 40)
+    # the same jumps with the median delta inside the bar: within the bar, not noisy
+    at = aba_pair(ci, "abt-a", "A", [("", [1e6, 1e6, 1e6, 1e6], 0)])
+    bt = aba_pair(ci, "abt-b", "B", [("", [1e6, 0.90e6, 1e6], 0)], sha="c" * 40)
+    # an A-to-A spread past 5% with a steady B: still noisy
+    an = aba_pair(ci, "abp-a", "A", [("", [1e6, 1.06e6, 1e6, 1.06e6], 0)])
+    bn = aba_pair(ci, "abp-b", "B", [("", [1e6, 1e6, 1e6], 0)], sha="b" * 40)
+    files = write(tmp_path, aj, bj, at, bt, an, bn)
+    got = harness(
+        "compare",
+        {
+            "jumps": "#a=abj-a&b=abj-b",
+            "inside": "#a=abt-a&b=abt-b",
+            "spread": "#a=abp-a&b=abp-b",
+        },
+        *files,
+    )
+    assert (got["jumps"]["counts"]["exceed"], got["jumps"]["counts"]["noisy"]) == (
+        12,
+        0,
+    )
+    assert (got["inside"]["counts"]["pass"], got["inside"]["counts"]["noisy"]) == (
+        12,
+        0,
+    )
+    assert got["spread"]["counts"]["noisy"] == 12
+    one = harness(
+        "eval:compare",
+        {
+            n: "(async () => { S = parseHash('%s'); const st = await compareState();"
+            " const j = verdict([...st.cells.values()][0], st.m);"
+            " return [j.status, Math.round(j.pct), j.aba.b_spread_pct, j.why]; })()" % h
+            for n, h in (
+                ("jumps", "#a=abj-a&b=abj-b"),
+                ("spread", "#a=abp-a&b=abp-b"),
+            )
+        },
+        *files,
+    )
+    # B's own spread is reported with the cell, and names itself only in a noisy cell's reason
+    assert one["jumps"][:3] == ["exceed", 10, 11.1111] and one["jumps"][3] is None
+    assert one["spread"][:2] == ["noisy", -3] and one["spread"][2] == 0
+    assert one["spread"][3] == "noisy: A-to-A spread 6% (above 5%); B-to-B spread 0%"
+
+
 # ---------- variants of a config (base) ----------
 def variant(doc, run_id, sha, factor, suffix, settings):
     """A copy of a run as another build's run of a variant config: each cell renamed <id><suffix> with base <id>,
