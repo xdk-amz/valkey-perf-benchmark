@@ -53,15 +53,23 @@ function parseHash(hash) {
   notes = [];
   const legacy = (k) => {
     const ref = q.get(`${k}b`), sha = q.get(`${k}c`) || "", f = q.get("s");
-    const r = sha && DATA.runs.find((e) => e.build.ref === ref && e.build.sha.startsWith(sha) && (!f || e.families.includes(f)));
+    const of = (e) => e.build.sha.startsWith(sha) && (!f || e.families.includes(f));
+    // the commit decides when the branch the link names is not the one the build is published under
+    const r = sha && (DATA.runs.find((e) => e.build.ref === ref && of(e)) || DATA.runs.find(of));
     return r ? { r: buildKey(r.build), f: f && r.families.includes(f) ? f : r.families[0] } : null;
   };
   const side = (k, def, slDefault) => {
     const want = q.get(k), f = q.get(`${k}f`), K = k.toUpperCase();
     let x = null;
     if (want) {
-      const key = BUILD_KEY.test(want) ? want : resolveBuild(want);
-      const of = key ? DATA.runs.filter((e) => buildKey(e.build) === key) : [];
+      let key = BUILD_KEY.test(want) ? want : resolveBuild(want);
+      let of = key ? DATA.runs.filter((e) => buildKey(e.build) === key) : [];
+      if (!of.length && BUILD_KEY.test(want)) {
+        // the commit is published under another repository (a fork commit, named by its own repository now)
+        key = resolveBuild(want);
+        of = key ? DATA.runs.filter((e) => buildKey(e.build) === key) : [];
+        if (of.length) notes.push(`${K}: the link's ${want} is published as ${key}.`);
+      }
       if (of.length) x = { r: key, f: of.some((e) => e.families.includes(f)) ? f : of[0].families[0] };
       else {
         const run = resolveRun(want); // one run file

@@ -641,11 +641,8 @@ class ClientRunner:
         """Write this run's invocations to its run file, results_dir/vpb-runs/<run id>.json (vpb_result.py)."""
         info = self.result_info
         sha = resolve_ref(self.commit_id, self.valkey_path)
-        repository = (
-            self.repository
-            or vpb_result.github_repo(self.valkey_path)
-            or vpb_result.BUILD_REPO
-        )
+        # the repository the build's own checkout was cloned from; --repository only when it cannot be read
+        repository = vpb_result.github_repo(self.valkey_path) or self.repository
         rerun = []
         if not info.get("server_local"):
             rerun += ["--mode client --use-running-server --target-ip <server-ip>"]
@@ -659,7 +656,7 @@ class ClientRunner:
             build={
                 "repo": repository,
                 "ref": vpb_result.build_ref(
-                    self.commit_id, info.get("ref"), self.valkey_path
+                    self.commit_id, info.get("ref"), self.valkey_path, sha
                 ),
                 "sha": sha,
                 "time": commit_time or (entry or {}).get("time"),

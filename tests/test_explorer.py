@@ -1372,6 +1372,43 @@ def test_every_sent_compare_link_still_opens(tmp_path):
 
 
 @node
+def test_a_compare_link_naming_another_repository_for_the_commit_still_opens_it():
+    """A fork commit published under the parent repository, then corrected to the repository its checkout was
+    cloned from: the links already sent name the parent, and the commit decides."""
+    pr = load(PR)["run"]["build"]
+    q = {
+        "key": f"#a={BASE_ID}&b=valkey-io%2Fvalkey%40{pr['sha']}&bf=set+commands",
+        "short": f"#a={BASE_ID}&b=valkey-io%2Fvalkey%40{pr['sha'][:9]}&bf=set+commands",
+        # the first link format, with the branch the build was published under before it was corrected
+        "branch": f"#s=set+commands&ab=unstable&ac=8c82072a6&al=none&bb={pr['sha'][:9]}&bc={pr['sha'][:9]}&bl=none",
+    }
+    got = harness("compare", q, BASE, PR)
+    key = f"{pr['repo']}@{pr['sha']}"
+    assert [got[k]["b"]["r"] for k in q] == [key] * 3
+    assert got["key"]["notes"] == [
+        f"B: the link's valkey-io/valkey@{pr['sha']} is published as {key}."
+    ]
+    assert got["short"]["notes"] == [] and got["branch"]["notes"] == []
+    for k, x in got.items():
+        assert x["roundTrip"], k
+
+
+@node
+def test_the_cell_picker_lists_a_build_under_the_repository_it_was_cloned_from():
+    got = harness(
+        "eval:cells",
+        {
+            "repos": "pickerModel({}, []).repos.map((r) => r.value)",
+            "branches": 'pickerModel({repo: "xdk-amz/valkey"}, []).branches.map((b) => b.value)',
+        },
+        BASE,
+        PR,
+    )
+    assert sorted(got["repos"]) == ["valkey-io/valkey", "xdk-amz/valkey"]
+    assert got["branches"] == ["set-member-ttl"]
+
+
+@node
 def test_a_single_run_link_to_a_republished_id_opens_it(tmp_path):
     files = write(tmp_path, *(renamed(load(CI1), i) for i in PUBLISHED[4:6]))
     got = harness(

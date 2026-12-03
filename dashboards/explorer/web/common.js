@@ -258,12 +258,17 @@ function resolveRun(id) {
   if (!pick) return { id: null, note: `The link's run ${id} is not in the published data.` };
   return { id: pick[0].id, note: `The link's run ${id} is published as ${pick[0].id}, the run of the same commit and fingerprint.` };
 }
-// a build key with a shortened commit (7 hex or more) names the one published commit it starts
+// A build key with a shortened commit (7 hex or more) names the one published commit it starts. A key whose
+// repository holds no such commit falls back to the commit alone, so a link made when a fork commit was
+// published under another repository still opens that build.
 function resolveBuild(key) {
   const m = /^([\w.-]+\/[\w.-]+)@([0-9a-f]{7,40})$/.exec(key || "");
   if (!m) return null;
-  const shas = [...new Set(DATA.runs.filter((r) => r.build.repo === m[1] && r.build.sha.startsWith(m[2])).map((r) => r.build.sha))];
-  return shas.length === 1 ? `${m[1]}@${shas[0]}` : null;
+  const keysOf = (f) => [...new Set(DATA.runs.filter(f).map((r) => `${r.build.repo}@${r.build.sha}`))];
+  const named = keysOf((r) => r.build.repo === m[1] && r.build.sha.startsWith(m[2]));
+  if (named.length) return named.length === 1 ? named[0] : null;
+  const anyRepo = keysOf((r) => r.build.sha.startsWith(m[2]));
+  return anyRepo.length === 1 ? anyRepo[0] : null;
 }
 const noticeBlock = (notes) => (notes.length ? h("div", { class: "notice", role: "status" }, notes.map((n) => h("p", {}, n))) : null);
 

@@ -52,7 +52,7 @@ A field the run could not read is null.
 | `session` | When the session that ran the run started (ISO 8601), or null. |
 | `data_set` | `official-ci`, `curated:<owner>`, `community`, `fork:<owner>/<repo>` (`--data-set`), or a published data set: `lineage-<lineage>-<node>-<screen\|certify>-<date>`, `pr-<repo>-<number>-<date>`, `version-matrix-<span>-<date>` or `baseline-<scenario>-<label>-<date>` (`publish --dataset`). |
 | `started`, `finished` | ISO 8601 times of the first and last rep. |
-| `build.repo`, `build.ref`, `build.sha` | `owner/name`, the branch or tag, the 40-hex commit. |
+| `build.repo`, `build.ref`, `build.sha` | `owner/name`, the branch or tag, the 40-hex commit. The repository and branch the build's own checkout was cloned from (its origin remote, and the branch HEAD was on or a branch at the commit), never a lookup by commit: GitHub answers a fork's commit through its parent repository. A run whose build has no repository or branch is not written. |
 | `build.time` | Commit time. |
 | `build.version` | Server version from `INFO server`. |
 | `build.source_date_epoch` | The `SOURCE_DATE_EPOCH` the build was made with, from VPB's build stamp: the commit's committer time in Unix seconds. With it, and the checkout's path mapped out of the debug info, builds of one commit with one toolchain have one sha256 in any directory on any host. Null for a build VPB did not make. |

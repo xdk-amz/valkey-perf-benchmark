@@ -9,6 +9,7 @@ matrix_runner.py), one invocation per compiled scenario, so each config's scenar
 import copy
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -269,6 +270,11 @@ def test_write_joins_a_later_invocation_of_the_same_run(tmp_path):
 
 
 BUILDS = (("unstable", "a" * 40), ("candidate", "b" * 40))
+# what each build's checkout said: its origin repository and the branch it was on (vpb_result.server_build)
+CHECKOUT = {
+    "unstable": ("valkey-io/valkey", "unstable"),
+    "candidate": ("xdk-amz/valkey", "a-candidate-branch"),
+}
 
 
 def matrix_docs(io_threads=None, rows_extra=None, aba_rounds=None):
@@ -276,13 +282,17 @@ def matrix_docs(io_threads=None, rows_extra=None, aba_rounds=None):
     cells_ = [c for g in cfg["test_groups"] for c in g["scenarios"]]
     for c, n in zip(cells_, io_threads or []):
         c["io_threads"] = n
-    built = {"info": FACTS["build_info"], "time": "2026-11-19T10:00:00+00:00"}
+
+    def built(label):
+        repo, ref = CHECKOUT[label]
+        return {"info": FACTS["build_info"], "time": "2026-11-19T10:00:00+00:00",
+                "repo": repo, "ref": ref}  # fmt: skip
 
     def row(c, label, sha, rep, slot=None):
         return {"scenario_id": c["id"], "build": label, "commit": sha, "run": rep, "status": "ok",
                 "timestamp": f"2026-11-19T10:{(slot if slot is not None else rep):02d}:00+00:00",
                 "server_ops_s": 1000.0 + rep, "generator_ops_s": 990.0, "window_order_slot": slot,
-                "p50_ms": 0.3, "p99_ms": 0.9, "p999_ms": None, "window_server_build": built,
+                "p50_ms": 0.3, "p99_ms": 0.9, "p999_ms": None, "window_server_build": built(label),
                 "window_server_config": {"io-threads": str(c["io_threads"])}, **(rows_extra or {})}  # fmt: skip
 
     rows = [
@@ -315,12 +325,21 @@ def matrix_docs(io_threads=None, rows_extra=None, aba_rounds=None):
 
 def test_matrix_run_writes_one_file_per_build_and_fingerprint():
     docs, cells_ = matrix_docs()
-    assert sorted(d["run"]["build"]["ref"] for d in docs) == ["candidate", "unstable"]
+    # the build names the repository and branch its checkout was cloned from, not the --build label
+    assert sorted(d["run"]["build"]["ref"] for d in docs) == [
+        "a-candidate-branch",
+        "unstable",
+    ]
+    assert sorted(d["run"]["build"]["repo"] for d in docs) == [
+        "valkey-io/valkey",
+        "xdk-amz/valkey",
+    ]
     for d in docs:
         assert schema.check_doc(d, d["run"]["id"]) == []
         assert nulls(d["run"]) == []
         assert len(d["cells"]) == len(cells_)
-    d = next(x for x in docs if x["run"]["build"]["ref"] == "candidate")
+    d = next(x for x in docs if x["run"]["build"]["ref"] == CHECKOUT["candidate"][1])
+    assert "candidate" in d["run"]["id"] and "xdk-amz/valkey" in d["run"]["reproduce"]
     c = next(x for x in d["cells"] if x["id"] == "iot4-p1-hget")
     assert (
         c["family"],
@@ -372,7 +391,10 @@ def test_matrix_aba_reps_take_the_pair_ids_of_their_run_order():
     docs, cells_ = matrix_docs(aba_rounds=3)
     assert all(d["run"]["order"] == {"scheme": "aba", "rounds": 3} for d in docs)
     assert [schema.check_doc(d, d["run"]["id"]) for d in docs] == [[] for _ in docs]
-    by_build = {d["run"]["build"]["ref"]: d for d in docs}
+    by_build = {
+        label: next(d for d in docs if d["run"]["build"]["ref"] == CHECKOUT[label][1])
+        for label, _ in BUILDS
+    }
     # cell 0 ran A B A B A B A, so the anchor's fourth rep pairs with nothing and B's reps pair with the A
     # rep before them; cell 1 starts with B, so its first B pairs with the A rep after it
     first, second = cells_[0]["id"], cells_[1]["id"]
@@ -398,6 +420,10 @@ def test_matrix_rows_without_server_facts_leave_those_facts_null():
     run = docs[0]["run"]
     assert {"server_config", "build_version", "build_binary_sha256"} <= set(nulls(run))
     assert schema.check_doc(docs[0], "x") == []
+    # a build no checkout could name is not written at all
+    assert (run["build"]["repo"], run["build"]["ref"]) == (None, None)
+    with pytest.raises(ValueError, match="build's repo"):
+        vpb_result.check_build(run)
 
 
 # ---------- host facts
@@ -702,9 +728,74 @@ def test_cpu_count_and_build_ref():
         vpb_result.cpu_list("60,61-61,61") == "60-61"
         and vpb_result.cpu_count(None) is None
     )
-    assert vpb_result.build_ref("a" * 40, None, None) == "unknown"
+    assert vpb_result.build_ref("a" * 40, None, None) is None
     assert vpb_result.build_ref("v8.1.0", None, None) == "v8.1.0"
     assert vpb_result.build_ref("a" * 40, "unstable", None) == "unstable"
+
+
+# ---------- the repository and branch a build was cloned from
+def a_checkout(path: Path, remote: str, branch: str) -> str:
+    """A checkout of remote on branch, with one commit; returns its commit."""
+    path.mkdir(parents=True, exist_ok=True)
+    git = lambda *a: subprocess.run(  # noqa: E731
+        ["git", "-C", str(path), *a], check=True, capture_output=True, text=True
+    )
+    git("init", "--quiet", f"--initial-branch={branch}")
+    git("remote", "add", "origin", remote)
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "T")
+    (path / "f").write_text("x")
+    git("add", "f")
+    git("commit", "--quiet", "-m", "one")
+    return subprocess.run(
+        ["git", "-C", str(path), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def test_a_build_names_the_repository_and_branch_of_its_own_checkout(tmp_path):
+    tree = tmp_path / "valkey"
+    sha = a_checkout(tree, "https://github.com/o/valkey.git", "my-branch")
+    run = vpb_result.local_run
+    assert vpb_result.checkout_repo(run, str(tree)) == "o/valkey"
+    assert vpb_result.checkout_ref(run, str(tree), sha) == "my-branch"
+    # --ref and a --commits value that names a branch only answer for a checkout that cannot say
+    assert vpb_result.build_ref(sha, "other", tree) == "my-branch"
+    assert vpb_result.build_ref(sha, "other", None) == "other"
+
+
+def test_a_detached_checkout_names_the_branch_at_its_commit(tmp_path):
+    tree = tmp_path / "valkey"
+    sha = a_checkout(tree, "git@github.com:o/valkey", "my-branch")
+    subprocess.run(
+        ["git", "-C", str(tree), "checkout", "--quiet", "--detach", sha], check=True
+    )
+    assert vpb_result.checkout_repo(vpb_result.local_run, str(tree)) == "o/valkey"
+    assert vpb_result.checkout_ref(vpb_result.local_run, str(tree), sha) == "my-branch"
+
+
+def test_a_checkout_that_cannot_say_leaves_the_build_unidentified(tmp_path):
+    (tmp_path / "plain").mkdir()
+    for f in (
+        vpb_result.checkout_repo,
+        lambda r, t: vpb_result.checkout_ref(r, t, "a" * 40),
+    ):
+        assert f(vpb_result.local_run, str(tmp_path / "plain")) is None
+        assert f(None, str(tmp_path / "plain")) is None
+
+
+def test_a_run_whose_build_is_not_identified_is_not_written(tmp_path):
+    cfg = load("write-read/sampler-smoke")[0]
+    doc, _ = emit("sampler-smoke.json", cfg)
+    for key in ("repo", "ref"):
+        bad = copy.deepcopy(doc)
+        bad["run"]["build"][key] = None
+        with pytest.raises(ValueError, match=f"build's {key}"):
+            vpb_result.write_run(tmp_path, bad)
+    assert not (tmp_path / "vpb-runs").exists()
+    assert vpb_result.write_run(tmp_path, doc).exists()
 
 
 # ---------- a server on a host the client cannot reach, and reps paired across builds
@@ -1209,3 +1300,42 @@ def test_merge_reproduce_joins_configs():
     assert vpb_result.merge_reproduce(a, a) == a
     c = "python other.py"
     assert vpb_result.merge_reproduce(a, c) == f"{a}\n{c}"
+
+
+def fix_module():
+    """scripts/fix_build_identity.py as a module."""
+    path = Path(__file__).resolve().parent.parent / "scripts" / "fix_build_identity.py"
+    spec = importlib.util.spec_from_file_location("fix_build_identity", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_correcting_a_published_build_keeps_the_run_id_and_rewrites_its_hash():
+    cfg = load("write-read/sampler-smoke")[0]
+    doc, _ = emit("sampler-smoke.json", cfg)
+    doc["run"]["build"].update(
+        repo="valkey-io/valkey", ref=SHA[:9], time=None, source_date_epoch=None
+    )
+    doc["run"]["reproduce"] = (
+        "git clone https://github.com/valkey-io/valkey-perf-benchmark vpb && "
+        "git clone https://github.com/valkey-io/valkey ../valkey"
+    )
+    doc["run"]["fingerprint"]["hash"] = fingerprint.compute(doc["run"])
+    was = (doc["run"]["id"], doc["run"]["fingerprint"]["hash"])
+    fix = fix_module()
+    changed = fix.correct(
+        doc, "o/valkey", "its-branch", "2026-12-01T13:13:54Z", 1796130834
+    )
+    b = doc["run"]["build"]
+    assert changed and (b["repo"], b["ref"], b["time"], b["source_date_epoch"]) == (
+        "o/valkey", "its-branch", "2026-12-01T13:13:54Z", 1796130834)  # fmt: skip
+    assert doc["run"]["id"] == was[0] and doc["run"]["fingerprint"]["hash"] != was[1]
+    assert doc["run"]["fingerprint"]["hash"] == fingerprint.compute(doc["run"])
+    assert schema.check_doc(doc, "corrected") == []
+    # the build's clone is renamed, the harness's is not
+    assert "github.com/o/valkey ../valkey" in doc["run"]["reproduce"]
+    assert "valkey-io/valkey-perf-benchmark vpb" in doc["run"]["reproduce"]
+    assert not fix.correct(
+        doc, "o/valkey", "its-branch", "2026-12-01T13:13:54Z", 1796130834
+    )

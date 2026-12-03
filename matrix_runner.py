@@ -1425,7 +1425,9 @@ def main() -> None:
     p.add_argument(
         "--repository",
         default=None,
-        help="owner/name the builds come from, for the run files (default valkey-io/valkey)",
+        help="owner/name the builds come from, for the run files, used only when a build's checkout on the "
+        "server host cannot say (its origin remote); a run file whose build has no repository or branch is "
+        "not written",
     )
     vpb_result.add_arguments(p, ref=False)
     add_arguments(p)

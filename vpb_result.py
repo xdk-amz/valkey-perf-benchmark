@@ -789,8 +789,8 @@ def add_arguments(p, ref: bool = True) -> None:
         p.add_argument(
             "--ref",
             default=None,
-            help="branch or tag the commits come from, for the run file; "
-            "defaults to a --commits value that is not a SHA, else the checkout's branch",
+            help="branch or tag the commits come from, for the run file, used only when the checkout cannot "
+            "say (its own branch, or a branch at the commit); else a --commits value that is not a SHA",
         )
         p.add_argument(
             "--server-facts",
@@ -844,6 +844,49 @@ def github_repo(path: Path) -> Optional[str]:
     return m.group(1) if m else None
 
 
+def _tree_git(run: Run, tree: str, args: str, timeout: float = 30) -> Optional[str]:
+    rc, out, _ = run(f"git -C {shlex.quote(tree)} {args}", timeout)
+    return (out.strip() or None) if rc == 0 else None
+
+
+def checkout_repo(run: Optional[Run], tree: Optional[str]) -> Optional[str]:
+    """owner/name of the GitHub repository a checkout was cloned from: its origin remote, read in the checkout
+    itself (over run, so a tree on the server's host is read there). None when the checkout cannot say.
+    """
+    if not run or not tree:
+        return None
+    m = GITHUB_REMOTE.search(_tree_git(run, tree, "remote get-url origin") or "")
+    return m.group(1) if m else None
+
+
+def checkout_ref(run: Optional[Run], tree: Optional[str], sha: str) -> Optional[str]:
+    """The branch a checkout's commit was taken from: the branch HEAD is on, else (a detached checkout) a tag
+    or an origin branch at the commit, else an origin branch that holds it, shortest name first. None when the
+    checkout cannot say. A commit is never looked up by SHA anywhere else: GitHub answers a fork's commit
+    through its parent repository, which names the wrong repository."""
+    if not run or not tree:
+        return None
+    head = _tree_git(run, tree, "symbolic-ref --quiet --short HEAD")
+    if head:
+        return head
+    rev = shlex.quote(str(sha))
+    # the format is quoted: these commands go through a shell, here or over ssh
+    refs = f"{shlex.quote('--format=%(refname:short)')} refs/heads refs/remotes/origin"
+    for args in (
+        f"tag --points-at {rev}",
+        f"for-each-ref --points-at {rev} {refs}",
+        f"for-each-ref --contains {rev} {refs}",
+    ):
+        names = [
+            n.split("/", 1)[1] if n.startswith("origin/") else n
+            for n in (_tree_git(run, tree, args) or "").split()
+            if n and n != "origin/HEAD"
+        ]
+        if names:
+            return sorted(names, key=lambda n: (len(n), n))[0]
+    return None
+
+
 @lru_cache(maxsize=1)
 def harness() -> Dict[str, Any]:
     """This checkout of VPB: its GitHub repository and commit."""
@@ -854,15 +897,20 @@ def harness() -> Dict[str, Any]:
     }
 
 
-def build_ref(commit: str, ref: Optional[str], checkout: Optional[Path]) -> str:
-    """The branch a commit was taken from: --ref, else the commit argument when it names a branch or tag,
-    else the checkout's branch."""
+def build_ref(
+    commit: str, ref: Optional[str], checkout: Optional[Path], sha: Optional[str] = None
+) -> Optional[str]:
+    """The branch a commit was taken from: the checkout's own branch (checkout_ref), else --ref, else the
+    commit argument when it names a branch or tag. None when nothing says, so the run file is not written.
+    """
+    branch = checkout_ref(local_run, str(checkout), sha or commit) if checkout else None
+    if branch:
+        return branch
     if ref:
         return ref
     if commit and commit != "HEAD" and not SHA.match(commit):
         return commit
-    branch = _git(checkout, "rev-parse", "--abbrev-ref", "HEAD") if checkout else None
-    return branch if branch and branch != "HEAD" else "unknown"
+    return None
 
 
 def family(cfg: Dict[str, Any]) -> str:
@@ -1497,7 +1545,6 @@ def matrix_runs(
     server_cpus: cell id -> the server's CPUs; network: network_path() of the run.
     """
     h = harness()
-    repo = repository or BUILD_REPO
     fam = family(cfg)
     vh = manifest.get("vpb_hosts") or {}
     server_host = vh.get("server") or dict.fromkeys(HOST_KEYS)
@@ -1582,6 +1629,10 @@ def matrix_runs(
                 "label": label,
                 "sha": sha,
                 "time": built.get("time"),
+                # the repository and branch the build's own checkout names, never the --build label or a
+                # default; --repository is used only when the checkout could not be read
+                "repo": built.get("repo") or repository,
+                "ref": built.get("ref"),
                 "facts": facts,
                 "cells": [],
                 "t": [],
@@ -1600,7 +1651,7 @@ def matrix_runs(
         g["facts"] = dict(g["facts"], server_config=shared)
         reproduce = (
             f"git clone https://github.com/{h['repo']} vpb && cd vpb && git checkout {h['sha'] or '<harness commit>'}"
-            f" && git clone https://github.com/{repo} ../valkey && git -C ../valkey checkout {g['sha']}"
+            f" && git clone https://github.com/{g['repo']} ../valkey && git -C ../valkey checkout {g['sha']}"
             f" && make -C ../valkey -j && python matrix_runner.py --scenario {sm['scenario']}"
             f" --config {','.join(c['id'] for c in g['cells'])}"
             f" --build {g['label']}={g['sha']}:../valkey/src/valkey-server --results-dir results"
@@ -1614,8 +1665,8 @@ def matrix_runs(
                 scenario=fam,
                 session=session,
                 build={
-                    "repo": repo,
-                    "ref": g["label"],
+                    "repo": g["repo"],
+                    "ref": g["ref"],
                     "sha": g["sha"],
                     "time": g["time"],
                 },
@@ -1637,11 +1688,15 @@ def matrix_runs(
 def server_build(
     info: Dict[str, Any], run: Optional[Run], executable: Optional[str], sha: str
 ) -> Dict[str, Any]:
-    """A matrix rep's record of its server build: build_info and the commit time."""
+    """A matrix rep's record of its server build: build_info, the commit time, and the repository and branch
+    its checkout was cloned from (the tree the binary sits in, read on the server's host).
+    """
     tree = os.path.dirname(os.path.dirname(executable)) if executable else None
     return {
         "info": build_info(info, run, executable, sha),
         "time": commit_time(run, tree, sha),
+        "repo": checkout_repo(run, tree),
+        "ref": checkout_ref(run, tree, sha),
     }
 
 
@@ -1662,11 +1717,25 @@ def _dump(path: Path, doc: Dict[str, Any]) -> None:
     tmp.replace(path)
 
 
+def check_build(run: Dict[str, Any]) -> None:
+    """Raise when a run cannot say which repository, branch and commit its build came from. A run file names
+    what the build's checkout said; a build it cannot identify is not written at all."""
+    b = run.get("build") or {}
+    missing = [k for k in ("repo", "ref", "sha") if not b.get(k)]
+    if missing:
+        raise ValueError(
+            f"run {run.get('id')}: the build's {', '.join(missing)} is not known "
+            "(the checkout's origin remote and branch); no run file written"
+        )
+
+
 def write_run(results_dir: Path, doc: Dict[str, Any], merge: bool = True) -> Path:
     """Write a run file to results_dir/vpb-runs/<run id>.json. With merge, a file there of the same run (the same
     data set, session and setup: group_key) takes the new cells and reps (regroup), under the id the joined run
-    takes. Problems are logged, never raised: the run's metrics.json stands either way.
+    takes. A build the run cannot identify (check_build) raises; other problems are logged, never raised: the
+    run's metrics.json stands either way.
     """
+    check_build(doc["run"])
     folder = Path(results_dir) / RUNS_DIR
     old_path = None
     if merge and folder.is_dir():
