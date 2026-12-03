@@ -91,6 +91,10 @@ SERIES_IDS = (
     "server_p99_us",
     "server_get_us",
     "server_set_us",
+    "server_get_p50_us",
+    "server_get_p99_us",
+    "server_set_p50_us",
+    "server_set_p99_us",
 )
 # a cell may also name its base: the cell of another config it is a variant of (a config that extends it)
 CELL_OPTIONAL = ("base",)

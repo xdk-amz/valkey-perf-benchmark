@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import idscan, keynames
+from . import idscan, keynames, series_file
 from .fingerprint import SPEC_PATH
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -32,6 +32,10 @@ def manifest_entry(doc: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": run["id"],
         "file": f"{run['id']}.json",
+        # the run's series file, when its reps have series, so a page fetches one only for a run that has one
+        "series_file": (
+            series_file.file_name(run["id"]) if series_file.has_series(doc) else None
+        ),
         "data_set": run["data_set"],
         "families": sorted({c["family"] for c in doc["cells"]}),
         "mixes": sorted({c["mix"] for c in doc["cells"]}),
@@ -181,8 +185,14 @@ def write_site(
     data.mkdir(exist_ok=True)
     for d in docs:
         dst = data / f"{d['run']['id']}.json"
-        dst.write_text(_json(d) + "\n", encoding="utf-8")
+        # the reps' series go to their own file, which only the pages' time charts fetch (series_file.py)
+        run_doc, series = series_file.split(d)
+        dst.write_text(_json(run_doc) + "\n", encoding="utf-8")
         written.append(dst)
+        if series is not None:
+            side = data / series_file.file_name(d["run"]["id"])
+            side.write_text(series_file.text(series), encoding="utf-8")
+            written.append(side)
     manifest = {"runs": [manifest_entry(d) for d in docs], "redirects": redirects}
     (data / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
     written.append(data / "manifest.json")

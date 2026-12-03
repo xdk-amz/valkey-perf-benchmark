@@ -68,6 +68,7 @@ A field the run could not read is null.
 | `fingerprint.io_threads`, `fingerprint.cores` | Server io-threads and the number of server CPUs. |
 | `reproduce` | One command that reruns the run. A config renamed after its runs were published (`scripts/rename_cells.py`) keeps the name it had in the harness commit this command checks out, so the config file it names can differ from `configs[].inline.scenario_model.config`. |
 | `order` | The order the run's reps were made in, on a run that ran ABA (`--order aba`): `scheme` `"aba"` and `rounds`, its groups of B per cell (one group means every cell ran A B A, so a reader counts only a B rep with an A rep on both sides). Absent on any other run, and in files written before it. Not a fingerprint field. |
+| `series_file` | The file beside this one holding the reps' per-second series, `<run id>.series.json` (below). Absent in a run with no sampled rep, and in memory, where a run holds its series itself. Not a fingerprint field. |
 | `key_names` | The key names the run's config writes itself, from its `key_names` declaration: `prefixes` (each one or more segments ending in `:`, none naming an identifier such as `account:` or `id:`) and `index_digits` (the zero-padded index width, default 12), or null. The identifier scan passes a 12-digit number in this file only when its whole token is VPB's own key name or a declared prefix and an index of that width. Absent in files written before it. Not a fingerprint field. |
 
 | Host fact | Meaning |
@@ -109,10 +110,26 @@ A rep's `series` holds its per-second readings of the server from the populate t
 the measured run (`metrics_sampler.series`): `t0` (the first reading's time), `t` (seconds
 since `t0`, rising), `phases` (the `t` each phase's readings start at: `populate`,
 `after_populate`, `warmup`, `run`) and a value or null per `t` for each series below, in the
-sections the pages group them into.
+sections the pages group them into. A run whose `per_second_sampling` is null was taken with
+sampling off and its reps carry no per-second series.
+
+## Series file (`vpb-series`)
+
+A rep's series hold a value a second for each series below, which over a run's reps is many times the
+rest of the run file, and only the pages' time charts read them. So a written run file names
+`<run id>.series.json` beside it in `run.series_file`, carries `series: true` on each rep whose
+series are in that file, and the pages fetch it only for a chart that needs it. The series file is
+`{"schema": "vpb-series", "run": "<run id>", "cells": {"<cell id>": {"<rep>": {<the rep's series>}}}}`,
+and holds an entry for exactly the reps the run file marks. `series_file.py` splits the two as a file
+is written and joins them as it is read, so everything else works on one run with its series in it.
+A file written before the split holds its series in the run file and reads unchanged.
 
 A counter is recorded as its per-second rate over the two readings, a gauge as the reading, because
-the pages chart every series over time. `cells.py` `SERIES_IDS` lists the ids the run-file check
+the pages chart every series over time. The readings they are taken from are not copied in: one
+`INFO ALL` reply is larger than every series of its tick together, and nothing charts it. They stay
+in the sampler's own `timeseries.jsonl` beside the run on the host that ran it, which
+`scripts/convert_series.py` converts into these series again, under the same run id, when a series is
+added or fixed. `cells.py` `SERIES_IDS` lists the ids the run-file check
 accepts; `web/series.js` `SERIES_DEFS` holds the same ids with the section and unit the pages show.
 A series no reading of the run has is left out of the file, and a section whose series are all
 absent is not shown. Tiering, Throttle, Spill Pipeline and Promotion need a build with external storage on.
@@ -219,6 +236,8 @@ separate series for them.
 |---|---|---|
 | `server_p50_us`, `server_p99_us` | µs | `LATENCY HISTOGRAM` over every command but the sampler's own, between two readings, interpolated inside its power-of-2 buckets: the server's time in the command, not the client's latency. |
 | `server_get_us`, `server_set_us` | µs | `cmdstat_get`, `cmdstat_set`: the change in `usec` over the change in `calls`, so the server's mean time in that one command over the second. Null on the first tick, on a tick the command took no call in, and over a `CONFIG RESETSTAT`; absent when the workload never ran the command. |
+| `server_get_p50_us`, `server_get_p99_us` | µs | `LATENCY HISTOGRAM` of `get` alone, between two readings, interpolated in its power-of-2 buckets: the quantile of that one command's calls, where `server_p50_us` and `server_p99_us` hold every command together. |
+| `server_set_p50_us`, `server_set_p99_us` | µs | `LATENCY HISTOGRAM` of `set` alone, the same way. |
 
 ### Not recorded
 
@@ -246,6 +265,7 @@ fingerprint are two runs; their ids differ in the 8 hex the session adds.
 | Path | Holds |
 |---|---|
 | `data/<data set directory>/<run id>.json` | One run. `official-ci/`, `curated/<owner>/`, `community/`, `fork/<owner>/<repo>/`, or the published data set's name. |
+| `data/<data set directory>/<run id>.series.json` | That run's per-second series, when its reps have any (`vpb-series`, above). |
 | `metrics.json` | `{"schema": "vpb-metrics", "metrics": {<id>: {"name", "unit", "better", "bar"}}}`, every metric the runs use. |
 | `data/redirects.json` | `{"schema": "vpb-redirects", "runs": {<old run id>: {"run": <run id>, "cell": <cell id or null>}}}`: where each run id no longer published went when its files joined into one run (`scripts/convert_runs.py`), and for a one-cell file its cell. The pages open the run, and its cell. |
 
@@ -261,7 +281,11 @@ fingerprint are two runs; their ids differ in the 8 hex the session adds.
 - `schema` is `vpb-result`; `run`, each cell and each rep have exactly the
   fields above (a rep: `rep`, `pair`, `t`, `ok`, `why` exactly when `ok` is
   false, metric values and an optional `series` whose `t` rises and whose
-  series each have a number or null per `t`).
+  series each have a number or null per `t`, or `true` when the run names a
+  `series_file`).
+- A run naming a `series_file`: it is `<run id>.series.json`, it sits beside the
+  run file, and it holds the series of exactly the reps marked `true`, each
+  checked as above.
 - `run.id` is a lowercase id, `run.data_set` a data set, `run.build.sha` 40 hex.
 - `run.fingerprint.hash` equals the hash of the run's fields.
 - Every metric is defined in `metrics.json` (`--metrics`); each cell's

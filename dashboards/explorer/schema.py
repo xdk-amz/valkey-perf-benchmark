@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import cells, fingerprint, keynames
+from . import cells, fingerprint, keynames, series_file
 
 SCHEMA = "vpb-result"
 DOC_KEYS = {"schema", "run", "cells"}
@@ -123,12 +123,22 @@ def _check_order(order: Any, name: str) -> List[str]:
 
 
 def _check_run(run: Dict[str, Any], name: str) -> List[str]:
-    # order came after the other fields, and only a run that ran ABA records one
-    want = RUN_KEYS | ({"order"} if isinstance(run, dict) and "order" in run else set())
+    # order came after the other fields, and only a run that ran ABA records one; series_file is there only in a
+    # written file whose reps' series sit beside it (series_file.py)
+    want = RUN_KEYS | {
+        k for k in ("order", "series_file") if isinstance(run, dict) and k in run
+    }
     errors = _keys(run, want, f"{name} run")
     if errors:
         return errors
     errors += _check_order(run.get("order"), name)
+    if "series_file" in run and run["series_file"] != series_file.file_name(
+        str(run["id"])
+    ):
+        errors.append(
+            f"{name}: run.series_file {run['series_file']!r} is not "
+            f"{series_file.file_name(str(run['id']))!r}"
+        )
     try:
         keynames.declaration(run.get("key_names"))
     except ValueError as e:
@@ -181,8 +191,16 @@ def _num(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
-def _check_series(s: Any, where: str) -> List[str]:
-    """A rep's per-second series: t0, phases, t rising, and each series a number or null per t."""
+def _check_series(s: Any, where: str, split: bool = False) -> List[str]:
+    """A rep's per-second series: t0, phases, t rising, and each series a number or null per t. In a written file
+    whose run names a series file, a rep's series is the marker true and the readings sit there (series_file.py).
+    """
+    if s is True:
+        return (
+            []
+            if split
+            else [f"{where}: series is true but the run names no series file"]
+        )
     if not isinstance(s, dict) or not {"t0", "phases", "t"} <= set(s):
         return [f"{where}: series needs t0, phases and t"]
     errors = []
@@ -212,7 +230,9 @@ def _check_series(s: Any, where: str) -> List[str]:
     return errors
 
 
-def _check_cell(c: Dict[str, Any], where: str, metrics: Dict[str, Any]) -> List[str]:
+def _check_cell(
+    c: Dict[str, Any], where: str, metrics: Dict[str, Any], split: bool = False
+) -> List[str]:
     opt = [k for k in cells.CELL_OPTIONAL if isinstance(c, dict) and k in c]
     errors = _keys(c, cells.CELL_KEYS + tuple(opt), where)
     if errors:
@@ -245,7 +265,7 @@ def _check_cell(c: Dict[str, Any], where: str, metrics: Dict[str, Any]) -> List[
         if (not r["ok"]) != ("why" in r):
             errors.append(f"{rw}: why is set exactly when ok is false")
         if "series" in r:
-            errors += _check_series(r["series"], rw)
+            errors += _check_series(r["series"], rw, split)
         for m, v in cells.rep_metrics(r).items():
             if m not in metrics:
                 errors.append(f"{rw}: metric {m} is not defined in metrics.json")
@@ -286,9 +306,10 @@ def check_doc(
     if not isinstance(doc["cells"], list) or not doc["cells"]:
         return errors + [f"{name}: no cells"]
     ids = set()
+    split = "series_file" in doc["run"] if isinstance(doc["run"], dict) else False
     for i, c in enumerate(doc["cells"]):
         where = f"{name} cell {i}"
-        errors += _check_cell(c, where, metrics)
+        errors += _check_cell(c, where, metrics, split)
         cid = c.get("id") if isinstance(c, dict) else None
         if cid in ids:
             errors.append(f"{where}: id {cid!r} repeated")

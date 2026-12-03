@@ -29,6 +29,7 @@ from dashboards.explorer import (
     keynames,
     publish,
     schema,
+    series_file,
     site,
 )
 
@@ -3123,3 +3124,151 @@ def test_the_server_command_times_chart_under_latency_server(tmp_path):
     assert got["groups"] == ["Latency (server) µs"]
     assert got["line"] == [[1, 0.53], [2, 0.55]]
     assert got["fmt"] == "0.31 µs"
+
+
+# ---------- the series file ----------
+def test_a_written_run_keeps_its_series_in_the_file_beside_it():
+    doc = with_series(load(CI1), "ts-split")
+    run_doc, series_doc = series_file.split(doc)
+    assert doc["cells"][0]["reps"][0]["series"]["ops"]  # the doc passed in is untouched
+    assert run_doc["run"]["series_file"] == "ts-split.series.json"
+    assert [r["series"] for r in run_doc["cells"][0]["reps"]] == [True] * len(
+        run_doc["cells"][0]["reps"]
+    )
+    assert "series" not in run_doc["cells"][1]["reps"][0]
+    cid = doc["cells"][0]["id"]
+    assert sorted(series_doc["cells"]) == [cid] and series_doc["run"] == "ts-split"
+    assert series_doc["cells"][cid]["1"] == doc["cells"][0]["reps"][0]["series"]
+    # both shapes check, and joining gives back what was split
+    assert schema.check_doc(run_doc, "split") == []
+    assert series_file.check_doc(series_doc, run_doc, "side") == []
+    assert series_file.join(run_doc, series_doc) == doc
+    assert schema.check_doc(run_doc, "joined") == []
+
+
+def test_a_run_with_no_sampled_rep_names_no_series_file():
+    doc = load(CI1)
+    run_doc, series_doc = series_file.split(doc)
+    assert series_doc is None and "series_file" not in run_doc["run"]
+    assert run_doc is doc
+
+
+def test_check_holds_a_series_file_to_the_reps_its_run_marks(tmp_path):
+    doc = with_series(load(CI1), "ts-side")
+    run_doc, series_doc = series_file.split(doc)
+    f = tmp_path / "ts-side.json"
+    f.write_text(json.dumps(run_doc))
+    side = tmp_path / "ts-side.series.json"
+    side.write_text(series_file.text(series_doc))
+    assert cli.main(["check", str(tmp_path)]) == 0
+
+    # a rep marked with nothing in the series file, and series of a rep the run does not mark
+    short = copy.deepcopy(series_doc)
+    cid = doc["cells"][0]["id"]
+    short["cells"][cid].pop("1")
+    short["cells"]["nosuchcell"] = {"1": series_doc["cells"][cid]["2"]}
+    side.write_text(series_file.text(short))
+    errors = series_file.check_doc(short, run_doc, "side")
+    assert any("has no series here" in e for e in errors) and any(
+        "is no rep of" in e for e in errors
+    )
+    assert cli.main(["check", str(tmp_path)]) == 1
+
+    # the marker alone, with no series file named, is not a rep's series
+    side.unlink()
+    alone = copy.deepcopy(run_doc)
+    alone["run"].pop("series_file")
+    assert any(
+        "series is true but the run names no series file" in e
+        for e in schema.check_doc(alone, "alone")
+    )
+    # a series file that is not beside its run file is not in a results repo's shape
+    stray = tmp_path / "sub"
+    stray.mkdir()
+    (stray / "ts-side.series.json").write_text(series_file.text(series_doc))
+    assert cli.main(["check", str(stray)]) == 1
+
+
+def test_build_and_publish_write_the_series_beside_the_run(tmp_path):
+    doc = with_series(load(CI1), "ts-site")
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in" / "ts-site.json").write_text(json.dumps(doc))
+    assert (
+        cli.main(["build", str(tmp_path / "in"), "--out", str(tmp_path / "site")]) == 0
+    )
+    data = tmp_path / "site" / "data"
+    written = json.loads((data / "ts-site.json").read_text())
+    side = json.loads((data / "ts-site.series.json").read_text())
+    assert written["run"]["series_file"] == "ts-site.series.json"
+    assert written["cells"][0]["reps"][0]["series"] is True
+    cid = doc["cells"][0]["id"]
+    assert side["cells"][cid]["1"]["ops"] == doc["cells"][0]["reps"][0]["series"]["ops"]
+    entry = next(
+        r
+        for r in json.loads((data / "manifest.json").read_text())["runs"]
+        if r["id"] == "ts-site"
+    )
+    assert entry["series_file"] == "ts-site.series.json"
+    # an inlined page carries the series itself: it fetches nothing
+    assert (
+        cli.main(
+            ["build", str(tmp_path / "in"), "--out", str(tmp_path / "one"), "--inline"]
+        )
+        == 0
+    )
+    page = (tmp_path / "one" / "cells.html").read_text()
+    assert "ts-site.series.json" not in page and '"ops":[50,50' in page.replace(" ", "")
+
+    # and a run file read back with its series file publishes as the same two files
+    repo = tmp_path / "repo"
+    (repo / "data").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "seed", str(repo)], check=True)
+    for k, v in (("user.email", "t@example.com"), ("user.name", "T")):
+        subprocess.run(["git", "-C", str(repo), "config", k, v], check=True)
+    (repo / "metrics.json").write_text(
+        json.dumps({"schema": "vpb-metrics", "metrics": cells.METRICS})
+    )
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "data"], check=True)
+    out = publish.publish(
+        [data / "ts-site.json"],
+        "baseline-mixed-rw-series-2026-12-03",
+        repo,
+        push=False,
+    )
+    folder = repo / "data" / "baseline-mixed-rw-series-2026-12-03"
+    assert sorted(p.name for p in folder.iterdir()) == [
+        "ts-site.json",
+        "ts-site.series.json",
+    ]
+    assert len(out["written"]) == 2
+    assert (
+        cli.main(["check", str(repo / "data"), "--data-root", str(repo / "data")]) == 0
+    )
+
+
+@node
+def test_a_page_fetches_the_series_file_of_a_run_that_names_one(tmp_path):
+    doc = with_series(load(CI1), "ts-fetch")
+    run_doc, series_doc = series_file.split(doc)
+    f = tmp_path / "ts-fetch.json"
+    f.write_text(json.dumps(run_doc))
+    side = tmp_path / "ts-fetch.series.json"
+    side.write_text(series_file.text(series_doc))
+    cid = doc["cells"][0]["id"]
+    got = harness(
+        "eval:cells",
+        {
+            # getRun leaves the markers: the run file alone has no series to chart
+            "marked": "getRun('ts-fetch').then((d) => [d.cells[0].reps[0].series, hasSeries(d.cells[0]), seriesIds([d.cells[0]])])",
+            "fetched": "getSeries('ts-fetch').then((d) => [seriesIds([d.cells[0]]), cellLine(d.cells[0], 'ops').med])",
+            # the same run asked for twice is fetched once
+            "again": "getSeries('ts-fetch').then((d) => d.cells[0].reps[0].series.ops)",
+        },
+        f,
+        side,
+    )
+    assert got["marked"] == [True, True, []]
+    assert got["fetched"][0] == ["ops"]
+    assert got["fetched"][1] == [[-2, 50], [-1, 50], [0, 100], [1, 200], [2, 300]]
+    assert got["again"] == [50, 50, 100, 200, 300]

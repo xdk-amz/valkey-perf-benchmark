@@ -159,7 +159,8 @@ function removeSource(i) {
 // every cell of the scenario on a source's branch, with the run it was measured in
 async function sourceCells(s, m) {
   const of = runsOf(s).filter((e) => e.build.repo === m.repo && e.build.ref === m.branch);
-  const docs = await Promise.all(of.map((e) => getRun(e.id)));
+  // the runs checked are charted, so their series files come too; the others only fill the facets
+  const docs = await Promise.all(of.map((e) => (m.picked.includes(e.id) ? getSeries(e.id) : getRun(e.id))));
   return docs.flatMap((doc) => doc.cells.filter((c) => c.family === s).map((cell) => ({ run: doc.run, doc, cell })));
 }
 // a line's key: its run and cell, with its source when that is not the first, so two sources drawing one run

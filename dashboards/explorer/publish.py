@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode
 
-from . import cells, idscan, schema
+from . import cells, idscan, schema, series_file
 
 
 class PublishError(Exception):
@@ -53,6 +53,8 @@ def prepare(
             errors.append(f"{f}: not a {schema.SCHEMA} run file")
             continue
         cells.with_reps(doc)
+        # a file already written with its series beside it: read as one run, written as two files again
+        series_file.join(doc, series_file.read_beside(Path(f), doc))
         doc["run"]["data_set"] = data_set  # not a fingerprint field: the hash stands
         rid = doc["run"]["id"]
         if rid in ids:
@@ -60,9 +62,17 @@ def prepare(
         ids[rid] = str(f)
         errors += schema.check_doc(doc, str(f), metrics)
         with tempfile.TemporaryDirectory() as d:
+            # both files as they will be published: the run file and, when its reps have series, the series file
+            written, series = series_file.split(doc)
             tmp = Path(d) / f"{rid}.json"
-            tmp.write_text(_text(doc), encoding="utf-8")
+            tmp.write_text(_text(written), encoding="utf-8")
             errors += [h.replace(str(tmp), str(f)) for h in idscan.scan(tmp)]
+            if series is not None:
+                side = Path(d) / series_file.file_name(rid)
+                side.write_text(series_file.text(series), encoding="utf-8")
+                errors += [
+                    h.replace(str(side), f"{f} series") for h in idscan.scan(side)
+                ]
         docs.append(doc)
     if errors:
         raise PublishError("\n".join(errors))
@@ -108,14 +118,30 @@ def publish(
             raise PublishError(
                 f"run {doc['run']['id']} is already published as {elsewhere[doc['run']['id']].relative_to(repo)}"
             )
+        # the reps' series go to <run id>.series.json beside the run file, which only the time charts fetch
+        written, series = series_file.split(doc)
         if dst.exists():
-            if dst.read_text(encoding="utf-8") != _text(doc):
+            if dst.read_text(encoding="utf-8") != _text(written):
                 raise PublishError(f"{dst} holds a different run with the same id")
             same.append(dst)
+            if series is not None:
+                beside = folder / series_file.file_name(doc["run"]["id"])
+                if not beside.exists() or beside.read_text(
+                    encoding="utf-8"
+                ) != series_file.text(series):
+                    raise PublishError(
+                        f"{beside} does not hold this run's series; the run file is already published"
+                    )
+                same.append(beside)
         else:
-            new.append((dst, doc))
+            new.append((dst, written))
+            if series is not None:
+                new.append((folder / series_file.file_name(doc["run"]["id"]), series))
     for dst, doc in new:
         dst.parent.mkdir(parents=True, exist_ok=True)
+        if series_file.is_series_doc(doc):
+            dst.write_text(series_file.text(doc), encoding="utf-8")
+            continue
         dst.write_text(_text(doc), encoding="utf-8")
         errors = schema.check_location(doc, dst, repo / "data")
         if errors:

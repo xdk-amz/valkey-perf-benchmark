@@ -5,6 +5,9 @@ build INPUT... --out DIR [--inline] [--metrics FILE]   site from run files, or d
 check PATH... [--data-root DIR] [--metrics FILE]      the format, the fingerprint and the identifier scan;
                                                        --data-root also checks each file's place in a results
                                                        repo, data/<data set>/<run id>.json
+
+A run file's per-second series sit in `<run id>.series.json` beside it (series_file.py): every command here
+reads the two as one run and writes them as two files again.
 publish --dataset NAME --repo DIR RUN_FILE...          check run files, copy them to DIR/data/NAME/, commit, and
                                                        push to the site's branch (--branch, default seed)
 """
@@ -15,7 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
-from . import cells, idscan, publish, schema, site
+from . import cells, idscan, publish, schema, series_file, site
 
 
 def _read(f: Path) -> Any:
@@ -26,6 +29,24 @@ def _read(f: Path) -> Any:
     return cells.with_reps(doc) if isinstance(doc, dict) else doc
 
 
+def _with_series(f: Path, doc: Dict[str, Any]) -> List[str]:
+    """Join the run file's series file into it, the shape everything but a written file works on, and report what
+    it says about the file: a series file that does not read, or holds other reps than the run marks.
+    """
+    name = (doc.get("run") or {}).get("series_file")
+    if not name:
+        return []
+    side = Path(f).parent / name
+    series = series_file.read_beside(f, doc)
+    errors = (
+        [f"{f}: run.series_file {name} did not read as JSON"]
+        if series is None
+        else series_file.check_doc(series, doc, str(side), str(f))
+    )
+    series_file.join(doc, series)
+    return errors
+
+
 def collect(inputs: List[Path]) -> List[Tuple[str, Dict[str, Any]]]:
     """(path, run file) for every vpb-result file in the inputs; other files in a directory are skipped."""
     docs = []
@@ -34,11 +55,13 @@ def collect(inputs: List[Path]) -> List[Tuple[str, Dict[str, Any]]]:
             for f in sorted(p.rglob("*.json")):
                 doc = _read(f)
                 if schema.is_run_doc(doc):
+                    _with_series(f, doc)
                     docs.append((str(f), doc))
         else:
             doc = _read(p)
             if not schema.is_run_doc(doc):
                 raise SystemExit(f"{p}: not a vpb-result file")
+            _with_series(p, doc)
             docs.append((str(p), doc))
     if not docs:
         raise SystemExit(f"no vpb-result files in {', '.join(map(str, inputs))}")
@@ -99,6 +122,15 @@ def cmd_check(a) -> int:
         if doc is None:
             errors.append(f"{f}: not JSON")
             continue
+        if series_file.is_series_doc(doc):
+            # checked through the run file that names it; on its own it says nothing
+            run = f.parent / f"{f.name[: -len(series_file.SUFFIX)]}.json"
+            if not (f.name.endswith(series_file.SUFFIX) and run.exists()):
+                errors.append(
+                    f"{f}: a series file belongs beside its run file, as <run id>{series_file.SUFFIX}"
+                )
+            hits += list(idscan.scan(f))
+            continue
         if schema.is_redirects(doc):
             # a results repo keeps its one redirect map at data/redirects.json
             if (
@@ -111,9 +143,15 @@ def cmd_check(a) -> int:
             maps.append((f, doc))
             continue
         n += 1
+        errors += schema.check_doc(doc, str(f), metrics)  # the file as it is written
         if schema.is_run_doc(doc):
+            split = "series_file" in doc["run"]
+            errors += _with_series(f, doc)
+            if (
+                split
+            ):  # and again joined with its series file, which checks the series themselves
+                errors += schema.check_doc(doc, str(f), metrics)
             runs[str((doc.get("run") or {}).get("id"))] = doc
-        errors += schema.check_doc(doc, str(f), metrics)
         if a.data_root:
             errors += schema.check_location(doc, f, a.data_root)
         rid = (doc.get("run") or {}).get("id") if isinstance(doc, dict) else None

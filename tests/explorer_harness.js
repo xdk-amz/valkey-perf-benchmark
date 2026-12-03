@@ -14,7 +14,7 @@ const [mode, queryJson, ...files] = process.argv.slice(2);
 const template = mode.replace(/^eval:/, "");
 const read = (f) => JSON.parse(f.endsWith(".gz") ? zlib.gunzipSync(fs.readFileSync(f)).toString("utf8") : fs.readFileSync(f, "utf8"));
 const noop = () => {};
-const ctx = vm.createContext({ console, URLSearchParams, Promise, addEventListener: noop, location: { hash: "" }, history: { replaceState: noop } });
+const ctx = vm.createContext({ console, URLSearchParams, Promise, addEventListener: noop, location: { hash: "" }, history: { replaceState: noop }, fetch: null });
 const run = (code, name) => vm.runInContext(code, ctx, { filename: name });
 run(fs.readFileSync(path.join(WEB, "common.js"), "utf8"), "common.js");
 run(fs.readFileSync(path.join(WEB, "series.js"), "utf8"), "series.js");
@@ -25,13 +25,20 @@ ctx.__docs = files.map(read);
 ctx.__spec = read(path.join(EXPLORER, "fingerprint-fields.json"));
 ctx.__metrics = read(path.join(EXPLORER, "metrics.json"));
 ctx.__query = JSON.parse(queryJson);
+// A run file is given to the page as loaded; a series file (vpb-series) is served to getSeries instead, the way
+// the site serves it, so a page that charts series fetches it itself.
 run(`
   FP.fields = __spec.fields;
   DATA.metrics = __metrics.metrics;
-  for (const d of __docs.map(withReps)) {
+  const served = new Map();
+  for (const d of __docs) {
     if (d.schema === "vpb-redirects") { DATA.redirects = d.runs; continue; }
+    if (d.schema === "vpb-series") { served.set("data/" + d.run + ".series.json", d); continue; }
+    withReps(d);
     DATA.files.set(d.run.id, Promise.resolve(d)); DATA.runs.push(manifestEntry(d));
   }
+  fetch = (url) => Promise.resolve({ ok: served.has(url), status: served.has(url) ? 200 : 404,
+    json: () => Promise.resolve(served.get(url)) });
 `, "load");
 
 const COMPARE = `(async () => {

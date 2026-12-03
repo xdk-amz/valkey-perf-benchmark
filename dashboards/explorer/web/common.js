@@ -140,11 +140,11 @@ function tabBar(cur, pick) {
 // ---------- data ----------
 // The site holds one vpb-result file per run (SCHEMA.md) and data/manifest.json listing them; a page loads only
 // the runs it shows. With --inline every run is in the page.
-const DATA = { metrics: {}, runs: [], files: new Map(), redirects: {} };
+const DATA = { metrics: {}, runs: [], files: new Map(), series: new Map(), redirects: {} };
 
 function manifestEntry(doc) {
   const run = doc.run, fp = run.fingerprint;
-  return { id: run.id, file: `${run.id}.json`, data_set: run.data_set, families: [...new Set(doc.cells.map((c) => c.family))].sort(),
+  return { id: run.id, file: `${run.id}.json`, series_file: run.series_file || null, data_set: run.data_set, families: [...new Set(doc.cells.map((c) => c.family))].sort(),
     mixes: [...new Set(doc.cells.map((c) => c.mix))].sort(), build: run.build, started: run.started, cells: doc.cells.length,
     cell_ids: doc.cells.reduce((o, c) => { ((o[c.family] ||= {})[c.mix] ||= []).push(c.id); return o; }, {}),
     fingerprint: { hash: fp.hash, io_threads: fp.io_threads, cores: fp.cores, server: fp.server.instance_type,
@@ -196,6 +196,28 @@ function getRun(id) {
     DATA.files.set(id, p);
   }
   return DATA.files.get(id);
+}
+// One run with its reps' per-second series: a run file names its series file (SCHEMA.md, series_file.py) and
+// only the time charts need it, so it is fetched here and not by getRun. A run whose series are in the file
+// itself, which is every run of an inlined page and every file written before the split, needs no fetch.
+function getSeries(id) {
+  if (!DATA.series.has(id)) {
+    const p = getRun(id).then((d) => {
+      const name = (d.run && d.run.series_file) || (entry(id) || {}).series_file;
+      if (!name || d.cells.some((c) => c.reps.some((r) => r.series && r.series !== true))) return d;
+      return fetch(`data/${name}`).then((r) => {
+        if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
+        return r.json();
+      }).then((s) => {
+        if (s.schema !== "vpb-series") throw new Error(`${name}: unknown schema ${s.schema}`);
+        for (const c of d.cells) for (const r of c.reps) if (r.series === true) r.series = ((s.cells || {})[c.id] || {})[String(r.rep)] || null;
+        return d;
+      });
+    });
+    p.catch(() => DATA.series.delete(id));
+    DATA.series.set(id, p);
+  }
+  return DATA.series.get(id);
 }
 // what a page shows when its run files did not load: the error and a retry
 function loadError(e, retry) {

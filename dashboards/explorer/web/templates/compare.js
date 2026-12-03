@@ -818,6 +818,8 @@ async function compareState() {
   const want = JSON.stringify([S.a, S.b]);
   const load = (side) => Promise.all(sideRuns(side).map((r) => getRun(r.id)));
   const [a, b] = await Promise.all([load(S.a), load(S.b)]);
+  // an open cell is charted over time, which needs the runs' series files
+  if (S.cell) await Promise.all([...a, ...b].map((d) => getSeries(d.run.id)));
   if (JSON.stringify([S.a, S.b]) !== want) return null;
   const docs = { a, b };
   const m = tabMetric(S.m, [...a, ...b]);

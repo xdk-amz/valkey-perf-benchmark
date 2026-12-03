@@ -376,7 +376,8 @@ async function render() {
   out.setAttribute("aria-busy", "true");
   let doc = null;
   try {
-    doc = want ? await getRun(want) : null;
+    // an open cell charts its reps' series, which are in the run's series file
+    doc = want ? await (S.cell ? getSeries(want) : getRun(want)) : null;
   } catch (e) {
     if (S.r === want) { out.removeAttribute("aria-busy"); out.replaceChildren(...[noticeBlock(notes), loadError(e, render)].filter(Boolean)); }
     return;

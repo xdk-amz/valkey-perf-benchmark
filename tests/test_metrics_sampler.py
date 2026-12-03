@@ -3,6 +3,7 @@
 import json
 import threading
 from datetime import datetime
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -699,3 +700,150 @@ def test_series_rates_the_promotions_when_the_build_reports_them():
 def test_series_leaves_out_the_promotion_series_of_a_build_that_does_not_promote():
     s = series([_row(0, 0), _row(1, 100)])
     assert [k for k in s if "promotion" in k] == []
+
+
+# ---------- series: a command's own latency ----------
+def test_series_takes_each_commands_percentiles_from_its_own_histogram():
+    # 200 gets in the second: 100 at or under 1 us, 98 more by 2 us, 2 more by 8 us
+    rows = [
+        _cmd_hist_row(0, {"1": 0, "2": 0, "8": 0}, {"1": 0, "4": 0}),
+        _cmd_hist_row(1, {"1": 100, "2": 198, "8": 200}, {"1": 40, "4": 50}),
+    ]
+    s = series(rows)
+    assert s["server_get_p50_us"] == [None, 1.0]  # the 100th call, the top of bucket 1
+    assert s["server_get_p99_us"] == [None, 2.0]  # the 198th, the top of bucket 2
+    # 50 sets: 40 by 1 us, 10 more by 4 us, so the median is inside bucket 1 and the 49.5th call 95% up the
+    # way from 1 us to 4
+    assert s["server_set_p50_us"] == [None, 0.625]
+    assert (
+        s["server_set_p99_us"] == [None, float(f"{1 + 0.95 * 3:.3g}")] == [None, 3.85]
+    )
+
+
+def test_series_has_no_percentile_for_a_command_with_no_call_or_no_histogram():
+    quiet = [
+        _cmd_hist_row(0, {"1": 100, "2": 198, "8": 200}, {"1": 40}),
+        _cmd_hist_row(1, {"1": 100, "2": 198, "8": 200}, {"1": 90}),
+    ]
+    s = series(quiet)
+    # no get call between the two readings, so every tick is null and the series is left out
+    assert "server_get_p50_us" not in s and "server_get_p99_us" not in s
+    assert s["server_set_p50_us"] == [None, 0.5]
+    # the workload ran no set at all, so it has no histogram and no series
+    only_get = series(
+        [_cmd_hist_row(0, {"1": 0}, None), _cmd_hist_row(1, {"1": 100}, None)]
+    )
+    assert "server_set_p50_us" not in only_get and "server_set_p99_us" not in only_get
+
+
+def _cmd_hist_row(sec, get, set_):
+    """A row whose LATENCY HISTOGRAM times get and set one by one, each cumulative."""
+    row = _row(sec, 0)
+    hist = {"info": {"calls": 99, "histogram_usec": {"1024": 99}}}
+    if get is not None:
+        hist["get"] = {"calls": max(get.values()), "histogram_usec": get}
+    if set_ is not None:
+        hist["set"] = {"calls": max(set_.values()), "histogram_usec": set_}
+    return dict(row, latency_histogram=hist)
+
+
+# ---------- series: a real sampler file ----------
+# Three readings a second apart of one rep of a mixed read/write run on a data tiering build, as the sampler
+# wrote them, with two INFO fields nothing here reads taken out (a local path and a 12-digit number, which no
+# file of this repository may carry). The numbers below are worked out from the readings themselves.
+REAL = (
+    Path(__file__).resolve().parent
+    / "fixtures"
+    / "sampler"
+    / "tiering-mixed-rw.jsonl.gz"
+)
+
+
+def real_rows():
+    import gzip
+
+    with gzip.open(REAL, "rt", encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def test_series_of_a_real_sampler_file_matches_the_readings_it_came_from():
+    rows = real_rows()[:3]
+    s = series(rows)
+    a, b = rows[0], rows[1]
+    secs = (
+        int(b["valkey_info"]["server_time_usec"])
+        - int(a["valkey_info"]["server_time_usec"])
+    ) / 1e6
+    assert round(secs, 6) == 1.000759 and s["t"] == [0.0, 1.0, 2.0]
+
+    # the disk, as iostat works it out from /sys/block/<dev>/stat: 34734 reads and 261 writes completed in the
+    # second, 329224 and 59624 sectors of 512 B, 3289 ms and 62 ms spent on them, 3351 ms in queue, busy 550 ms
+    assert s["disk_read_iops"][1] == float(f"{34734 / secs:.4g}") == 34710.0
+    assert s["disk_write_iops"][1] == float(f"{261 / secs:.4g}") == 260.8
+    assert s["disk_read_mb"][1] == float(f"{329224 * 512 / 2**20 / secs:.4g}") == 160.6
+    assert s["disk_write_mb"][1] == float(f"{59624 * 512 / 2**20 / secs:.4g}") == 29.09
+    assert s["disk_read_merges_s"][1] == 0.0 and s["disk_write_merges_s"][1] == 0.0
+    assert s["disk_r_await_ms"][1] == float(f"{3289 / 34734:.4g}") == 0.09469
+    assert s["disk_w_await_ms"][1] == float(f"{62 / 261:.4g}") == 0.2375
+    assert s["disk_aqu_sz"][1] == float(f"{3351 / (secs * 1000):.4g}") == 3.348
+    assert s["disk_util_pct"][1] == float(f"{550 / (secs * 10):.4g}") == 54.96
+    assert s["disk_in_flight"] == [0, 3, 8]  # a gauge: the reading itself
+    assert (
+        s["disk_req_sz_kb"][1]
+        == float(f"{(329224 + 59624) * 512 / 1024 / (34734 + 261):.4g}")
+        == 5.556
+    )
+
+    # the CPU split: the machine over its cores (/proc/stat, 93 user and 95 system ticks of 1577), the server's
+    # main thread (INFO, 0.300646 s user and 0.500631 s system), and the storage engine's IO threads
+    assert s["host_cpu_user_pct"][1] == round(100 * 93 / 1577, 2) == 5.9
+    assert s["host_cpu_sys_pct"][1] == round(100 * 95 / 1577, 2) == 6.02
+    assert s["valkey_cpu_user_pct"][1] == round(100 * 0.300646 / secs, 2) == 30.04
+    assert s["valkey_cpu_sys_pct"][1] == round(100 * 0.500631 / secs, 2) == 50.03
+    assert s["valkey_cpu_total_pct"][1] == 80.07
+    assert s["asio_cpu_pct"][1] == 69.95
+
+    # an INFO counter as a rate: 81042 commands and 61595 key hits in the second
+    assert s["total_commands_s"][1] == round(81042 / secs, 2) == 80980.54
+    assert s["keyspace_hits_s"][1] == round(61595 / secs, 2) == 61548.28
+    assert s["ops"][1] == 80979  # every command's cmdstat calls, the sampler's left out
+
+    # a percentile of one command's own calls: 19498 sets in the second, 18945 of them at or under 1 us, so the
+    # median is inside that bucket and the 99th falls between 2 and 4
+    assert s["server_set_p50_us"][1] == float(f"{9749 / 18945:.3g}") == 0.515
+    assert s["server_set_p99_us"][1] == 2.37
+    assert s["server_set_us"][1] == 0.53  # its mean over the same calls, from cmdstat
+
+    # every series the pages chart but the three promotion counters this build has no field for, and the
+    # throttle rate, which it reports as -1 while it is not throttling
+    from dashboards.explorer.cells import SERIES_IDS
+
+    assert [i for i in SERIES_IDS if i not in s] == [
+        "transient_promotions_s",
+        "promotion_clients_served_s",
+        "permanent_promotions_s",
+        "throttle_rate",
+    ]
+
+
+def test_series_of_a_file_with_fewer_sources_holds_what_those_sources_allow():
+    rows = real_rows()[:3]
+    drop = lambda *names: [{k: v for k, v in r.items() if k not in names} for r in rows]
+    info_only = series(drop("disk", "process_cpu", "latency_histogram"))
+    # the INFO series stand, including the two disk and memory shares INFO itself reports
+    assert info_only["total_commands_s"][1] == 80980.54
+    assert info_only["used_memory"][0] == 1072927336
+    assert (
+        info_only["server_set_us"][1] == 0.53 and info_only["disk_hit_pct"][1] == 54.38
+    )
+    # what the sources it did not record would have given is left out, not null
+    assert [
+        k for k in info_only if k.startswith(("disk_read", "host_cpu", "asio"))
+    ] == []
+    assert "server_p50_us" not in info_only and "server_set_p50_us" not in info_only
+
+    with_cpu = series(drop("disk", "latency_histogram"))
+    assert (
+        with_cpu["host_cpu_user_pct"][1] == 5.9 and with_cpu["asio_cpu_pct"][1] == 69.95
+    )
+    assert [k for k in with_cpu if k.startswith("disk_read")] == []

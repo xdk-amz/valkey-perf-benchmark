@@ -53,6 +53,10 @@ const SERIES_DEFS = [
   { id: "server_p99_us", group: "Latency (server)", name: "Server command time p99", unit: "µs" },
   { id: "server_get_us", group: "Latency (server)", name: "Server time per GET", unit: "µs" },
   { id: "server_set_us", group: "Latency (server)", name: "Server time per SET", unit: "µs" },
+  { id: "server_get_p50_us", group: "Latency (server)", name: "Server GET time p50", unit: "µs" },
+  { id: "server_get_p99_us", group: "Latency (server)", name: "Server GET time p99", unit: "µs" },
+  { id: "server_set_p50_us", group: "Latency (server)", name: "Server SET time p50", unit: "µs" },
+  { id: "server_set_p99_us", group: "Latency (server)", name: "Server SET time p99", unit: "µs" },
 ];
 const SERIES_NOTE = "0 s is the start of the measured run; the populate and warmup before it are negative. A counter is "
   + "shown as its per-second rate, a gauge as it was read. Server command time is the time the server spent in each "

@@ -556,6 +556,44 @@ def _latency_server(
         vals[key].append(round(usec / calls, 2) if calls > 0 and usec >= 0 else None)
 
 
+# the commands LATENCY HISTOGRAM gives a percentile of its own, by series id: the quantile of that one command's
+# calls, where SERIES_COMMAND_US holds its mean and server_p50_us and server_p99_us hold every command together
+SERIES_COMMAND_PERCENTILE = {
+    "get": ("server_get_p50_us", "server_get_p99_us"),
+    "set": ("server_set_p50_us", "server_set_p99_us"),
+}
+
+
+def _command_histogram(row: Optional[Dict[str, Any]], cmd: str) -> Dict[int, int]:
+    """Calls at or under each bucket (µs) of one command's LATENCY HISTOGRAM reading, cumulative; empty when the
+    row has no reading of that command, which is how a command with no call yet reads.
+    """
+    h = (row or {}).get("latency_histogram") or {}
+    buckets = (h.get(cmd) or {}).get("histogram_usec") if isinstance(h, dict) else None
+    if not isinstance(buckets, dict):
+        return {}
+    return {int(b): int(n) for b, n in buckets.items()}
+
+
+def _latency_command(
+    vals: Dict[str, List[Any]], prev: Optional[Dict[str, Any]], row: Dict[str, Any]
+) -> None:
+    """Append the p50 and p99 of each timed command's own calls between two LATENCY HISTOGRAM readings, in µs,
+    interpolated inside the power-of-2 bucket the quantile falls in. None on the first row, on a row the command
+    took no call in, and across a `LATENCY RESET`; a command the workload never ran has no reading, so its
+    series are all null and series() leaves them out."""
+    for cmd, (p50_key, p99_key) in SERIES_COMMAND_PERCENTILE.items():
+        after = _command_histogram(row, cmd)
+        before = _command_histogram(prev, cmd) if prev is not None else {}
+        p50, p99 = (
+            _percentiles(before, after, (0.5, 0.99))
+            if prev is not None and after
+            else (None, None)
+        )
+        vals[p50_key].append(p50)
+        vals[p99_key].append(p99)
+
+
 def series(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The per-second series of one rep from its sampled rows, in time order: t (seconds since the first row),
     phases (the t each phase's rows start at), and for each of SERIES_IDS a value per t, null where a reading is
@@ -608,6 +646,7 @@ def series(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         vals["server_p50_us"].append(p50)
         vals["server_p99_us"].append(p99)
         _latency_server(vals, info, prev["valkey_info"] if prev is not None else None)
+        _latency_command(vals, prev, r)
         for k, f in SERIES_INFO.items():
             v = info.get(f)
             vals[k].append(int(v) if v not in (None, "") else None)

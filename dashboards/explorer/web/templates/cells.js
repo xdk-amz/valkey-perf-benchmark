@@ -101,7 +101,7 @@ async function cellsOf(keys) {
     // the label lines and cards use: the cell, its branch and commit
     const out = { key, color: LINE_COLORS[i % LINE_COLORS.length], label: e ? `${cid} · ${e.build.ref} ${e.build.sha.slice(0, 7)}` : cid, e };
     if (!e) return { ...out, missing: "run not published" };
-    const doc = await getRun(rid);
+    const doc = await getSeries(rid); // every chart here is a series, so the run's series file comes too
     const cell = doc.cells.find((c) => c.id === cid);
     return cell ? { ...out, doc, cell } : { ...out, missing: "cell not in the run" };
   }));
