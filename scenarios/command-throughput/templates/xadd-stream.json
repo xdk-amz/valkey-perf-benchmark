@@ -1,0 +1,75 @@
+{
+ "name": "xadd-stream",
+ "scenario": "command-throughput",
+ "shape": "xadd",
+ "description": "xadd by stream length, pipeline depth",
+ "dimensions": [
+  {
+   "field": "stream_length",
+   "label": "stream length",
+   "values": [
+    10,
+    100,
+    1000
+   ]
+  },
+  {
+   "field": "pipeline_depth",
+   "label": "pipeline depth",
+   "values": [
+    1,
+    16
+   ]
+  }
+ ],
+ "fixed": {
+  "fields_per_entry": 1,
+  "maxlen": 100
+ },
+ "cells": [
+  {
+   "id": "xadd-stream-sl10-p1",
+   "at": [
+    "10",
+    "1"
+   ]
+  },
+  {
+   "id": "xadd-stream-sl10-p16",
+   "at": [
+    "10",
+    "16"
+   ]
+  },
+  {
+   "id": "xadd-stream-sl100-p1",
+   "at": [
+    "100",
+    "1"
+   ]
+  },
+  {
+   "id": "xadd-stream-sl100-p16",
+   "at": [
+    "100",
+    "16"
+   ]
+  },
+  {
+   "id": "xadd-stream-sl1k-p1",
+   "at": [
+    "1000",
+    "1"
+   ]
+  },
+  {
+   "id": "xadd-stream-sl1k-p16",
+   "at": [
+    "1000",
+    "16"
+   ]
+  }
+ ],
+ "base_sha": "dbef26a6324d29b5e862d3d4c5343e86aae63bc5",
+ "base_ref": "explorer-main"
+}

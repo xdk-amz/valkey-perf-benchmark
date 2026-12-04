@@ -1,0 +1,11 @@
+{
+ "description": "xadd by stream length, pipeline depth",
+ "configs": [
+  "xadd-stream-sl10-p1",
+  "xadd-stream-sl10-p16",
+  "xadd-stream-sl100-p1",
+  "xadd-stream-sl100-p16",
+  "xadd-stream-sl1k-p1",
+  "xadd-stream-sl1k-p16"
+ ]
+}
