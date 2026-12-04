@@ -613,12 +613,10 @@ function notOnBoth(cells) {
 }
 
 // ---------- sides that pool sittings ----------
-// A side's sessions are the data sets its runs were published under: one data set is one sitting of the harness as
-// it was published (a lineage screen or certification, the shards of one matrix session included), which is the
-// grain the explorer groups runs of a build into. A build side holding more than one pools sittings, and a
-// comparison never crosses them, so the page says so; ad= and bd= scope a side to one data set (README.md).
-// the sittings a side holds: each run's session id, and for a run written before those ids its data set,
-// which is the sitting as it was published
+// A side's sessions are the run.session_id its runs carry: one id is one sitting of the harness, both builds of
+// an A/B and every shard of a sharded sitting included. A run written before those ids counts as its data set,
+// the sitting as it was published. A build side holding more than one pools sittings, and a comparison never
+// crosses them, so the page says so; ad= and bd= scope a side to one data set (README.md).
 const sideSessions = (side) => [...new Set(sideRuns(side).map((r) => r.session_id || r.data_set))];
 const pooledSides = () => ["a", "b"].filter((k) => S[k]).map((k) => [k.toUpperCase(), sideSessions(S[k]).length])
   .filter(([, n]) => n > 1).map(([K, n]) => `${K}: pooled across ${n} sessions: not a same-session comparison`);
