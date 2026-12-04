@@ -55,7 +55,8 @@ PINNING = re.compile(r"^server CPUs (.*), client CPUs (.*)$")
 def sequence_pairs(cid: str, anchor: str, seq) -> List[str]:
     """One pair id per rep of a cell's sequence: the reps of one B group share ``<cell>.<group>``, and an anchor
     rep takes the group after it. An anchor with no group after it (the last one of a cell that starts with the
-    anchor) gets the next unused group number, so it pairs with nothing and no two reps of a build share an id.
+    anchor, or any of them in a part of a sequence that has no B group yet, as an incremental save sees) gets
+    the next unused group number, so it pairs with nothing and no two reps of a build share an id.
     """
     groups, g, in_group = [], -1, False
     for _, leg, _ in seq:
@@ -67,15 +68,15 @@ def sequence_pairs(cid: str, anchor: str, seq) -> List[str]:
                 g += 1
                 in_group = True
             groups.append(g)
-    out = []
+    out, unused = [], g  # g is the last group number, -1 when the sequence has none
     for i, gi in enumerate(groups):
         if gi is None:
             after = next((x for x in groups[i:] if x is not None), None)
-            gi = (
-                after
-                if after is not None
-                else max(x for x in groups if x is not None) + 1
-            )
+            if after is None:
+                unused += 1
+                gi = unused
+            else:
+                gi = after
         out.append(f"{cid}.{gi}")
     return out
 

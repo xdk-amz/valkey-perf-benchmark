@@ -286,10 +286,12 @@ def matrix_docs(
     ref=None,
     cpus_per_io_thread=False,
     per_io_thread_runs=False,
+    slots=None,
 ):
     """The run files of one matrix session. cpus_per_io_thread: the server takes a CPU per io thread, as a
     matrix run does, so the pinning and cores follow a cell's io-threads. per_io_thread_runs: write the
-    session's cells in one call per io-threads value, the files published data was split into.
+    session's cells in one call per io-threads value, the files published data was split into. slots: keep only
+    the first N run-order slots of every cell, what an incremental save part way through a run holds.
     """
     cfg = matrix_runner.load("command-throughput", "@iot4-p1")
     cells_ = [c for g in cfg["test_groups"] for c in g["scenarios"]]
@@ -330,6 +332,8 @@ def matrix_docs(
         ]
         manifest["order"], manifest["aba_rounds"] = "aba", aba_rounds
         manifest["builds"] = [{"label": label, "sha": sha} for label, sha in BUILDS]
+    if slots is not None:
+        rows = [r for r in rows if r["window_order_slot"] < slots]
     server_cpus = {
         c["id"]: f"0-{c['io_threads'] - 1}" if cpus_per_io_thread else "1-6"
         for c in cells_
@@ -503,6 +507,28 @@ def test_matrix_aba_reps_take_the_pair_ids_of_their_run_order():
     assert pairs("candidate", first) == [f"{first}.{k}" for k in (0, 1, 2)]
     assert pairs("unstable", second) == [f"{second}.{k}" for k in (1, 2, 3)]
     assert pairs("candidate", second) == [f"{second}.{k}" for k in (0, 1, 2, 3)]
+
+
+def test_matrix_aba_partial_save_of_a_cell_with_only_anchor_reps(tmp_path):
+    """The incremental save a runner makes part way through an ABA run: a cell whose B reps have not run yet
+    is written with its anchor reps alone, and the pair ids the finished run gives those reps are the same.
+    """
+    partial, cells_ = matrix_docs(aba_rounds=3, slots=1)
+    # cell 0 starts with A, so its one rep so far has no B group to pair with
+    first = cells_[0]["id"]
+    by_build = lambda docs, label: next(  # noqa: E731
+        d for d in docs if d["run"]["build"]["ref"] == CHECKOUT[label][1]
+    )
+    anchor = by_build(partial, "unstable")
+    cell = next(c for c in anchor["cells"] if c["id"] == first)
+    assert [r["pair"] for r in cell["reps"]] == [f"{first}.0"]
+    assert schema.check_doc(anchor, anchor["run"]["id"]) == []
+    data = published(tmp_path / "data", partial)
+    assert cli.main(["check", str(data), "--data-root", str(data)]) == 0
+    # the same cell once its B reps have run: the anchor's first rep keeps the group it was written with
+    full, _ = matrix_docs(aba_rounds=3)
+    done = next(c for c in by_build(full, "unstable")["cells"] if c["id"] == first)
+    assert [r["pair"] for r in done["reps"]] == [f"{first}.{k}" for k in (0, 1, 2, 3)]
 
 
 def test_matrix_aba_without_a_recorded_run_order_keeps_the_rotation_pair_ids():
