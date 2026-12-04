@@ -11,6 +11,7 @@ import copy
 import gzip
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -3922,3 +3923,86 @@ def test_a_chart_says_when_its_series_were_not_matched_to_the_rep(tmp_path):
         *write(tmp_path, docs[1], docs[2]),
     )["both"]
     assert both == f"{got['rate'][0]} {got['time-order'][0]}"
+
+
+# ---------- the delta colour scale ----------
+@node
+def test_the_delta_scale_reads_the_size_of_the_change_and_no_bar():
+    """deltaShade: the neutral at 0.5% and under, full colour at 100%, and a log ramp between, so half way
+    along it is the geometric mean of the two. No bar of any size enters it, and a mark with no change to read
+    takes the middle of the ramp.
+    """
+    mid = (0.5 * 100) ** 0.5  # the |change| half way along a log ramp from 0.5% to 100%
+    q = {
+        "zero": "deltaShade(0, false).t",
+        "under_floor": "deltaShade(0.4, false).t",
+        "on_the_floor": "deltaShade(0.5, false).t",
+        "just_past": "deltaShade(0.5001, false).t",
+        "mid": f"deltaShade({mid}, false).t",
+        "cap": "deltaShade(100, false).t",
+        "past_cap": "deltaShade(250, false).t",
+        "no_change": "deltaShade(null, false)",
+        "no_delta_on_a_side": "markShade({ status: 'worse' }).style",
+        # the same |change| reads the same shade whatever bar the reader has set
+        "bars": "[2, 5, 20].map(() => deltaShade(10, false).t)",
+        # the ink band of a tick is the change it names: up to 2%, up to 25%, above it
+        "bands": "[1, 2, 5, 10, 25, 50, 100].map((d) => (d <= 2 ? 1 : d <= 25 ? 2 : 3))",
+    }
+    got = harness("eval:compare", q, CI1)
+    # 0.5% and under is the ramp's own zero: the neutral
+    assert got["zero"] == 0 and got["under_floor"] == 0 and got["on_the_floor"] == 0
+    assert abs(got["just_past"]) < 1e-4
+    assert abs(got["mid"] - 0.5) < 1e-9
+    assert got["cap"] == 1 and got["past_cap"] == 1
+    assert len(set(got["bars"])) == 1
+    # a mark read on one side with no change on the page keeps the middle of the ramp
+    assert got["no_change"] is None
+    assert got["no_delta_on_a_side"] == "--t: 0.500"
+    assert got["bands"] == [1, 1, 2, 2, 2, 3, 3]
+
+
+@node
+def test_the_delta_scales_direction_follows_the_metrics_operator(tmp_path):
+    """Which side of the ramp a mark takes is the metric's operator over the sign of its change: a cell whose
+    throughput rose 20% and whose p50 latency fell 20% is on the faster side of both, though the two changes
+    have opposite signs, and both take the shade of a 20% change. Every measured cell is shaded by its own
+    change, a within-bar one included; a noisy cell and one with nothing to judge are off the ramp.
+    """
+    a = renamed(load(CI1), "sc-a")
+    b = scaled(load(CI1), "sc-b", {"ops": 1.2, "p50_ms": 0.8})
+    b["run"]["build"].update(sha="d" * 40, ref="9.2.0")
+    b = schema.finish(b)
+    # each metric on its own tab, so the bar in force is that metric's own (metrics.json <metric>.bar)
+    one = (
+        "(async () => { S = parseHash('#a=sc-a&b=sc-b&m=%s'); const st = await compareState();"
+        " const c = [...st.cells.values()].find((x) => x.a && x.b && x.a.ops && x.b.ops);"
+        " const j = judge(c.a['%s'], c.b['%s'], '%s');"
+        " return [j.status, j.pct, markShade(j).cls, markShade(j).style]; })()"
+    )
+    q = {
+        "ops": one % ("tps", "ops", "ops", "ops"),
+        "ms": one % (("p50", *(("p50_ms",) * 3))),
+        # the sign alone does not pick the side: the same +1.5% is faster on a rise-is-better metric and slower
+        # on a fall-is-better one, and a cell Compare counted within the bar is shaded all the same
+        "within_up": "markShade({ status: 'within', pct: 1.5 }, 'ops')",
+        "within_up_ms": "markShade({ status: 'within', pct: 1.5 }, 'p50_ms').cls",
+        "within_down": "markShade({ status: 'within', pct: -1.5 }, 'ops').cls",
+        "within_neutral": "markShade({ status: 'within', pct: 0.4 }, 'ops')",
+        "off_ramp": "['noisy', 'invalid'].map((s) => markShade({ status: s, pct: 1 }, 'ops').cls)",
+        "operators": "['ops', 'p50_ms'].map((m) => DATA.metrics[m].operator)",
+    }
+    got = harness("eval:compare", q, *write(tmp_path, a, b))
+    assert got["operators"] == [">", "<"]
+    # a 20% change on the log ramp from 0.5% to 100%, whatever the bar is
+    t = f"--t: {math.log(20 / 0.5) / math.log(100 / 0.5):.3f}"
+    assert got["ops"][0] == "better" and got["ops"][1] > 0
+    assert got["ms"][0] == "better" and got["ms"][1] < 0
+    assert [got["ops"][2], got["ms"][2]] == ["sc-better", "sc-better"]
+    assert [got["ops"][3], got["ms"][3]] == [t, t]
+    # a within-bar cell at +1.5% takes the faster hue at a light shade, not the neutral
+    small = f"--t: {math.log(1.5 / 0.5) / math.log(100 / 0.5):.3f}"
+    assert got["within_up"] == {"cls": "sc-better", "style": small}
+    assert got["within_up_ms"] == "sc-worse" and got["within_down"] == "sc-worse"
+    # under the floor it is the neutral, on either side
+    assert got["within_neutral"] == {"cls": "sc-better", "style": "--t: 0.000"}
+    assert got["off_ramp"] == ["sc-noisy", "sc-void"]

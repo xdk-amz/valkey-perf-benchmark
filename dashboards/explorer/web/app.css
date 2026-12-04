@@ -14,6 +14,24 @@
   /* orange: worse than the panel's centre row; blue: better (report-standards) */
   --worse: oklch(66% 0.15 52);
   --better: oklch(55% 0.13 250);
+  /* ---- the delta scale: the one place its stops are written ----
+     A mark is coloured by the SIZE of its change and the direction it went: the neutral at 0.5% and under,
+     growing to full colour at 100%, faster blue and slower orange. compare.js carries only the intensity, as
+     --t (0 at the neutral, 1 at full colour), and the stylesheet mixes the neutral with the full stop at --t in
+     oklab, so equal steps of log change read as equal steps of colour. The bar does not enter the colour at
+     all. Only these stops change between themes; the rule that reads --t does not. The lineage manager uses the
+     same values.
+     sc-ink-<dir>-1..3 are the text colours for the three bands of each ramp (the legend writes a tick's own
+     change on the tick's own shade): 1 up to 2%, 2 up to 25%, 3 above it, which is where black and white swap
+     places on the shade. */
+  --sc-mid: #dee2e6;                        /* no change, and every state read off the ramp */
+  --sc-up-hi: #175ea0;                      /* faster at full colour */
+  --sc-dn-hi: #a8380b;                      /* slower at full colour */
+  --sc-ink-up-1: #000000; --sc-ink-up-2: #000000; --sc-ink-up-3: #ffffff;
+  --sc-ink-dn-1: #000000; --sc-ink-dn-2: #000000; --sc-ink-dn-3: #ffffff;
+  --sc-ink-page: #1e1e1e;                   /* the scale's own ink, on the neutral */
+  --sc-noisy: #adb5bd;                     /* too spread out to read: striped, never on the ramp */
+  --sc-void: #ffffff; --sc-void-edge: #ced4da;  /* not measured, or too few reps to judge: off the ramp */
   --font-sans: "Helvetica Neue", Helvetica, Arial, "Liberation Sans", sans-serif;
   --font-mono: "SF Mono", "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
@@ -35,6 +53,15 @@
     --focus: oklch(75% 0.11 265);
     --worse: oklch(72% 0.14 52);
     --better: oklch(68% 0.12 250);
+    /* the delta scale, re-pointed: on a dark surface the ramp runs from the dark neutral to a bright full
+       colour, so intensity still means the size of the change. */
+    --sc-mid: #3b3f46;
+    --sc-up-hi: #a5d8ff; --sc-dn-hi: #ffd8a8;
+    --sc-ink-up-1: #ffffff; --sc-ink-up-2: #000000; --sc-ink-up-3: #000000;
+    --sc-ink-dn-1: #ffffff; --sc-ink-dn-2: #000000; --sc-ink-dn-3: #000000;
+    --sc-ink-page: #e9ecef;
+    --sc-noisy: #6c757d;
+    --sc-void: #1f2126; --sc-void-edge: #495057;
   }
 }
 * { box-sizing: border-box; }

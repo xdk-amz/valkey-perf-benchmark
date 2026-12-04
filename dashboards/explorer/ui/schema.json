@@ -565,7 +565,7 @@
   "Comparison Totals Table": {
    "purpose": "Worse, Within bar and Better over every cell both series have.",
    "fields": "cells[].metrics.<metric>, cells[].reps[]",
-   "format": "a column per outcome, Worse | Within bar | Better, with Invalid and Noisy only when some cell is one of them; one Total row",
+   "format": "a column per outcome, each headed by the scale swatch of that outcome, Worse | Within bar | Better, with Invalid and Noisy only when some cell is one of them; one Total row",
    "hidden": "a comparison with no shared cell shows the note instead",
    "pages": ["Compare"]
   },
@@ -579,8 +579,15 @@
   "Compare Legend": {
    "purpose": "What a row's colour, its band and its dots mean, and what bar is in force.",
    "fields": "bars.json <metric>, metrics.json <metric>.operator",
-   "format": "swatches: Worse, Within bar, Better, Invalid (no measurement, or under 5 pairs) when any cell is, \"bar: 5% and 50 ns per call\", min to max, \u00b11 std dev, pairs, B against A (hover)",
+   "format": "the delta scale's key, then swatches: Noisy and Invalid (no measurement, or under 5 pairs) when any cell is one, \"bar: 5% and 50 ns per call\", min to max, \u00b11 std dev, pairs, B against A (hover)",
    "hidden": "with Compare Panels",
+   "pages": ["Compare"]
+  },
+  "Compare Delta Scale": {
+   "purpose": "What a mark's shade means: the size of its change, and the direction it went.",
+   "fields": "cells[].metrics.<metric>, metrics.json <metric>.operator",
+   "format": "the ramp, slower at full colour on the left and faster on the right with the neutral in the middle, ticks at 1%, 2%, 5%, 10%, 25%, 50% and 100% each side painted the shade they name and 0 in the middle, then \"slower \u2190 \u2192 faster. Shade grows with log(|change|) from 0.5% to full at \u00b1100%.\"",
+   "hidden": "with Compare Legend",
    "pages": ["Compare"]
   },
   "Compare Panel": {
@@ -635,7 +642,7 @@
   "Cell Comparison Table": {
    "purpose": "The cell's two medians, their change and the comparison.",
    "fields": "cells[].metrics.<metric>, cells[].reps[]",
-   "format": "the metric's name | A | B | Change | Absolute | Pairs | Comparison, one median row; \"not on A\" where a side lacks the cell",
+   "format": "the metric's name | A | B | Change | Absolute | Pairs | Comparison, one median row whose Change carries the cell's own scale swatch; \"not on A\" where a side lacks the cell",
    "hidden": "a cell charted over time shows the charts instead",
    "pages": ["Compare"]
   },

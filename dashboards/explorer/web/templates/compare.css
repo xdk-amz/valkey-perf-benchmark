@@ -1,27 +1,67 @@
 /* Compare template: the #4959 report's rows (bar band, pair dots, median diamond, change at the right) */
-:root { --inside: oklch(62% 0.01 260); --cband: oklch(91% 0.004 260); --cband-edge: oklch(60% 0.01 260); --pairdot: oklch(55% 0.01 260);
-  /* Worse text at 4.5:1 on paper; the diamonds keep the brighter --worse */
-  --worse-text: oklch(53% 0.15 45); }
-@media (prefers-color-scheme: dark) { :root { --inside: oklch(66% 0.01 260); --cband: oklch(30% 0.006 260); --cband-edge: oklch(55% 0.01 260);
-  --pairdot: oklch(66% 0.01 260); --worse-text: var(--worse); } }
-.sw.inside { background: var(--inside); width: 9px; height: 9px; transform: rotate(45deg); }
+:root { --cband: oklch(91% 0.004 260); --cband-edge: oklch(60% 0.01 260); --pairdot: oklch(55% 0.01 260); }
+@media (prefers-color-scheme: dark) { :root { --cband: oklch(30% 0.006 260); --cband-edge: oklch(55% 0.01 260);
+  --pairdot: oklch(66% 0.01 260); } }
 .sw.cband { background: var(--cband); width: 22px; box-shadow: inset 0 0 0 1px var(--cband-edge); }
 .sw.pairdot { background: var(--pairdot); width: 6px; height: 6px; border-radius: 50%; }
-.legend .sw.worse, .legend .sw.better { width: 9px; height: 9px; transform: rotate(45deg); }
+
 svg.dots .cband { fill: var(--cband); stroke: var(--cband-edge); stroke-width: 0.75; }
 svg.dots .pair { fill: var(--pairdot); fill-opacity: 0.65; }
-svg.dots .med { stroke: var(--paper); stroke-width: 1; }
-svg.dots .med.worse { fill: var(--worse); } svg.dots .med.better { fill: var(--better); } svg.dots .med.within { fill: var(--inside); }
-svg.dots .med.invalid, svg.dots .med.noisy { fill: var(--paper); stroke: var(--ink-2); stroke-width: 1.2; }
-svg.dots .val.noisy { fill: var(--ink-2); font-style: italic; }
-td.v-noisy { color: var(--ink-2); font-style: italic; }
-svg.dots .val.invalid { fill: var(--ink-2); font-style: italic; }
-td.v-invalid { color: var(--ink-2); font-style: italic; }
-.legend .sw.invalid { width: 9px; height: 9px; transform: rotate(45deg); border: 1.2px solid var(--ink-2); background: var(--paper); }
 svg.dots .val { font-size: 10.5px; }
-svg.dots .val.worse { fill: var(--worse-text); font-weight: 600; } svg.dots .val.better { fill: var(--better); font-weight: 600; }
-svg.dots .val.within { fill: var(--mute); }
-td.v-worse { color: var(--worse-text); font-weight: 600; } td.v-better { color: var(--better); font-weight: 600; }
+
+/* ---------- the delta scale, wherever Compare draws a mark (compare.js markShade()) ----------
+   A measured mark carries --t, the size of its change (0 at the neutral, 1 at full colour), and its shade is
+   the neutral mixed with its own side's full stop at --t in oklab. The stops are app.css's, written once for
+   the whole site; this file only says which mark takes which. Every measured cell takes the shade of its own
+   change, whatever Compare counted it as, so the colour says the size and the direction and the counts say the
+   outcome. A noisy cell and one with nothing to judge are flat and off the ramp. */
+.sw.sc { display: inline-block; width: 10px; height: 10px; margin-right: var(--s1); vertical-align: -1px; }
+.sc-mid { background: var(--sc-mid); }
+.sc-better { background: color-mix(in oklab, var(--sc-up-hi) calc(var(--t, 0.5) * 100%), var(--sc-mid)); }
+.sc-worse { background: color-mix(in oklab, var(--sc-dn-hi) calc(var(--t, 0.5) * 100%), var(--sc-mid)); }
+.sc-noisy { background: repeating-linear-gradient(135deg, var(--sc-noisy) 0 2px, var(--sc-mid) 2px 4px); }
+.sc-void { background: var(--sc-void); box-shadow: inset 0 0 0 1px var(--sc-void-edge); }
+svg.dots .med { stroke: var(--paper); stroke-width: 1; }
+svg.dots .med.sc-mid { fill: var(--sc-mid); }
+svg.dots .med.sc-better { fill: color-mix(in oklab, var(--sc-up-hi) calc(var(--t, 0.5) * 100%), var(--sc-mid)); }
+svg.dots .med.sc-worse { fill: color-mix(in oklab, var(--sc-dn-hi) calc(var(--t, 0.5) * 100%), var(--sc-mid)); }
+/* noisy takes the stripe pattern its own panel defines (fill attribute); nothing to judge takes the void stop */
+svg.dots .med.sc-noisy { stroke: var(--sc-void-edge); stroke-width: 1.2; }
+svg.dots .med.sc-void { fill: var(--sc-void); stroke: var(--sc-void-edge); stroke-width: 1.2; }
+/* the change beside a row, and in the cell table: the full stop of the side it went, which reads on paper in
+   either theme. The shade itself is the diamond's and the swatch's; text only takes the direction. */
+svg.dots .val.sc-better { fill: var(--sc-up-hi); font-weight: 600; }
+svg.dots .val.sc-worse { fill: var(--sc-dn-hi); font-weight: 600; }
+svg.dots .val.sc-mid { fill: var(--mute); }
+svg.dots .val.sc-noisy, svg.dots .val.sc-void { fill: var(--ink-2); font-style: italic; }
+td.v-noisy, td.v-invalid { color: var(--ink-2); font-style: italic; }
+/* where color-mix is not supported the ramp cannot be mixed, so every shade falls back to its flat colour */
+@supports not (background: color-mix(in oklab, #000 50%, #fff)) {
+  .sc-better { background: var(--better); } .sc-worse { background: var(--worse); }
+  svg.dots .med.sc-better { fill: var(--better); } svg.dots .med.sc-worse { fill: var(--worse); }
+}
+
+/* ---------- the delta scale's key in the legend ----------
+   The ramp runs the width of the strip: slower at full colour on the left, the neutral at the middle, faster at
+   full colour on the right, with no flat band anywhere, because the scale is continuous. A tick is placed at
+   the position the scale's own rule gives it (compare.js scaleKey()) and carries its own --t, so it is painted
+   exactly the shade a cell of that change is painted and its label is the ink of that shade's band. */
+.scale { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s1); margin-right: var(--s1); padding: 0 20px; }
+.scl { position: relative; width: 100%; max-width: 560px; height: 31px; font-size: 11px; line-height: 1.5; }
+.scg { position: absolute; left: 0; right: 0; top: 0; height: 9px; border: 1px solid var(--hair); border-radius: 2px;
+  background: linear-gradient(90deg in oklab, var(--sc-dn-hi) 0, var(--sc-mid) 50%, var(--sc-up-hi) 100%); }
+.scstops { position: absolute; left: 0; right: 0; top: 12px; height: 19px; }
+.scstops b { position: absolute; top: 0; transform: translateX(-50%); font-weight: 400; padding: 1px 4px;
+  border-radius: 2px; white-space: nowrap; }
+.scstops .s-up { background: color-mix(in oklab, var(--sc-up-hi) calc(var(--t) * 100%), var(--sc-mid)); }
+.scstops .s-dn { background: color-mix(in oklab, var(--sc-dn-hi) calc(var(--t) * 100%), var(--sc-mid)); }
+.scstops .s-mid { background: var(--sc-mid); color: var(--sc-ink-page); }
+.scstops .s-up.sb1 { color: var(--sc-ink-up-1); } .scstops .s-up.sb2 { color: var(--sc-ink-up-2); }
+.scstops .s-up.sb3 { color: var(--sc-ink-up-3); }
+.scstops .s-dn.sb1 { color: var(--sc-ink-dn-1); } .scstops .s-dn.sb2 { color: var(--sc-ink-dn-2); }
+.scstops .s-dn.sb3 { color: var(--sc-ink-dn-3); }
+.scn { font-size: 11px; color: var(--mute); max-width: 560px; white-space: normal; }
+td.v-worse { color: var(--sc-dn-hi); font-weight: 600; } td.v-better { color: var(--sc-up-hi); font-weight: 600; }
 table.coverage caption { text-align: left; font-weight: 600; margin: var(--s4) 0 var(--s1); }
 .sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr)); gap: var(--s5); margin-top: var(--s4); }
 .side { min-width: 0; }

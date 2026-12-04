@@ -442,6 +442,37 @@ function judge(ra, rb, m, bothA = false) {
 const MIN_REPS = 5;
 // a judged cell, or an invalid one with too few reps to judge: both have a change to draw
 const compared = (j) => ["within", "worse", "better", "invalid", "noisy"].includes(j.status) && j.pct != null;
+
+// ---------- the delta colour scale ----------
+// A mark is coloured by the SIZE of its change and the direction it went, and by nothing else: the bar is the
+// reader's own judgement and does not enter the colour. The ramp is logarithmic in |change| from the neutral at
+// 0.5% to full colour at 100%, so a fixed multiple of the change is a fixed step of colour over the whole range
+// a benchmark reads. Every measured cell takes the shade of its own change, whatever Compare counted it as, so
+// a cell within the bar at +1.5% is a light faster shade: the colour says the size and the direction, the
+// counts say the outcome. The stops are the stylesheet's, one set per theme, so this carries only the
+// intensity, as --t (app.css). Which direction is faster is the metric's: its operator says whether a rise or
+// a fall is the better one.
+const SCALE_CAP_PCT = 100; // |change| where the colour is full
+const SCALE_FLOOR_PCT = 0.5; // |change| at or under which the colour is the neutral
+const SCALE_UNKNOWN = 0.5; // read faster or slower, but the change did not reach the page: mid-ramp
+const shadeT = (m) => Math.min(1, Math.max(0, Math.log(m / SCALE_FLOOR_PCT) / Math.log(SCALE_CAP_PCT / SCALE_FLOOR_PCT)));
+function deltaShade(pct, worse) {
+  if (pct == null || isNaN(pct)) return null; // no change to scale by
+  return { dir: worse ? "worse" : "better", t: shadeT(Math.abs(pct)) };
+}
+// the scale class of one cell's mark, and its --t. A noisy cell and one with nothing to judge are off the ramp;
+// every other cell is shaded by its own change, on the side the metric's operator puts that change.
+const SC_OFF_RAMP = { noisy: "sc-noisy", invalid: "sc-void" };
+function markShade(j, m) {
+  if (SC_OFF_RAMP[j.status]) return { cls: SC_OFF_RAMP[j.status] };
+  // the side the change went: the metric's operator over its sign, and for a cell with no change on the page
+  // the side Compare read it on
+  const mm = m || j.metric;
+  const worse = j.pct != null && mm ? (higherBetter(mm) ? j.pct < 0 : j.pct > 0) : j.status === "worse";
+  const s = deltaShade(j.pct, worse);
+  if (!s && j.status === "within") return { cls: "sc-mid" }; // nothing measured to colour
+  return { cls: `sc-${worse ? "worse" : "better"}`, style: `--t: ${(s ? s.t : SCALE_UNKNOWN).toFixed(3)}` };
+}
 // The metric a cell is judged on: the tab's, except that TPS takes both sides' client rate where the two do not
 // both have the server-side one (a cell the server rate was not sampled for), so such a cell is still judged.
 const cellMetric = (c, m) => (m === "server_ops" && !(c.a.server_ops && c.b.server_ops) && c.a.ops && c.b.ops ? "ops" : m);
@@ -471,8 +502,13 @@ const STATUS_TEXT = { worse: "Worse", within: "Within bar", better: "Better", in
 
 // ---------- panels (the #4959 report's per-command panels) ----------
 const TICKS = [-75, -50, -25, -10, -5, -2, 0, 2, 5, 10, 25, 50, 100, 200, 300];
+// the stripes a noisy diamond is filled with: a pattern of this panel's own, since a fill cannot be a gradient
+let panelN = 0;
+const noisyPattern = (id) => svg("defs", {}, svg("pattern", { id, width: 4, height: 4, patternUnits: "userSpaceOnUse", patternTransform: "rotate(135)" },
+  svg("rect", { width: 4, height: 4, style: "fill: var(--sc-mid)" }), svg("rect", { width: 2, height: 4, style: "fill: var(--sc-noisy)" })));
 function cmpPanel(rows, title, m, below) {
   const W = 440, LW = 150, RW = 120, RH = 22, TOP = 6, PX0 = LW, PX1 = W - RW;
+  const stripes = `sc-stripes-${++panelN}`;
   let lim = Math.log2(1.06);
   for (const r of rows) {
     if (!compared(r.j)) continue;
@@ -514,8 +550,10 @@ function cmpPanel(rows, title, m, below) {
       if (rs && rs.max > rs.min) g.append(svg("path", { class: "whisker", d: `M${pos(rs.min)},${y}H${pos(rs.max)}M${pos(rs.min)},${y - 3}v6M${pos(rs.max)},${y - 3}v6` }));
       g.append(svg("g", { class: "reps" }, j.ratios.map((v) => svg("circle", { class: "pair", cx: pos(v), cy: y, r: 2.2 }))));
       const x = X(1 + j.pct / 100);
-      g.append(svg("path", { class: `med ${j.status}`, d: `M${x},${y - 5}l5,5l-5,5l-5,-5z` }));
-      g.append(svg("text", { class: `val ${j.status}`, x: PX1 + 12, y: y + 4 }, `${pctText(j.pct)} ${absText(m, j.dabs).replace(" per call", "")}`));
+      const sc = markShade(j, m);
+      g.append(svg("path", { class: `med ${sc.cls}`, style: sc.style, fill: sc.cls === "sc-noisy" ? `url(#${stripes})` : null,
+        d: `M${x},${y - 5}l5,5l-5,5l-5,-5z` }));
+      g.append(svg("text", { class: `val ${sc.cls}`, x: PX1 + 12, y: y + 4 }, `${pctText(j.pct)} ${absText(m, j.dabs).replace(" per call", "")}`));
       tip += `A ${exact(j.a, DATA.metrics[m].unit)} (n ${j.na}) · B ${exact(j.b, DATA.metrics[m].unit)} (n ${j.nb})\n` +
         `${pctText(j.pct)}, ${absText(m, j.dabs)}, ${j.how}\n${STATUS_TEXT[j.status]}` +
         ((rs) => (rs ? `\nB against A: ${pctText(100 * (rs.min - 1))} to ${pctText(100 * (rs.max - 1))}` +
@@ -532,6 +570,7 @@ function cmpPanel(rows, title, m, below) {
     kids.push(g);
   });
   const client = rows.some((r) => r.j.metric && r.j.metric !== m);
+  if (rows.some((r) => r.j.status === "noisy")) kids.unshift(noisyPattern(stripes));
   return h("figure", { class: "panel", "data-ui": "Compare Panel", "data-ui-of": title },
     h("figcaption", {}, title, client ? h("span", { class: "sub" }, "client ops/s: no server-side rate") : null),
     svg("svg", { class: "bars dots", viewBox: `0 0 ${W} ${H}`, width: "100%", role: "group", "aria-label": `${title}: B against A` }, kids),
@@ -572,17 +611,42 @@ function panels(cells, m) {
   }).filter(Boolean);
   if (!figs.length) return null;
   const [rel, abs] = S.bar, unit = metricBar(m)[2];
+  const was = (s) => cs.some((x) => x.j.status === s);
   return h("section", { class: "block", id: "panels", "data-ui": "Compare Panels" },
     h("p", { class: "legend", "data-ui": "Compare Legend" },
-      h("span", { class: "sw worse" }), "Worse",
-      h("span", { class: "sw inside" }), "Within bar",
-      h("span", { class: "sw better" }), "Better",
-      [...cells.values()].some((c) => onBoth(c) && comparison(c, m).status === "invalid") ? [h("span", { class: "sw invalid" }), `Invalid (no measurement, or under ${MIN_REPS} pairs)`] : null,
+      scaleKey(),
+      was("noisy") ? [h("span", { class: "sw sc sc-noisy" }), "Noisy"] : null,
+      was("invalid") ? [h("span", { class: "sw sc sc-void" }), `Invalid (no measurement, or under ${MIN_REPS} pairs)`] : null,
       h("span", { class: "sw cband" }), `bar: ${rel}% and ${abs} ${unit}`,
       h("span", { class: "sw whisker" }), "min to max",
       h("span", { class: "sw sdband" }), "\u00b11 std dev",
       h("span", { class: "sw pairdot" }), "pairs, B against A (hover)"),
     h("div", { class: "panels" }, figs));
+}
+// The scale's own key: the ramp, the changes it is read by, and the rule under them. Each tick is placed by the
+// scale's own rule (shadeT) and painted the shade it names, so a label sits on its own colour, and its ink is
+// the band of that shade. The ramp stands for the two sides, so neither takes a swatch of its own.
+const SCALE_TICKS = [1, 2, 5, 10, 25, 50, 100]; // the changes named on each side
+const SCALE_INK_BANDS = [2, 25]; // band 1 is up to +-2%, band 2 up to +-25%, band 3 above it
+const SCALE_HALF = 50; // % of the strip each side's ramp takes; the neutral is at 50%
+function scaleKey() {
+  const half = SCALE_HALF;
+  const ticks = SCALE_TICKS.map((d) => ({ t: shadeT(d), label: `${d}%`,
+    band: `sb${d <= SCALE_INK_BANDS[0] ? 1 : d <= SCALE_INK_BANDS[1] ? 2 : 3}` }));
+  const chip = (k, dir) => {
+    const pos = dir === "up" ? half + half * k.t : half - half * k.t;
+    return h("b", { class: `s-${dir} ${k.band}`, style: `--t: ${k.t.toFixed(3)}; left: ${pos.toFixed(2)}%`,
+      "aria-label": `${dir === "up" ? "faster" : "slower"} by ${k.label}` }, k.label);
+  };
+  return h("span", { class: "scale", "data-ui": "Compare Delta Scale" },
+    h("span", { class: "scl" },
+      h("span", { class: "scg", "aria-hidden": "true" }),
+      h("span", { class: "scstops" },
+        [...ticks].reverse().map((k) => chip(k, "dn")),
+        h("b", { class: "s-mid", style: "left: 50%", "aria-label": "no change" }, "0"),
+        ticks.map((k) => chip(k, "up")))),
+    h("span", { class: "scn" }, `slower \u2190 \u2192 faster. Shade grows with log(|change|) from `
+      + `${SCALE_FLOOR_PCT}% to full at \u00b1${SCALE_CAP_PCT}%.`));
 }
 
 // Worse / Within bar / Better over the cells on both series, one total row
@@ -594,9 +658,12 @@ function tally(cells, m) {
   const js = both.map((c) => comparison(c, m));
   const t = Object.fromEntries(Object.keys(STATUS_TEXT).map((s) => [s, js.filter((j) => j.status === s).length]));
   const cols = [["worse", "Worse"], ["within", "Within bar"], ["better", "Better"], ...(t.invalid ? [["invalid", "Invalid"]] : []), ...(t.noisy ? [["noisy", "Noisy"]] : [])];
+  // a column's swatch stands for a whole column of cells, so it takes no --t and the stylesheet mixes the
+  // middle of the ramp; one cell's own change is on its diamond and in its cell table
+  const colSwatch = (s) => h("span", { class: `sw sc ${SC_OFF_RAMP[s] || (s === "within" ? "sc-mid" : `sc-${s}`)}` });
   return h("section", { class: "block", id: "tally", "data-ui": "Comparison Totals" },
     h("table", { class: "coverage tally", "data-ui": "Comparison Totals Table" },
-      h("thead", {}, h("tr", {}, h("td", {}), cols.map(([, x]) => h("th", { scope: "col", class: "num" }, x)))),
+      h("thead", {}, h("tr", {}, h("td", {}), cols.map(([s, x]) => h("th", { scope: "col", class: "num" }, colSwatch(s), x)))),
       h("tbody", {}, h("tr", { class: "total" }, h("th", { scope: "row" }, "Total"), cols.map(([s]) => h("td", { class: `num v-${s}` }, t[s]))))));
 }
 
@@ -738,6 +805,7 @@ function renderCellSeries(cell, cs, back) {
 function renderCellReps(m, cell, back) {
   const mm = cell.a && cell.b ? cellMetric(cell, m) : m;
   const j = judge(cell.a && cell.a[mm], cell.b && cell.b[mm], mm, bothASides(cell));
+  const jsc = compared(j) ? markShade(j, mm) : null; // the cell's own shade, beside its change
   const unit = DATA.metrics[m].unit;
   const any = cell.cb || cell.ca;
   const side = (name, st, by, c, doc) => {
@@ -764,7 +832,7 @@ function renderCellReps(m, cell, back) {
       h("tbody", {}, h("tr", {}, h("th", { scope: "row" }, "median"),
         h("td", { class: "num" }, cell.a && cell.a[mm] ? exact(cell.a[mm].value, unit) : "not on A"),
         h("td", { class: "num" }, cell.b && cell.b[mm] ? exact(cell.b[mm].value, unit) : "not on B"),
-        h("td", { class: `num v-${j.status}` }, compared(j) ? pctText(j.pct) : ""),
+        h("td", { class: `num v-${j.status}` }, jsc ? [h("span", { class: `sw sc ${jsc.cls}`, style: jsc.style }), pctText(j.pct)] : ""),
         h("td", { class: "num" }, compared(j) ? absText(m, j.dabs) : ""),
         h("td", {}, compared(j) ? j.how : ""), h("td", {}, j.why || STATUS_TEXT[j.status]))))),
     compared(j) && j.pairs.length ? h("details", { open: j.pairs.length <= 12, style: "margin-top: 12px", "data-ui": "Pairs Fold" }, h("summary", {}, `Pairs (${j.pairs.length})`),
