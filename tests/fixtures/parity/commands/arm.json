@@ -1,0 +1,244 @@
+{
+  "benchmark-threads": 90,
+  "client_cpu_range": "96-191",
+  "clients": [
+    1600
+  ],
+  "cluster_mode": false,
+  "commands": [
+    "SET",
+    "GET"
+  ],
+  "data_sizes": [
+    16,
+    128,
+    2048
+  ],
+  "duration": 180,
+  "io-threads": [
+    1,
+    9
+  ],
+  "keyspacelen": [
+    3000000
+  ],
+  "pipelines": [
+    1,
+    10
+  ],
+  "server_cpu_range": "0-8",
+  "test_groups": [
+    {
+      "group": 1,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 1600,
+          "data_size": 16,
+          "duration": 180,
+          "id": "SET",
+          "keyspacelen": 3000000,
+          "pipeline": 1,
+          "restart_before": true,
+          "test": "SET",
+          "warmup_inline": 30
+        }
+      ]
+    },
+    {
+      "group": 2,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 1600,
+          "data_size": 16,
+          "duration": 180,
+          "id": "GET",
+          "keyspacelen": 3000000,
+          "pipeline": 1,
+          "populate_with": "SET",
+          "restart_before": true,
+          "test": "GET",
+          "warmup_inline": 30
+        }
+      ]
+    },
+    {
+      "group": 3,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 1600,
+          "data_size": 16,
+          "duration": 180,
+          "id": "SET",
+          "keyspacelen": 3000000,
+          "pipeline": 10,
+          "restart_before": true,
+          "test": "SET",
+          "warmup_inline": 30
+        }
+      ]
+    },
+    {
+      "group": 4,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 1600,
+          "data_size": 16,
+          "duration": 180,
+          "id": "GET",
+          "keyspacelen": 3000000,
+          "pipeline": 10,
+          "populate_with": "SET",
+          "restart_before": true,
+          "test": "GET",
+          "warmup_inline": 30
+        }
+      ]
+    },
+    {
+      "group": 5,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 1600,
+          "data_size": 128,
+          "duration": 180,
+          "id": "SET",
+          "keyspacelen": 3000000,
+          "pipeline": 1,
+          "restart_before": true,
+          "test": "SET",
+          "warmup_inline": 30
+        }
+      ]
+    },
+    {
+      "group": 6,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 1600,
+          "data_size": 128,
+          "duration": 180,
+          "id": "GET",
+          "keyspacelen": 3000000,
+          "pipeline": 1,
+          "populate_with": "SET",
+          "restart_before": true,
+          "test": "GET",
+          "warmup_inline": 30
+        }
+      ]
+    },
+    {
+      "group": 7,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 1600,
+          "data_size": 128,
+          "duration": 180,
+          "id": "SET",
+          "keyspacelen": 3000000,
+          "pipeline": 10,
+          "restart_before": true,
+          "test": "SET",
+          "warmup_inline": 30
+        }
+      ]
+    },
+    {
+      "group": 8,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 1600,
+          "data_size": 128,
+          "duration": 180,
+          "id": "GET",
+          "keyspacelen": 3000000,
+          "pipeline": 10,
+          "populate_with": "SET",
+          "restart_before": true,
+          "test": "GET",
+          "warmup_inline": 30
+        }
+      ]
+    },
+    {
+      "group": 9,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 1600,
+          "data_size": 2048,
+          "duration": 180,
+          "id": "SET",
+          "keyspacelen": 3000000,
+          "pipeline": 1,
+          "restart_before": true,
+          "test": "SET",
+          "warmup_inline": 30
+        }
+      ]
+    },
+    {
+      "group": 10,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 1600,
+          "data_size": 2048,
+          "duration": 180,
+          "id": "GET",
+          "keyspacelen": 3000000,
+          "pipeline": 1,
+          "populate_with": "SET",
+          "restart_before": true,
+          "test": "GET",
+          "warmup_inline": 30
+        }
+      ]
+    },
+    {
+      "group": 11,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 1600,
+          "data_size": 2048,
+          "duration": 180,
+          "id": "SET",
+          "keyspacelen": 3000000,
+          "pipeline": 10,
+          "restart_before": true,
+          "test": "SET",
+          "warmup_inline": 30
+        }
+      ]
+    },
+    {
+      "group": 12,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 1600,
+          "data_size": 2048,
+          "duration": 180,
+          "id": "GET",
+          "keyspacelen": 3000000,
+          "pipeline": 10,
+          "populate_with": "SET",
+          "restart_before": true,
+          "test": "GET",
+          "warmup_inline": 30
+        }
+      ]
+    }
+  ],
+  "tls_mode": false,
+  "warmup": 30
+}

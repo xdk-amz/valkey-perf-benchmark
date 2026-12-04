@@ -74,6 +74,10 @@ valkey-perf-benchmark/
 │   │   └── sync-dashboards.yml       # Sync Grafana dashboards to the deployment
 │   └── workflow-templates/
 │       └── pr-benchmark-template.yml # Reusable PR-triggered benchmark template
+├── scenarios/                # A benchmark as a runner and its configs: scenarios/<scenario>/run.py
+│   ├── lib.py                           # Loads configs and sets, compiles them into run configs
+│   ├── commands/                        # One valkey-benchmark test at a time (default, arm, tag-arm, cluster-tls)
+│   └── read-write/                      # Writes and reads over one keyspace, in turn or mixed (sampler-smoke, tiering-mixed-4m, tiering-value-sizes, tiering set)
 ├── configs/                  # Benchmark configuration files
 │   ├── benchmark-configs.json           # Standard core benchmark configs
 │   ├── benchmark-config-arm.json        # Core configs tuned for arm hosts
@@ -145,6 +149,14 @@ python benchmark.py --mode client --target-ip 192.168.1.100
 # Use a specific configuration file
 python benchmark.py --config ./configs/my-custom-config.json
 
+# Run a scenario config, or several in the order given
+python benchmark.py --scenario-config commands/arm
+python benchmark.py --scenario-config commands/arm,commands/default
+
+# Run a named set of a scenario's configs, on its own or with configs
+python benchmark.py --set read-write/tiering
+python benchmark.py --scenario-config read-write/sampler-smoke --set read-write/tiering
+
 # Benchmark specific commit(s) or ref(s)
 python benchmark.py --commits 1a2b3c4d
 
@@ -164,6 +176,32 @@ python benchmark.py --valkey-path /path/to/valkey --use-running-server
 `--mode` accepts `both` (default — run server and client on the same host) or
 `client` (run only the client against an existing server). There is no separate
 server-only mode.
+
+### Scenario configs
+
+A scenario config is a second way to say what to run: `--scenario-config
+<scenario>/<config>` runs `scenarios/<scenario>/configs/<config>.json`, and `--set
+<scenario>/<set>` runs the configs a set names, in its order. The two can be combined and
+run in the order given, and neither can be combined with `--config`. `--config <path>`,
+with no flags at all, and every file under `configs/` work exactly as they did.
+
+These configs run the same benchmarks as the files they are paired with:
+
+| Config file | Scenario config |
+| --- | --- |
+| `configs/benchmark-configs.json` | `--scenario-config commands/default` |
+| `configs/benchmark-config-arm.json` | `--scenario-config commands/arm` |
+| `configs/benchmark-config-tag-arm.json` | `--scenario-config commands/tag-arm` |
+| `configs/benchmark-configs-cluster-tls.json` | `--scenario-config commands/cluster-tls` |
+| `configs/sampler-smoke.json` | `--scenario-config read-write/sampler-smoke` |
+| `configs/tiering.json` | `--set read-write/tiering`, or `--scenario-config read-write/tiering-mixed-4m` or `read-write/tiering-value-sizes` for one of them |
+
+`commands/default` is the one pair that is not identical: the file lists `XRANGE`, which
+the compiler skips with a warning, and a scenario config cannot list a command the
+benchmark does not run. Both compile to the same 12 steps.
+
+`--groups` and `--scenarios` filter a run whichever way it was selected, and `--steps` is
+another name for `--scenarios`.
 
 ### Comparison Mode
 
@@ -393,8 +431,12 @@ When `warmup` is provided for read commands, the benchmark performs three stages
 Supported commands:
 
 ```
-"SET", "GET", "RPUSH", "LPUSH", "LPOP", "SADD", "SPOP", "HSET", "GET", "MGET", "LRANGE", "SPOP", "ZPOPMIN"
+"GET", "MGET", "LRANGE", "SISMEMBER", "ZSCORE", "ZRANGE", "SET", "MSET", "INCR", "LPUSH", "RPUSH", "LPOP", "RPOP", "SADD", "HSET", "ZADD", "XADD", "SPOP", "ZPOPMIN"
 ```
+
+A scenario config (`--scenario-config`, `--set`) that lists any other command is refused
+when it loads, naming the command and the supported ones. A config file (`--config`, and
+the default run) is run as it is, so it skips the command with a warning.
 
 ### Scenario-based Configurations (`test_groups`)
 
@@ -580,6 +622,7 @@ See `dashboards/README.md` for complete deployment guide and architecture detail
 
 - `configs/benchmark-configs.json`: Standard benchmark configurations
 - `configs/benchmark-configs-cluster-tls.json`: Specialized configurations for cluster and TLS testing
+- `scenarios/commands/configs/`, `scenarios/read-write/configs/`: the same benchmarks as scenario configs (see Scenario configs)
 
 ## Development
 
@@ -629,6 +672,23 @@ The integration tests (`tests/integration/`) validate benchmark workflows end-to
 ### Adding New Configurations
 
 Create new JSON configuration files in the `configs/` directory following the existing format. Each configuration object represents a benchmark scenario.
+
+A new benchmark can also be a scenario config, `scenarios/<scenario>/configs/<config>.json`, run with
+`--scenario-config <scenario>/<config>`. Its runner, `scenarios/<scenario>/run.py`, lists the fields it takes
+(`DEFAULTS`, `FIELDS`), checks them (`check`), compiles the config into the run config `benchmark.py` runs (test
+groups from `vpb_groups`, run-level fields from `vpb_settings`) and names the cells it runs (`IDENTITY`,
+`cells`). `server_configs` is how the server is set up: every key in it is passed to the server and recorded,
+and it never changes which cell a run measures, so the same cell runs with tiering on and with tiering off. The
+workload settings outside `IDENTITY` (`duration` and `warmup`, and the load-generator settings such as
+`keysize`) are not passed to the server, and they do not change which cell a run measures either. Unknown
+fields in a config are rejected, which catches typos.
+
+A set, `scenarios/<scenario>/sets/<set>.json`, names configs to run in order (`description` and `configs`, and
+nothing else), and `--set <scenario>/<set>` runs them.
+
+`python -m scenarios.lib list` prints every scenario's configs and sets, and `python -m scenarios.lib cells
+--scenario-config <scenario>/<config>` prints the cells a selection runs, with the values of every identity
+field and the group and step ids they run under.
 
 ### Adapting the Framework for a New Module
 
@@ -1206,6 +1266,11 @@ one thing each:
 
 Group 5 needs different server settings, so it is a second entry in the file.
 One call runs every group, and `--groups` or `--scenarios` runs a subset.
+
+The same benchmarks run as `read-write` scenario configs, `--set read-write/tiering`:
+`tiering-mixed-4m` is groups 1 to 4 and `tiering-value-sizes` is group 5, with the
+tiering settings in each config's `server_configs` and the key distribution in its
+`access_pattern` (`"uniform"` or `{"zipfian": <alpha>}`).
 
 Requirements:
 

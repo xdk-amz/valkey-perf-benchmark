@@ -7,9 +7,8 @@ import logging
 import platform
 import re
 import shlex
-from itertools import product
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 import sys
 
 
@@ -21,16 +20,13 @@ from valkey_server import (
 )
 from valkey_benchmark import (
     ClientRunner,
-    ORIGIN_FIELD,
-    ORIGIN_SIMPLE,
-    READ_COMMANDS,
-    READ_POPULATE_MAP,
     WRITE_COMMANDS,
 )
 from benchmark_build import BenchmarkBuilder
 import preload
 from samplers import SOURCES
 from set_matrix import compile_set_matrix
+from scenarios import lib as scenario_lib
 from utils.cpu_utils import (
     parse_core_range,
     calculate_server_cpu_ranges,
@@ -41,16 +37,8 @@ from utils.cpu_utils import (
 # ---------- Constants --------------------------------------------------------
 DEFAULT_RESULTS_ROOT = Path("results")
 DEFAULT_CONFIG_FILE = "./configs/benchmark-configs.json"
-REQUIRED_KEYS = [
-    "keyspacelen",
-    "data_sizes",
-    "pipelines",
-    "clients",
-    "commands",
-    "cluster_mode",
-    "tls_mode",
-    "warmup",
-]
+# The basic 'commands' format is the commands scenario's, so its required keys are the scenario's.
+REQUIRED_KEYS = list(scenario_lib.runner("commands").REQUIRED)
 
 OPTIONAL_CONF_KEYS = [
     "io-threads",
@@ -130,6 +118,30 @@ def _validate_repository_format(value: str) -> str:
     return value
 
 
+def comma_list(value: str, flag: str) -> List[str]:
+    """The entries of a comma-separated filter such as --steps. An empty entry is refused, so
+    '--steps a,' fails instead of filtering on a step with no name.
+    """
+    entries = [v.strip() for v in value.split(",")]
+    if not all(entries):
+        raise ValueError(f"--{flag} takes a comma-separated list with no empty entry")
+    return entries
+
+
+def cli_filters(args: argparse.Namespace) -> Dict[str, Any]:
+    """The config fields --groups and --steps set: which groups and which steps within them run. Neither
+    flag, or an empty value, filters nothing."""
+    out: Dict[str, Any] = {}
+    if args.groups:
+        groups = comma_list(args.groups, "groups")
+        if not all(g.isdigit() for g in groups):
+            raise ValueError("--groups takes group numbers, such as 1,2")
+        out["groups_to_run"] = {int(g) for g in groups}
+    if args.scenarios:
+        out["scenario_filter"] = set(comma_list(args.scenarios, "steps"))
+    return out
+
+
 def parse_args() -> argparse.Namespace:
     """Parse command line arguments."""
     parser = argparse.ArgumentParser(
@@ -189,6 +201,7 @@ def parse_args() -> argparse.Namespace:
             "Defaults to './configs/benchmark-configs.json' if not provided."
         ),
     )
+    scenario_lib.add_select_args(parser)
     parser.add_argument(
         "--results-dir",
         type=Path,
@@ -225,6 +238,8 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument(
         "--scenarios",
+        "--steps",
+        dest="scenarios",
         default=None,
         help="Specific scenarios to run within groups (e.g., 'a,b,c'). "
         "If not specified, runs all scenarios. "
@@ -410,51 +425,18 @@ def _validate_per_second_sampling(value) -> None:
 
 
 def compile_simple_config(cfg: dict) -> None:
-    """Compile the basic 'commands' format into generated test_groups.
+    """Compile the basic 'commands' format into test_groups, as the commands scenario does."""
+    cfg["test_groups"] = scenario_lib.runner("commands").vpb_groups(cfg)
 
-    Each parameter combination becomes a single-scenario group, preserving
-    consecutive run ordering. The origin marker preserves the basic metrics
-    schema and shared seed. Cluster-specific filtering happens later, after
-    cluster mode has been scalarized.
-    """
-    requests_list = (
-        cfg["requests"] if cfg.get("requests") is not None else [None]
-    )  # duration mode has no requests
 
-    groups = []
-    for requests, keyspacelen, data_size, pipeline, clients, command in product(
-        requests_list,
-        cfg["keyspacelen"],
-        cfg["data_sizes"],
-        cfg["pipelines"],
-        cfg["clients"],
-        cfg["commands"],
-    ):
-        if command not in READ_COMMANDS + WRITE_COMMANDS:
-            logging.warning(f"Unsupported command: {command}, skipping.")
-            continue
-
-        scenario = {
-            ORIGIN_FIELD: ORIGIN_SIMPLE,
-            "id": command,
-            "test": command,
-            "data_size": data_size,
-            "pipeline": pipeline,
-            "clients": clients,
-            "keyspacelen": keyspacelen,
-            "warmup_inline": cfg["warmup"],
-            "restart_before": True,
-        }
-        if cfg.get("duration") is not None:
-            scenario["duration"] = cfg["duration"]
-        else:
-            scenario["requests"] = requests
-        if command in READ_COMMANDS:
-            scenario["populate_with"] = READ_POPULATE_MAP[command]
-
-        groups.append({"group": len(groups) + 1, "scenarios": [scenario]})
-
-    cfg["test_groups"] = groups
+def _unreadable_config(error: Exception) -> str:
+    """Why a config could not be read. A configs/ file that a scenario config matches names the selection
+    too, so a run that cannot find the file sees the other way to run it."""
+    name = Path(getattr(error, "filename", None) or "").name
+    equivalent = scenario_lib.EQUIVALENT.get(name)
+    if equivalent:
+        return f"{error}; '{equivalent}' runs the same benchmark"
+    return str(error)
 
 
 def validate_config(cfg: dict) -> None:
@@ -583,6 +565,14 @@ def load_configs(path: str) -> List[dict]:
     """Load benchmark configurations from a JSON file."""
     with open(path, "r") as fp:
         configs = json.load(fp)
+    for c in configs:
+        validate_config(c)
+    return configs
+
+
+def selected_configs(selection: List[scenario_lib.Selected]) -> List[dict]:
+    """The validated run configs a --scenario-config / --set selection runs."""
+    configs = scenario_lib.run_configs(selection)
     for c in configs:
         validate_config(c)
     return configs
@@ -1177,14 +1167,37 @@ def main() -> None:
         sys.exit(1)
 
     # Load and validate configs
-    if args.config is None:
+    try:
+        selection = scenario_lib.selected(args)
+        filters = cli_filters(args)
+    except ValueError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        sys.exit(2)
+    if not selection and args.config is None:
         args.config = DEFAULT_CONFIG_FILE
         print(
             f"WARNING: --config not specified, using default: '{DEFAULT_CONFIG_FILE}'",
             file=sys.stderr,
         )
 
-    configs_list = load_configs(args.config)
+    try:
+        if args.config:
+            configs_list = load_configs(args.config)
+            # The file names the run, as it always has, and only a module run records it.
+            names = [Path(args.config).name if args.module else None] * len(
+                configs_list
+            )
+        else:
+            names = [f"{s}/{n}" for s, n in scenario_lib.configs_of(selection)]
+            configs_list = selected_configs(selection)
+    except (OSError, json.JSONDecodeError) as error:
+        print(f"ERROR: {_unreadable_config(error)}", file=sys.stderr)
+        sys.exit(2)
+    except ValueError as error:
+        if args.config:
+            raise  # A --config file is validated exactly as it was before scenario configs.
+        print(f"ERROR: {error}", file=sys.stderr)
+        sys.exit(2)
 
     if not configs_list:
         print("ERROR: No configurations found in config file")
@@ -1223,10 +1236,7 @@ def main() -> None:
             ] + [f.name for f in missing]
             subprocess.run(cmd, check=True)
 
-    if args.groups:
-        config["groups_to_run"] = set(int(g.strip()) for g in args.groups.split(","))
-    if args.scenarios:
-        config["scenario_filter"] = set(s.strip() for s in args.scenarios.split(","))
+    config.update(filters)
 
     commits = args.commits.copy()
     if args.baseline and args.baseline not in commits:
@@ -1241,14 +1251,11 @@ def main() -> None:
     init_logging(log_dir / "logs.txt", args.log_level)
 
     # Process all configs
-    for cfg in configs_list:
+    for cfg, config_name in zip(configs_list, names):
         validate_cpu_allocation(cfg)
 
         # Apply CLI filters to this config
-        if args.groups:
-            cfg["groups_to_run"] = set(int(g.strip()) for g in args.groups.split(","))
-        if args.scenarios:
-            cfg["scenario_filter"] = set(s.strip() for s in args.scenarios.split(","))
+        cfg.update(filters)
         if not has_selected_scenarios(cfg):
             logging.info(
                 f"Skipping config {cfg.get('test_name', '')!r}, "
@@ -1263,7 +1270,7 @@ def main() -> None:
                 cfg=cfg,
                 args=args,
                 module_path=module_path,
-                config_name=Path(args.config).name if args.module else None,
+                config_name=config_name,
                 module_commit=args.module_commit,
                 module_commit_timestamp=args.module_commit_timestamp,
             )

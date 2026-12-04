@@ -1,0 +1,243 @@
+{
+  "benchmark-threads": 2,
+  "clients": [
+    50
+  ],
+  "cluster_mode": false,
+  "commands": [
+    "SET",
+    "GET",
+    "RPUSH",
+    "LPUSH",
+    "LPOP",
+    "SADD",
+    "SPOP",
+    "HSET",
+    "MGET",
+    "LRANGE",
+    "ZPOPMIN",
+    "XADD",
+    "XRANGE"
+  ],
+  "data_sizes": [
+    16
+  ],
+  "duration": 120,
+  "keyspacelen": [
+    10000000
+  ],
+  "pipelines": [
+    10
+  ],
+  "test_groups": [
+    {
+      "group": 1,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "duration": 120,
+          "id": "SET",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "restart_before": true,
+          "test": "SET",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 2,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "duration": 120,
+          "id": "GET",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "populate_with": "SET",
+          "restart_before": true,
+          "test": "GET",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 3,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "duration": 120,
+          "id": "RPUSH",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "restart_before": true,
+          "test": "RPUSH",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 4,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "duration": 120,
+          "id": "LPUSH",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "restart_before": true,
+          "test": "LPUSH",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 5,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "duration": 120,
+          "id": "LPOP",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "restart_before": true,
+          "test": "LPOP",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 6,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "duration": 120,
+          "id": "SADD",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "restart_before": true,
+          "test": "SADD",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 7,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "duration": 120,
+          "id": "SPOP",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "restart_before": true,
+          "test": "SPOP",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 8,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "duration": 120,
+          "id": "HSET",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "restart_before": true,
+          "test": "HSET",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 9,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "duration": 120,
+          "id": "MGET",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "populate_with": "MSET",
+          "restart_before": true,
+          "test": "MGET",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 10,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "duration": 120,
+          "id": "LRANGE",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "populate_with": "LPUSH",
+          "restart_before": true,
+          "test": "LRANGE",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 11,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "duration": 120,
+          "id": "ZPOPMIN",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "restart_before": true,
+          "test": "ZPOPMIN",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 12,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "duration": 120,
+          "id": "XADD",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "restart_before": true,
+          "test": "XADD",
+          "warmup_inline": 10
+        }
+      ]
+    }
+  ],
+  "tls_mode": false,
+  "warmup": 10
+}
