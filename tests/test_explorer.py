@@ -3943,6 +3943,11 @@ def test_the_delta_scale_reads_the_size_of_the_change_and_no_bar():
         "past_cap": "deltaShade(250, false).t",
         "no_change": "deltaShade(null, false)",
         "no_delta_on_a_side": "markShade({ status: 'worse' }).style",
+        # a cell read inside its bar has no direction to guess at, so with no change on the page it stays the
+        # flat neutral rather than taking the middle of a ramp
+        "no_delta_within": "markShade({ status: 'within' }, 'ops')",
+        # the same change is the same shade whatever the bar called the cell
+        "every_class": "['within', 'better', 'worse'].map((s) => markShade({ status: s, pct: 1.5 }, 'ops').style)",
         # the same |change| reads the same shade whatever bar the reader has set
         "bars": "[2, 5, 20].map(() => deltaShade(10, false).t)",
         # the ink band of a tick is the change it names: up to 2%, up to 25%, above it
@@ -3955,9 +3960,14 @@ def test_the_delta_scale_reads_the_size_of_the_change_and_no_bar():
     assert abs(got["mid"] - 0.5) < 1e-9
     assert got["cap"] == 1 and got["past_cap"] == 1
     assert len(set(got["bars"])) == 1
-    # a mark read on one side with no change on the page keeps the middle of the ramp
+    # a mark read on one side with no change on the page keeps the middle of the ramp, and one read inside its
+    # bar stays the flat neutral
     assert got["no_change"] is None
     assert got["no_delta_on_a_side"] == "--t: 0.500"
+    assert got["no_delta_within"] == {"cls": "sc-mid"}
+    # 1.5% is ln 3 / ln 200 along the ramp, the same for every class the bar put a cell in
+    t = f"--t: {math.log(1.5 / 0.5) / math.log(100 / 0.5):.3f}"
+    assert got["every_class"] == [t, t, t] and t == "--t: 0.207"
     assert got["bands"] == [1, 1, 2, 2, 2, 3, 3]
 
 
