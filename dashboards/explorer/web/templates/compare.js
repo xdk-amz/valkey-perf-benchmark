@@ -1,8 +1,11 @@
 /* Template: Compare. Series B against series A, cell by cell (TEMPLATES.md).
-   A series is a build (every run file of one commit in one scenario) or one run file, and, when the scenario
-   declares a variable dimension (sliceOf), one value of it: the slice. Each cell of A pairs with B's cell of the
-   same scenario and cell id (the slice left out) from the run on the same setup, the fingerprint apart from the
-   build; cells only one series has are listed once. */
+   A side is a BUILD, never a run or a sitting: one entry per build, `repo@sha` in one scenario and, when the
+   scenario declares a variable dimension (sliceOf), one value of it: the slice. A side holds every run file of
+   that build in the scenario, and a cell takes the LATEST valid reading of it across those runs, so a rerun
+   supersedes the reading it was made to replace. Each cell of A pairs with B's cell of the same scenario and
+   cell id (the slice left out); cells only one side has are listed once.
+   The page splits only by hardware: one comparison per host shape (the server and client instance types) both
+   sides ran on, titled "on <shape>". Never by date, data set or session. */
 "use strict";
 
 let S = null;
@@ -12,9 +15,8 @@ let notes = []; // what the link named that the published data no longer has, sh
 // ---------- series ----------
 const buildKey = (b) => `${b.repo}@${b.sha}`;
 const BUILD_KEY = /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/;
-// a side is { r: a build key or a run id, f: its scenario, d: the data set it is scoped to, sl: its slice }
-const sideRuns = (side) => (entry(side.r) ? [entry(side.r)]
-  : DATA.runs.filter((r) => buildKey(r.build) === side.r && r.families.includes(side.f) && (!side.d || r.data_set === side.d)));
+// a side is { r: a build key, f: its scenario, sl: its slice }
+const sideRuns = (side) => DATA.runs.filter((r) => buildKey(r.build) === side.r && r.families.includes(side.f));
 const slicesOf = (side) => {
   const sl = sliceOf(side.f);
   if (!sl) return [];
@@ -45,10 +47,26 @@ function defaults() {
     bs.find(([, k, r]) => r.build.ref === "unstable" && k !== b[1]) || bs.find(([, k]) => k !== b[1]) || b;
   return { a: { r: a[1], f: a[0] }, b: { r: b[1], f: b[0] } };
 }
-// Every link the page has made still opens: a side is a build key (a shortened commit names the one it starts), a
-// run id (one no longer published opens its republished run, resolveRun), or, in the first format, a scenario (s),
-// a branch (ab, bb) and a short commit (ac, bc). A build side takes the data set it is scoped to in ad or bd;
-// without one it holds every run of that build. What does not resolve shows the default and says so.
+// ---------- host shape ----------
+// The hardware a run was made on: the server and the client instance type (fingerprint.server.instance_type and
+// fingerprint.client.instance_type). Two runs on different hardware are not comparable, so this is the one thing
+// Compare splits a comparison by. A run that records no instance type is one shape of its own.
+const NOT_RECORDED = "not recorded";
+const hostShapeOf = (run) => { const fp = run.fingerprint || {};
+  return { server: (fp.server || {}).instance_type ?? null, client: (fp.client || {}).instance_type ?? null }; };
+const hostShapeKey = (run) => canonical(hostShapeOf(run));
+// "c8g.metal-24xl": the server's instance type, with the client's as well only when another shape in view has
+// the same server type, so the client is what tells the two apart.
+function hostShapeLabel(key, keys) {
+  const s = JSON.parse(key);
+  const twin = keys.some((k) => k !== key && JSON.parse(k).server === s.server);
+  return [s.server || NOT_RECORDED, twin ? `client ${s.client || NOT_RECORDED}` : null].filter(Boolean).join(", ");
+}
+
+// Every link the page has made still opens: a side is a build key (a shortened commit names the one it starts),
+// a run id (the page compares builds, so it opens that run's build and says so), or, in the first format, a
+// scenario (s), a branch (ab, bb) and a short commit (ac, bc). `ad` and `bd` scoped a side to one data set: a
+// side is a whole build now, so they are read and ignored. What does not resolve shows the default and says so.
 function parseHash(hash) {
   const q = new URLSearchParams(hash.replace(/^#/, ""));
   const d = defaults();
@@ -74,23 +92,22 @@ function parseHash(hash) {
       }
       if (of.length) x = { r: key, f: of.some((e) => e.families.includes(f)) ? f : of[0].families[0] };
       else {
-        const run = resolveRun(want); // one run file
-        if (run.id) x = { r: run.id, f: entry(run.id).families[0] };
-        if (run.note) notes.push(`${K}: ${run.note}`);
-        if (!run.id) notes.push(`${K} shows the default: the link's ${want} is not in the published data.`);
+        // the link named one run file: the page compares builds, so it opens that run's build, whole
+        const run = resolveRun(want);
+        const e = run.id ? entry(run.id) : null;
+        if (e) {
+          x = { r: buildKey(e.build), f: e.families.includes(f) ? f : e.families[0] };
+          notes.push(`${K}: the link named run ${want}${run.id === want ? "" : `, published as ${run.id}`}; a side is a build,`
+            + ` so the page shows every run of ${buildKey(e.build)}.`);
+        } else notes.push(`${K} shows the default: the link's ${want} is not in the published data.`);
       }
     } else if (q.has(`${k}b`)) {
       x = legacy(k);
       if (!x) notes.push(`${K} shows the default: the link's ${q.get(`${k}b`)} ${q.get(`${k}c`) || ""} is not in the published data.`);
     }
     x = x || def;
-    // a build side scoped to one data set: only that data set's runs of the build. A run id carries its own data
-    // set, so it takes none; a name no run of the build was published under is said and left out
-    const ds = q.get(`${k}d`);
-    if (ds && !entry(x.r)) {
-      if (DATA.runs.some((e) => buildKey(e.build) === x.r && e.families.includes(x.f) && e.data_set === ds)) x = { ...x, d: ds };
-      else notes.push(`${K} shows every run of its build: the link's data set ${ds} has no run of it.`);
-    }
+    // the data set a link scoped the side to: a side is a whole build, so the name is read and ignored
+    if (q.has(`${k}d`)) notes.push(`${K}: the link scoped the side to the data set ${q.get(`${k}d`)}; a side is a build, so the page shows every run of it.`);
     const sls = slicesOf(x), lk = q.get(`${k}l`);
     const sl = !sls.length ? null : sls.includes(lk) ? lk : sls.includes(slDefault) ? slDefault : sls[0];
     return { ...x, sl };
@@ -109,9 +126,8 @@ function parseHash(hash) {
 function toHash(st) {
   const q = new URLSearchParams();
   for (const k of ["a", "b"].filter((x) => st[x])) {
-    q.set(k, st[k].r);
-    if (!entry(st[k].r)) q.set(`${k}f`, st[k].f); // a run file names its scenario itself
-    if (st[k].d) q.set(`${k}d`, st[k].d);
+    q.set(k, st[k].r); // a build key, always: the page writes no run id and no data set
+    q.set(`${k}f`, st[k].f);
     if (st[k].sl) q.set(`${k}l`, st[k].sl);
   }
   q.set("m", st.m || "tps");
@@ -150,9 +166,8 @@ const sided = (x, want) => { const sls = slicesOf(x); return { ...x, sl: !sls.le
 // B's picker: only what shares a cell with A, A itself left out, each labelled with how many of A's cells it has;
 // the current B stays listed even when it shares none (a link opens what it names)
 const valueOf = (x) => JSON.stringify({ r: x.r, f: x.f });
-// every choice but A's own run files (a one-file build is its run file)
-const filesOf = (x) => sideRuns(x).map((r) => r.id).sort().join();
-const others = (a) => compareItems().filter((i) => filesOf(JSON.parse(i.value)) !== filesOf(a));
+// every choice but A itself
+const others = (a) => compareItems().filter((i) => i.value !== valueOf(a));
 function bItems() {
   const m = sideKeys(S.a).size;
   const tag = (i, n) => ({ ...i, label: `${i.label} · ${n} of ${m} ${m === 1 ? "cell" : "cells"} in common` });
@@ -161,7 +176,6 @@ function bItems() {
     const n = overlap(S.a, sided(JSON.parse(i.value), S.b ? S.b.sl : S.a.sl));
     if (n || (S.b && i.value === valueOf(S.b))) out.push(tag(i, n));
   }
-  if (S.b && !out.some((i) => i.value === valueOf(S.b)) && entry(S.b.r)) out.unshift(tag(runItem(entry(S.b.r), S.b.f), overlap(S.a, S.b)));
   return out;
 }
 // The B that goes with A: the current one while it shares cells with A, else the newest other series that does on
@@ -236,10 +250,56 @@ function sessionPairs(ca, cb, s) {
   return b.filter((r) => ids.has(r.pair)).length;
 }
 
-function cellsOf(docs, setups = setupsOf(docs)) {
-  // runs of one build that hold the same cell on two setups (CI at io-threads 1 and 9) keep their rows apart
-  const split = [...new Set([...splitFields(docs.a, S.a.f), ...splitFields(docs.b, S.b.f)])];
-  const cs = setups.flatMap((p, g) => {
+// The setup fields that keep two readings of one cell on rows of their own: the knobs the benchmark ran under,
+// the scenario, load generator and hardware groups (io-threads, the server config, the load generator, the
+// network path, the pinning, the cores). Nothing else does. A server or client host field says which machine
+// of the shape the run landed on, and the shape is what splits the comparison, so two shards of one sharded
+// sitting are one reading of their cells; the harness commit says which version wrote the run, which is no
+// setup at all.
+const ROW_GROUPS = ["scenario", "load generator", "hardware"];
+const rowSplit = (ks) => ks.filter((k) => ROW_GROUPS.includes((FP.fields.find((f) => f.field === k) || {}).group));
+
+// ---------- which reading of a cell a side shows ----------
+// A cell's reading in one run, placed in time: its reps' last start, else its run's.
+const readingAt = (x) => Math.max(when(x.doc.run.started), ...(x.c.reps || []).map((r) => when(r.t)));
+// A reading counts when it measured something: a rep that did not fail and carries a metric value, or, for a
+// cell written with no reps at all, the summary its run file stored.
+const repMeasured = (r) => r.ok !== false && Object.keys(r).some((k) => !REP_KEYS.has(k) && r[k] != null);
+const validReading = (c) => (c.reps || []).some(repMeasured)
+  || (!(c.reps || []).length && !!c.metrics && !!Object.keys(c.metrics).length);
+// One side's LATEST VALID reading across every run of the build, so a later invalid or missing reading never
+// erases an earlier valid one. With no valid reading at all the latest one is shown, so the cell still says
+// what it says.
+function pickReading(xs) {
+  if (!xs.length) return null;
+  const by = [...xs].sort((p, q) => readingAt(q) - readingAt(p) || q.doc.run.id.localeCompare(p.doc.run.id));
+  return by.find((x) => validReading(x.c)) || by[0];
+}
+// The two readings a cell is compared on: the LATEST SITTING OF THE HARNESS that read it on both sides, so a
+// rerun supersedes the reading it was made to replace (a rerun runs both builds, so it is one such sitting) and
+// the two readings stay comparable, which is what lets the ABA rule judge them. With no sitting that read it on
+// both, each side falls back to its own latest valid reading, and the medians rule judges those.
+function pickPair(as, bs) {
+  const valid = (xs) => xs.filter((x) => validReading(x.c));
+  const [va, vb] = [valid(as), valid(bs)];
+  const pairs = [];
+  for (const a of va) for (const b of vb) {
+    if (a.doc.run.id === b.doc.run.id || sittingOf(a.doc.run) === sittingOf(b.doc.run)) {
+      pairs.push([Math.min(readingAt(a), readingAt(b)), a, b]);
+    }
+  }
+  if (!pairs.length) return { a: pickReading(as), b: pickReading(bs) };
+  pairs.sort((p, q) => q[0] - p[0] || q[1].doc.run.id.localeCompare(p[1].doc.run.id));
+  return { a: pairs[0][1], b: pairs[0][2] };
+}
+
+function cellsOf(docs, setups = setupsOf(docs), shapeTag = "") {
+  // Runs of one build that hold the same cell on two setups (CI at io-threads 1 and 9) keep their rows apart.
+  // Only the knobs the benchmark set do that: not the facts that say which machine of the shape a run landed
+  // on (cpu model, kernel, nic), since the shape is the split and two shards of one sitting are one reading
+  // of their cells.
+  const split = rowSplit([...new Set([...splitFields(docs.a, S.a.f), ...splitFields(docs.b, S.b.f)])]);
+  const cs = setups.flatMap((p) => {
     const own = p.a ? p.a.run : p.b.run;
     // a cell matched by its base carries its own id as the variant; the base cell meets its own id on the other
     // side and, apart, each variant of it there (a run holds a config and its variants: zipf80, zipf80-tiering)
@@ -247,7 +307,7 @@ function cellsOf(docs, setups = setupsOf(docs)) {
     const out = [];
     for (const k of ["a", "b"].filter((x) => p[x])) {
       const o = k === "a" ? "b" : "a", others = p[o] ? seriesCells(p[o], S[o]) : [];
-      const at = (c, mid, variant) => out.push({ c, side: k, g, doc: p[k], own, mid, variant, setup: setupLabel(own, split) });
+      const at = (c, mid, variant) => out.push({ c, side: k, doc: p[k], own, mid, variant, setup: setupLabel(own, split) });
       for (const c of seriesCells(p[k], S[k])) {
         const mid = m[k](c);
         if (mid !== c.id) { at(c, mid, c.id); continue; }
@@ -263,22 +323,34 @@ function cellsOf(docs, setups = setupsOf(docs)) {
   const base = (x) => [x.variant || x.c.command, ...varying.map(([, name, get]) => `${name} ${get(x.c)}`)].join(" · ");
   const cells = new Map();
   for (const x of cs) {
-    // a cell id is one cell per setup (the full setup text, so cell links keep opening); one run file a side keeps
-    // its old key, so its cell links still open. Cells of one id compare only when their configs match; a variant
-    // is meant to differ from its base
+    // A cell id is one cell per setup (the full setup text, so cell links keep opening), and the run it was read
+    // from is no part of it: every run of the build that holds the cell is a reading of the same cell. Cells of
+    // one id compare only when their configs match; a variant is meant to differ from its base.
     const id = `${x.c.family}\u0001${unslice(x.mid, S[x.side].sl)}`, tail = x.setup ? `\u0001${x.setup}` : "";
     // before a run held every config's cells, the key named no config: that key still opens the cell (cellAt)
     const was = `${id}${x.variant ? `\u0001${x.variant}` : ""}${tail}`;
     const key = x.variant ? was : `${id}\u0002${x.c.config}${tail}`;
-    const k = `${key}\u0001${x.g}`;
-    let y = cells.get(k);
-    if (!y) { y = { key, hash: fnv(key), was: fnv(was), row: base(x), own: x.own, shape: shapeKey(x.c), a: null, b: null, ca: null, cb: null, da: null, db: null }; cells.set(k, y); }
-    // shortcut: two runs of one side on one setup holding the same cell keep the first; merge their reps if
-    // such runs are ever published apart (a run is every cell of a scenario one build ran in one session)
-    if (y[x.side]) continue;
-    y[x.side] = cellView(x.c);
-    y[`c${x.side}`] = x.c;
-    y[`d${x.side}`] = x.doc;
+    let y = cells.get(key);
+    // With one host shape a cell's hash is its key's, the hash every link the page has made carries. With
+    // several, the shape joins the hash so each shape's cell has its own, and the plain key stays a hash the
+    // cell still opens by (cellAt), so those links keep working too.
+    if (!y) { y = { key, hash: fnv(shapeTag ? `${key}\u0001${shapeTag}` : key), was: [fnv(key), fnv(was)],
+      row: base(x), own: x.own, shape: shapeKey(x.c), a: null, b: null, ca: null, cb: null, da: null, db: null, as: [], bs: [] };
+      cells.set(key, y); }
+    y[`${x.side}s`].push(x);
+  }
+  // one reading a side: the latest sitting that read the cell on both, else each side's own latest (pickPair)
+  for (const y of cells.values()) {
+    const pick = pickPair(y.as, y.bs);
+    for (const k of ["a", "b"]) {
+      const x = pick[k];
+      if (!x) continue;
+      y[k] = cellView(x.c);
+      y[`c${k}`] = x.c;
+      y[`d${k}`] = x.doc;
+    }
+    delete y.as;
+    delete y.bs;
   }
   // a cell measured in several sessions shows the session it shares with the other side's cell, the reps the judge
   // pairs (the first such session); with none shared each side shows its own first
@@ -290,10 +362,10 @@ function cellsOf(docs, setups = setupsOf(docs)) {
     if (best !== null) { y.a = cellView(y.ca, best); y.b = cellView(y.cb, best); }
   }
   // The row a page shows is the command and what varies; only cells that would share a row and shape add what
-  // tells them apart: the short setup label among those cells' setups, then the data set, then the run, then the
-  // cell id, as far as it takes.
+  // tells them apart: the short setup label among those cells' setups, then the scenario config, then the cell
+  // id, as far as it takes. Never the data set, the run or the date: those name a sitting, not a cell.
   const tells = [(ys) => { const m = setupShort([...new Set(ys.map((y) => y.own))], split); return (y) => m.get(y.own.id); },
-    configShort, () => (y) => (y.da || y.db).run.data_set, () => (y) => (y.da || y.db).run.id, () => (y) => (y.ca || y.cb).id];
+    configShort, () => (y) => (y.ca || y.cb).id];
   for (const of of tells) {
     const at = new Map();
     for (const y of cells.values()) { const k = `${y.row}\u0001${y.shape}`; at.set(k, [...(at.get(k) || []), y]); }
@@ -393,8 +465,11 @@ function judgeAba(ra, rb, m, bothA) {
     why: c.class === "noisy" ? `noisy: A-to-A spread ${c.spread_pct}% (above 5%); B-to-B spread ${c.b_spread_pct}%` : null };
 }
 
-function judge(ra, rb, m, bothA = false) {
-  if (ra && rb && ra.value != null && rb.value != null && abaSession(ra, rb)) return judgeAba(ra, rb, m, bothA);
+// sitting: the two readings were made in ONE sitting of the harness, which is what lets their reps be paired as
+// ABA. A side is a build and its readings can come from any of its runs, so the pair ids alone do not say it:
+// one sitting numbers its groups from 1 just as the next one does. The runs' own session id does (oneSitting).
+function judge(ra, rb, m, bothA = false, sitting = true) {
+  if (sitting && ra && rb && ra.value != null && rb.value != null && abaSession(ra, rb)) return judgeAba(ra, rb, m, bothA);
   if (!ra || !rb || ra.value == null || rb.value == null) {
     const side = !ra || ra.value == null ? "A" : "B";
     const r = side === "A" ? ra : rb;
@@ -403,7 +478,9 @@ function judge(ra, rb, m, bothA = false) {
   const [relBar, absBar] = S.bar;
   const perCall = DATA.metrics[m].unit === "ops/s";
   const delta = perCall ? (a, b) => 1e9 / b - 1e9 / a : (a, b) => b - a;
-  const am = new Map(ra.reps.filter(ok).filter((x) => x.p).map((x) => [x.p, x.v]));
+  // Pair ids pair reps WITHIN a sitting: one sitting numbers its groups from 1 just as the next one does, so
+  // two readings of different sittings are never paired by them, and the medians judge those unpaired.
+  const am = new Map(sitting ? ra.reps.filter(ok).filter((x) => x.p).map((x) => [x.p, x.v]) : []);
   const pairs = rb.reps.filter(ok).filter((x) => x.p && am.has(x.p)).map((x) => ({ p: x.p, a: am.get(x.p), b: x.v }));
   // a comparison needs MIN_REPS pairs, or without pairs MIN_REPS valid reps a side; with fewer the change is shown
   // but the cell is "invalid", never "within bar"
@@ -480,7 +557,16 @@ const cellMetric = (c, m) => (m === "server_ops" && !(c.a.server_ops && c.b.serv
 // rep between two A reps counts. With more groups, or no recorded order, every neighbouring-A pair counts.
 const abaRounds = (d) => (d && d.run.order && d.run.order.scheme === "aba" ? d.run.order.rounds : null);
 const bothASides = (c) => abaRounds(c.da) === 1 && abaRounds(c.db) === 1;
-const comparison = (c, m) => { const mm = cellMetric(c, m); return { ...judge(c.a[mm], c.b[mm], mm, bothASides(c)), metric: mm }; };
+// The sitting of the harness a run was made in: its run.session_id, which both builds of an A/B and every shard
+// of a sharded sitting share and two sittings never do. A run written before those ids counts as its data set,
+// the sitting as it was published.
+const sittingOf = (run) => run.session_id || `data set ${run.data_set}`;
+// The two readings of a cell are of one sitting when they are the same run file or their runs are. Only such a
+// pair is judged by the ABA rule, and only within such a pair do the reps' pair ids pair; any other pair is
+// judged by the medians rule, unpaired.
+const oneSitting = (c) => !!c.da && !!c.db
+  && (c.da.run.id === c.db.run.id || sittingOf(c.da.run) === sittingOf(c.db.run));
+const comparison = (c, m) => { const mm = cellMetric(c, m); return { ...judge(c.a[mm], c.b[mm], mm, bothASides(c), oneSitting(c)), metric: mm }; };
 
 // ---------- formatting ----------
 const pctText = (v) => `${v >= 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(1)}%`;
@@ -600,7 +686,7 @@ function panelConfig(rows) {
 }
 
 const onBoth = (c) => c.a && c.b;
-function panels(cells, m) {
+function panels(cells, m, i = 0) {
   const cs = [...cells.values()].filter(onBoth).map((c) => ({ c, j: comparison(c, m) }));
   const names = [...new Set(cs.map((x) => x.c.row))].sort(panelOrder);
   const shapes = [...new Set(cs.map((x) => x.c.shape))].sort(panelShapeOrder);
@@ -612,7 +698,7 @@ function panels(cells, m) {
   if (!figs.length) return null;
   const [rel, abs] = S.bar, unit = metricBar(m)[2];
   const was = (s) => cs.some((x) => x.j.status === s);
-  return h("section", { class: "block", id: "panels", "data-ui": "Compare Panels" },
+  return h("section", { class: "block", id: i ? `panels-${i}` : "panels", "data-ui": "Compare Panels" },
     h("p", { class: "legend", "data-ui": "Compare Legend" },
       scaleKey(),
       was("noisy") ? [h("span", { class: "sw sc sc-noisy" }), "Noisy"] : null,
@@ -651,9 +737,10 @@ function scaleKey() {
 
 // Worse / Within bar / Better over the cells on both series, one total row
 // (and Invalid, when a cell on both lacks the metric on a side or has too few reps to judge)
-function tally(cells, m) {
+function tally(cells, m, i = 0) {
+  const id = i ? `tally-${i}` : "tally";
   const both = [...cells.values()].filter(onBoth);
-  if (!both.length) return h("section", { class: "block", id: "tally", "data-ui": "Comparison Totals" },
+  if (!both.length) return h("section", { class: "block", id, "data-ui": "Comparison Totals" },
     h("p", { class: "empty", "data-ui": "Empty Note" }, "A and B have no cell in common, so there is nothing to judge. The cells each one has are listed below."));
   const js = both.map((c) => comparison(c, m));
   const t = Object.fromEntries(Object.keys(STATUS_TEXT).map((s) => [s, js.filter((j) => j.status === s).length]));
@@ -661,14 +748,14 @@ function tally(cells, m) {
   // a column's swatch stands for a whole column of cells, so it takes no --t and the stylesheet mixes the
   // middle of the ramp; one cell's own change is on its diamond and in its cell table
   const colSwatch = (s) => h("span", { class: `sw sc ${SC_OFF_RAMP[s] || (s === "within" ? "sc-mid" : `sc-${s}`)}` });
-  return h("section", { class: "block", id: "tally", "data-ui": "Comparison Totals" },
+  return h("section", { class: "block", id, "data-ui": "Comparison Totals" },
     h("table", { class: "coverage tally", "data-ui": "Comparison Totals Table" },
       h("thead", {}, h("tr", {}, h("td", {}), cols.map(([s, x]) => h("th", { scope: "col", class: "num" }, colSwatch(s), x)))),
       h("tbody", {}, h("tr", { class: "total" }, h("th", { scope: "row" }, "Total"), cols.map(([s]) => h("td", { class: `num v-${s}` }, t[s]))))));
 }
 
 // cells only one series has, listed once
-function notOnBoth(cells) {
+function notOnBoth(cells, i = 0) {
   const only = (k) => [...cells.values()].filter((c) => c[k] && !c[k === "a" ? "b" : "a"])
     .sort((x, y) => panelOrder(x.row, y.row) || panelShapeOrder(x.shape, y.shape))
     .map((c) => `${panelName(c.row)} · ${shapeShort(c.shape)}`);
@@ -676,26 +763,47 @@ function notOnBoth(cells) {
   if (!a.length && !b.length) return null;
   const list = (name, xs) => (xs.length ? h("details", { class: "only", open: xs.length <= 12, "data-ui": "Only On Side Fold", "data-ui-of": name },
     h("summary", {}, `Only on ${name}: ${xs.length} ${xs.length === 1 ? "cell" : "cells"}`), h("ul", { class: "cells" }, xs.map((x) => h("li", {}, x)))) : null);
-  return h("section", { class: "block", id: "not-on-both", "data-ui": "Not On Both" }, h("h2", {}, "Not on both"), list("A", a), list("B", b));
+  return h("section", { class: "block", id: i ? `not-on-both-${i}` : "not-on-both", "data-ui": "Not On Both" }, h("h2", {}, "Not on both"), list("A", a), list("B", b));
 }
 
-// ---------- sides that pool sittings ----------
-// A side's sessions are the run.session_id its runs carry: one id is one sitting of the harness, both builds of
-// an A/B and every shard of a sharded sitting included. A run written before those ids counts as its data set,
-// the sitting as it was published. A build side holding more than one pools sittings, and a comparison never
-// crosses them, so the page says so; ad= and bd= scope a side to one data set (README.md).
-const sideSessions = (side) => [...new Set(sideRuns(side).map((r) => r.session_id || r.data_set))];
-const pooledSides = () => ["a", "b"].filter((k) => S[k]).map((k) => [k.toUpperCase(), sideSessions(S[k]).length])
-  .filter(([, n]) => n > 1).map(([K, n]) => `${K}: pooled across ${n} sessions: not a same-session comparison`);
-function pooledBlock() {
-  const ws = pooledSides();
-  return ws.length ? h("div", { class: "notice pooled", role: "status", "data-ui": "Pooled Warning" }, ws.map((w) => h("p", {}, w))) : null;
+// ---------- one comparison per host shape ----------
+// The comparisons the page draws: one per host shape both sides ran on, newest first, each over that shape's
+// runs alone. A build measured on one shape is one comparison, however many runs or sittings it took. With no
+// shape both sides ran on there is nothing to compare, so each shape is drawn on its own and says so.
+function groupsOf(docs) {
+  const keys = [...new Set([...docs.a, ...docs.b].map((d) => hostShapeKey(d.run)))];
+  const at = (k) => ({ a: docs.a.filter((d) => hostShapeKey(d.run) === k), b: docs.b.filter((d) => hostShapeKey(d.run) === k) });
+  const latest = (k) => { const g = at(k); return Math.max(0, ...[...g.a, ...g.b].map((d) => when(d.run.started))); };
+  const both = keys.filter((k) => { const g = at(k); return g.a.length && g.b.length; });
+  const shown = (both.length ? both : keys).sort((x, y) => latest(y) - latest(x) || x.localeCompare(y));
+  return shown.map((k) => {
+    const d = at(k), setups = setupsOf(d), label = hostShapeLabel(k, shown);
+    return { key: k, label, docs: d, setups, cells: cellsOf(d, setups, shown.length > 1 ? label : "") };
+  });
 }
+// The shapes a side ran on that the other did not: nothing to compare there, so the page leaves them out of the
+// comparison and says which.
+function leftOut(groups, docs) {
+  const shown = new Set(groups.map((g) => g.key));
+  const only = (k) => [...new Set(docs[k].map((d) => hostShapeKey(d.run)))].filter((x) => !shown.has(x));
+  const say = (K, ks) => (ks.length ? `${K} also ran on ${ks.map((k) => hostShapeLabel(k, [k])).join(" and ")}, which the other side did not` : null);
+  return [say("A", only("a")), say("B", only("b"))].filter(Boolean).join("; ");
+}
+// "N of M cells compared": M is the comparison's benchmark set, every distinct cell across both builds' runs of
+// this scenario and host shape, and N the cells with a valid reading on both sides.
+const readBoth = (c) => !!c.ca && !!c.cb && validReading(c.ca) && validReading(c.cb);
+const countedOf = (groups) => [groups.reduce((n, g) => n + [...g.cells.values()].filter(readBoth).length, 0),
+  groups.reduce((n, g) => n + g.cells.size, 0)];
+function countedText(groups, left) {
+  const [n, m] = countedOf(groups);
+  return `${n} of ${m} ${m === 1 ? "cell" : "cells"} compared${left ? `. ${left}.` : ""}`;
+}
+const countedLine = (groups, left) => h("p", { class: "counted", "data-ui": "Cells Counted" }, countedText(groups, left));
 
 const buildName = (b) => `${b.repo === "valkey-io/valkey" ? "" : `${b.repo} `}${b.ref} · ${b.sha.slice(0, 9)}`;
 const seriesLabel = (side) => {
-  const e = entry(side.r), rs = sideRuns(side);
-  const name = e ? runLabel(e) : rs.length ? buildName(rs[0].build) : side.r;
+  const rs = sideRuns(side);
+  const name = rs.length ? buildName(rs[0].build) : side.r;
   return [side.f, name, side.sl && sliceOf(side.f).label(side.sl)].filter(Boolean).join(" · ");
 };
 // a run in the Single run view
@@ -765,7 +873,8 @@ function header(setups) {
 // ---------- cell detail ----------
 // The cell a cell= link names. A link made before a run held every config's cells names the key without the
 // config, which is one cell of a run still, since a run holds a cell id under one config only.
-const cellAt = (cells, hash) => [...cells.values()].find((c) => c.hash === hash) || [...cells.values()].find((c) => c.was === hash);
+const cellAt = (cells, hash) => [...cells.values()].find((c) => c.hash === hash)
+  || [...cells.values()].find((c) => c.was.includes(hash));
 // A cell opens as the Cells over time view of the two cells the comparison matched, A and B both checked: the same
 // charts and the same off= and hide= state that page has. A cell whose runs carry no per-second series has no line
 // to draw, so it keeps the reps and comparison tables below.
@@ -804,7 +913,7 @@ function renderCellSeries(cell, cs, back) {
 
 function renderCellReps(m, cell, back) {
   const mm = cell.a && cell.b ? cellMetric(cell, m) : m;
-  const j = judge(cell.a && cell.a[mm], cell.b && cell.b[mm], mm, bothASides(cell));
+  const j = judge(cell.a && cell.a[mm], cell.b && cell.b[mm], mm, bothASides(cell), oneSitting(cell));
   const jsc = compared(j) ? markShade(j, mm) : null; // the cell's own shade, beside its change
   const unit = DATA.metrics[m].unit;
   const any = cell.cb || cell.ca;
@@ -851,9 +960,9 @@ function overTimeLink(cell) {
 }
 
 // ---------- render ----------
-// What a side can pick: every build of each scenario and, under a build of several run files, each of them, newest
-// first, as run picker items (cascade: repository, scenario, branch, run). A link to one run file of a one-file
-// build adds that file.
+// What a side can pick: every build of each scenario, newest first, ONE ENTRY A BUILD (cascade: repository,
+// scenario, branch, build). A build of several run files is that one entry, which says how many it holds; no
+// run, sitting or date is a choice of its own.
 function compareItems() {
   if (compareItems.n !== DATA.runs.length) {
     const out = [];
@@ -861,16 +970,13 @@ function compareItems() {
       const runs = sideRuns({ r: k, f }), b = r.build;
       out.push({ repo: b.repo, scenario: f, branch: b.ref, value: JSON.stringify({ r: k, f }),
         label: `${b.sha.slice(0, 9)}${r.started ? ` · ${r.started.slice(0, 10)}` : ""}`,
-        hint: runs.length > 1 ? `every run file (${runs.length})` : "", search: b.sha });
-      if (runs.length > 1) for (const e of runs) out.push(runItem(e, f));
+        hint: runs.length > 1 ? `${runs.length} run files` : "", search: b.sha });
     }
     compareItems.n = DATA.runs.length;
     compareItems.v = out;
   }
   return compareItems.v;
 }
-const runItem = (e, f) => ({ repo: e.build.repo, scenario: f, branch: e.build.ref, value: JSON.stringify({ r: e.id, f }),
-  label: runShort(e), hint: e.id, search: e.build.sha });
 
 let pickers = null;
 function renderPickers() {
@@ -879,9 +985,7 @@ function renderPickers() {
     const box = document.getElementById(`sel-${k}-slice`);
     if (!S[k]) { pickers[k].set([], null); box.closest("label").style.display = "none"; continue; }
     const v = JSON.stringify({ r: S[k].r, f: S[k].f });
-    let items = k === "b" ? bItems() : compareItems();
-    if (!items.some((i) => i.value === v) && entry(S[k].r)) items = [runItem(entry(S[k].r), S[k].f), ...items];
-    pickers[k].set(items, v);
+    pickers[k].set(k === "b" ? bItems() : compareItems(), v);
     const sl = sliceOf(S[k].f);
     box.closest("label").style.display = sl ? "" : "none";
     if (sl) {
@@ -901,8 +1005,8 @@ function renderBar(m) {
   ia.step = unit === "ms" ? "0.01" : unit === "B" ? "1" : "5";
 }
 
-// The comparison of the selected series: every run file of each, the metric, the matched cells. Null when the
-// selection changed while its files loaded (the newer one renders). The setups and cells of a pair are kept, so
+// The comparison of the two builds: every run file of each, the metric, and the comparisons their host shapes
+// make. Null when the selection changed while its files loaded (the newer one renders). The groups are kept, so
 // a change of the bar only judges again.
 const memo = { key: null, value: null };
 async function compareState() {
@@ -917,9 +1021,12 @@ async function compareState() {
   const m = tabMetric(S.m, [...a, ...b]);
   if (S.bar[0] == null) S.bar = metricBar(m).slice(0, 2);
   if (memo.key !== want) {
-    const setups = setupsOf(docs);
+    const groups = groupsOf(docs);
+    // every comparison's cells in one map, which is what a cell link resolves against
+    const cells = new Map();
+    for (const g of groups) for (const [k, v] of g.cells) cells.set(groups.length > 1 ? `${g.key}\u0001${k}` : k, v);
     memo.key = want;
-    memo.value = { docs, setups, cells: cellsOf(docs, setups) };
+    memo.value = { docs, groups, cells };
   }
   return { ...memo.value, m };
 }
@@ -930,10 +1037,10 @@ async function render() {
   const my = ++renders;
   renderPickers();
   const out = document.getElementById("out");
-  if (!S.b) { // nothing to compare A with: no published run shares a cell with it
+  if (!S.b) { // nothing to compare A with: no published build shares a cell with it
     out.removeAttribute("aria-busy");
-    out.replaceChildren(h("section", { class: "block", id: "summary", "data-ui": "Compare Summary" }, noticeBlock(notes), pooledBlock(),
-      h("p", { class: "empty", "data-ui": "Empty Note" }, "No published run shares a cell with A. Pick another A.")));
+    out.replaceChildren(h("section", { class: "block", id: "summary", "data-ui": "Compare Summary" }, noticeBlock(notes),
+      h("p", { class: "empty", "data-ui": "Empty Note" }, "No published build shares a cell with A. Pick another A.")));
     return;
   }
   out.setAttribute("aria-busy", "true");
@@ -946,7 +1053,7 @@ async function render() {
   }
   if (my !== renders || !st) return; // a newer selection is rendering
   out.removeAttribute("aria-busy");
-  const { m, cells, setups } = st;
+  const { m, groups, cells, docs } = st;
   const hsh = toHash(S); // a new tab takes its own metric's bar: keep it in the URL too
   if (hsh !== location.hash) { lastHash = hsh; history.replaceState(null, "", hsh); }
   renderBar(m);
@@ -961,16 +1068,22 @@ async function render() {
     return;
   }
   shownCell = null;
-  // the top: the comparison's title, what the link named that is gone, which side pools sittings, and the metric
-  // tabs; both runs' identity and fingerprints close the page
+  // the top: the comparison's title, what the link named that is gone, how many cells are compared, the two
+  // builds and the metric tabs. Then a comparison per host shape, titled by that shape when there is more than
+  // one; both builds' runs and fingerprints close the page.
+  const many = groups.length > 1;
   out.replaceChildren(...[h("section", { class: "block", id: "summary", "data-ui": "Compare Summary" },
     h("h2", { class: "run-title", "data-ui": "Compare Title" }, `${seriesLabel(S.a)} vs ${seriesLabel(S.b)}`),
     noticeBlock(notes),
-    pooledBlock(),
-    buildLines(setups),
+    countedLine(groups, leftOut(groups, docs)),
+    buildLines(groups[0].setups),
     tabBar(S.m, (tab) => { S.m = tab; S.bar = [null, null]; S.cell = ""; commit(); })),
-    tally(cells, m), panels(cells, m), notOnBoth(cells),
-    h("section", { class: "block", id: "fingerprint", "data-ui": "Fingerprint Section" }, h("h2", {}, "Fingerprint"), header(setups))].filter(Boolean));
+    ...groups.flatMap((g, i) => [
+      many ? h("section", { class: "block shape", "data-ui": "Compare Shape", "data-ui-of": g.label },
+        h("h2", {}, `on ${g.label}`), countedLine([g], "")) : null,
+      tally(g.cells, m, i), panels(g.cells, m, i), notOnBoth(g.cells, i)]),
+    h("section", { class: "block", id: "fingerprint", "data-ui": "Fingerprint Section" }, h("h2", {}, "Fingerprint"),
+      groups.flatMap((g) => header(g.setups)))].filter(Boolean));
   if (backTo) {
     const b = backTo;
     backTo = null;

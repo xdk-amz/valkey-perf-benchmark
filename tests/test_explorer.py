@@ -8,6 +8,7 @@ io-threads 1 and 9 are two runs.
 """
 
 import copy
+from datetime import datetime, timedelta
 import gzip
 import hashlib
 import json
@@ -743,11 +744,9 @@ def test_compare_reproduces_the_4959_comparisons():
         "f": "set commands",
         "sl": "none",
     }
-    assert got["plain"]["a"] == {
-        "r": BASE_ID,
-        "f": "set commands",
-        "sl": "none",
-    }  # a run file link still opens
+    # a run-file link still opens: as the build that run is of
+    assert got["plain"]["a"] == got["default"]["a"]
+    assert got["plain"]["b"] == got["default"]["b"]
     assert (
         got["plain"]["diff"] == []
     )  # same setup: the fingerprints differ only in the build
@@ -777,25 +776,27 @@ def test_compare_bar_is_part_of_the_comparison():
 
 
 @node
-def test_compare_works_between_any_two_run_files():
+def test_compare_works_between_any_two_builds(tmp_path):
+    """A side is a build: a faster build against the CI commit, and a build of another scenario shares no cell."""
+    b = as_build(load(CI1), "b-faster", OTHER, 1.5)
     q = {
-        "iot": f"#a={CI1_ID}&b={CI9_ID}",
-        "back": f"#a={CI9_ID}&b={CI1_ID}",
+        "fwd": f"#a={CI1_ID}&b=b-faster",
+        "back": "#a=b-faster&b=" + CI1_ID,
         "same": f"#a={CI1_ID}&b={CI1_ID}",
         "apart": f"#a={CI1_ID}&b={PR_ID}&bl=none",
     }
-    got = harness("compare", q, BASE, PR, CI1, CI9)
-    iot = got["iot"]
+    got = harness("compare", q, BASE, PR, CI1, *write(tmp_path, b))
+    fwd = got["fwd"]
     assert (
-        iot["m"],
-        sum(iot["counts"][k] for k in ("worse", "within", "better")),
-        iot["counts"]["notOnBoth"],
+        fwd["m"],
+        sum(fwd["counts"][k] for k in ("worse", "within", "better")),
+        fwd["counts"]["notOnBoth"],
     ) == ("ops", 12, 0)
-    assert iot["diff"] == ["io_threads"] and iot["fa"] != iot["fb"]
+    assert fwd["counts"]["better"] == 12 and fwd["diff"] == []
     b = got["back"]["counts"]
     assert (b["worse"], b["better"]) == (
-        iot["counts"]["better"],
-        iot["counts"]["worse"],
+        fwd["counts"]["better"],
+        fwd["counts"]["worse"],
     )
     s = got["same"]["counts"]
     assert (s["worse"], s["within"], s["better"]) == (0, 12, 0)
@@ -865,10 +866,16 @@ def test_single_run_shows_each_cells_median_and_the_run_fingerprint():
     assert ci["fingerprint"] == load(CI9)["run"]["fingerprint"]["hash"]
 
 
-def scaled(doc, run_id, factors, memory=None):
-    """A copy of a run with each rep's metrics scaled (and a memory value added), as another run."""
+OTHER = "e" * 40  # the commit of a B side, so A and B are two builds
+
+
+def scaled(doc, run_id, factors, memory=None, sha=None):
+    """A copy of a run with each rep's metrics scaled (and a memory value added), as another run. With a sha it
+    is a run of another build, which is what a Compare side is: one entry per build."""
     d = copy.deepcopy(doc)
     d["run"]["id"] = run_id
+    if sha:
+        d["run"]["build"].update(sha=sha, ref="9.2.0")
     for c in d["cells"]:
         for r in c["reps"]:
             for m, f in factors.items():
@@ -892,10 +899,11 @@ def write(tmp_path, *docs):
 
 
 @node
-def test_tabs_switch_the_metric_bar_and_url():
-    q = {t: f"#a={CI1_ID}&b={CI9_ID}&m={t}" for t in ("tps", "p50", "p99", "mem")}
-    q["none"] = f"#a={CI1_ID}&b={CI9_ID}"
-    got = harness("compare", q, CI1, CI9)
+def test_tabs_switch_the_metric_bar_and_url(tmp_path):
+    b = as_build(load(CI1), "b-faster", OTHER, 1.5)
+    q = {t: f"#a={CI1_ID}&b=b-faster&m={t}" for t in ("tps", "p50", "p99", "mem")}
+    q["none"] = f"#a={CI1_ID}&b=b-faster"
+    got = harness("compare", q, CI1, *write(tmp_path, b))
     assert {t: got[t]["m"] for t in q} == {
         "tps": "ops",
         "p50": "p50_ms",
@@ -925,7 +933,13 @@ def test_tabs_switch_the_metric_bar_and_url():
 def test_each_metric_judges_in_its_own_direction(tmp_path):
     a = scaled(load(CI1), "a-run", {}, memory=100)
     # B: twice the throughput (better), twice the p50 (worse), half the p99 (better), more memory (worse)
-    b = scaled(load(CI1), "b-run", {"ops": 2, "p50_ms": 2, "p99_ms": 0.5}, memory=300)
+    b = scaled(
+        load(CI1),
+        "b-run",
+        {"ops": 2, "p50_ms": 2, "p99_ms": 0.5},
+        memory=300,
+        sha=OTHER,
+    )
     files = write(tmp_path, a, b)
     got = harness(
         "compare",
@@ -945,7 +959,7 @@ def test_each_metric_judges_in_its_own_direction(tmp_path):
 def test_the_definitions_operator_sets_which_way_is_better(tmp_path):
     """The comparison follows the metric's operator: flip `ops` to "<" and B's higher throughput reads as Worse."""
     a = scaled(load(CI1), "a-run", {})
-    b = scaled(load(CI1), "b-run", {"ops": 2})
+    b = scaled(load(CI1), "b-run", {"ops": 2}, sha=OTHER)
     files = write(tmp_path, a, b)
     statuses = (
         "(async () => { S = parseHash('#a=a-run&b=b-run&m=tps');"
@@ -974,7 +988,7 @@ def test_the_definitions_operator_sets_which_way_is_better(tmp_path):
 @node
 def test_a_cell_no_rep_measured_is_invalid(tmp_path):
     a = scaled(load(CI1), "a-run", {})
-    b = scaled(load(CI1), "b-run", {})
+    b = scaled(load(CI1), "b-run", {}, sha=OTHER)
     for c in b["cells"][:3]:  # the cell ran, every rep failed: it measures nothing
         for r in c["reps"]:
             r["ok"] = False
@@ -984,6 +998,8 @@ def test_a_cell_no_rep_measured_is_invalid(tmp_path):
     files = write(tmp_path, a, schema.finish(b))
     got = harness("compare", {"x": "#a=a-run&b=b-run&m=tps"}, *files)["x"]
     assert got["counts"]["invalid"] == 3 and got["counts"]["within"] == 9
+    # the 3 cells that measured nothing are in the benchmark set and are not compared
+    assert got["counted"] == [9, 12] and got["countedText"] == "9 of 12 cells compared"
     why = harness(
         "eval:compare",
         {
@@ -1000,7 +1016,7 @@ def test_a_cell_no_rep_measured_is_invalid(tmp_path):
 @node
 def test_a_metric_missing_on_either_side_is_invalid(tmp_path):
     a = scaled(load(CI1), "a-run", {})
-    b = scaled(load(CI1), "b-run", {"p99_ms": None})
+    b = scaled(load(CI1), "b-run", {"p99_ms": None}, sha=OTHER)
     files = write(tmp_path, a, b)
     got = harness(
         "compare",
@@ -1293,11 +1309,26 @@ def test_compare_a_build_takes_every_run_file_and_pairs_each_setup(tmp_path):
     assert {v for k, v in g["comparisons"].items() if "io-threads 1" in k} == {"better"}
     assert {v for k, v in g["comparisons"].items() if "io-threads 9" in k} == {"worse"}
     assert "get · pipeline 1 · io-threads 9" in g["rows"]
-    assert got["files"]["runs"] == [1, 1] and got["files"]["counts"]["better"] == 12
+    # a link naming one run file opens that run's build, which is both of its run files
+    assert got["files"]["runs"] == [2, 2] and got["files"]["counts"]["better"] == 12
 
 
 CERTIFY_SET = "lineage-x-001-certify-2026-12-02"
 SCREEN_SET = "lineage-x-002-screen-2026-12-03"
+
+
+def later(doc, minutes=60):
+    """The same run, started later, with its reps timed later: the later reading of its cells."""
+    d = copy.deepcopy(doc)
+    shift = lambda t: (  # noqa: E731
+        datetime.fromisoformat(t) + timedelta(minutes=minutes)
+    ).isoformat()
+    d["run"]["started"] = shift(d["run"]["started"])
+    for c in d["cells"]:
+        for r in c["reps"]:
+            if r.get("t"):
+                r["t"] = shift(r["t"])
+    return schema.finish(d)
 
 
 def in_data_set(doc, run_id, data_set, sha=None, factor=1.0):
@@ -1310,15 +1341,18 @@ def in_data_set(doc, run_id, data_set, sha=None, factor=1.0):
 
 
 @node
-def test_compare_scopes_a_build_side_to_one_data_set(tmp_path):
+def test_compare_folds_a_builds_runs_and_reads_a_data_set_scope_as_the_build(tmp_path):
+    """A side is a build: every run of it counts, whichever data set or sitting it came from, and a cell takes
+    the latest valid reading among them. `ad` and `bd` scoped a side to one data set; they are read and ignored.
+    """
     ci = load(CI1)
     repo, sha, other = ci["run"]["build"]["repo"], ci["run"]["build"]["sha"], "e" * 40
-    # each build measured twice, in a certification and in a screen: two sittings a side, the screen slower
+    # each build measured twice, in a certification and in a later screen: the screen is the later reading
     docs = [
         in_data_set(ci, "a-certify", CERTIFY_SET),
-        in_data_set(ci, "a-screen", SCREEN_SET),
+        later(in_data_set(ci, "a-screen", SCREEN_SET)),
         in_data_set(ci, "b-certify", CERTIFY_SET, sha=other, factor=1.5),
-        in_data_set(ci, "b-screen", SCREEN_SET, sha=other, factor=0.5),
+        later(in_data_set(ci, "b-screen", SCREEN_SET, sha=other, factor=0.5)),
     ]
     keys = f"a={repo}%40{sha}&af=continuous&b={repo}%40{other}&bf=continuous"
     scoped = (
@@ -1326,31 +1360,24 @@ def test_compare_scopes_a_build_side_to_one_data_set(tmp_path):
         f"&b={repo}%40{other}&bf=continuous&bd={CERTIFY_SET}"
     )
     q = {
-        "pooled": f"#{keys}",
+        "builds": f"#{keys}",
         "scoped": f"#{scoped}",
         "files": "#a=a-certify&b=b-certify",
         "unknown": f"#{keys}&ad=lineage-x-003-screen-2026-12-04",
     }
     got = harness("compare", q, *write(tmp_path, *docs))
-    # the scoped side holds the certification's run alone, and every cell is judged against it
-    s = got["scoped"]
-    assert s["runs"] == [1, 1] and s["setups"] == [["a-certify", "b-certify"]]
-    assert (s["a"]["d"], s["b"]["d"]) == (CERTIFY_SET, CERTIFY_SET)
-    assert s["matched"] == 12 and s["counts"]["better"] == 12 and s["pooled"] == []
-    # unscoped, each side pools its two sittings, and the page says so: twice the cells judged
-    p = got["pooled"]
-    assert p["runs"] == [2, 2] and p["matched"] == 24
-    assert p["pooled"] == [
-        "A: pooled across 2 sessions: not a same-session comparison",
-        "B: pooled across 2 sessions: not a same-session comparison",
-    ]
-    # one run file a side is one sitting already: it names its own data set and takes no scope
-    assert got["files"]["pooled"] == [] and "d" not in got["files"]["a"]
-    # a data set no run of the build carries is said, and the side keeps every run of it
-    assert got["unknown"]["runs"] == [2, 2] and got["unknown"]["notes"] == [
-        "A shows every run of its build: the link's data set"
-        " lineage-x-003-screen-2026-12-04 has no run of it."
-    ]
+    # one cell a cell id, not one per sitting: 12 cells, each on the screen's reading, where B is slower
+    b = got["builds"]
+    assert b["runs"] == [2, 2] and b["matched"] == 12 and b["counted"] == [12, 12]
+    assert b["counts"]["worse"] == 12 and b["counts"]["better"] == 0
+    assert sorted(set(sum(b["readings"].values(), []))) == ["a-screen", "b-screen"]
+    # the data set a link scoped a side to changes nothing now, and the page says so
+    for k in ("scoped", "unknown"):
+        assert got[k]["runs"] == [2, 2] and got[k]["counts"] == b["counts"]
+        assert any("a side is a build" in n for n in got[k]["notes"]), k
+    assert "d" not in got["scoped"]["a"] and "d" not in got["scoped"]["b"]
+    # a link naming one run file opens its build, so it reads the same as the build link
+    assert got["files"]["counts"] == b["counts"] and got["files"]["runs"] == [2, 2]
     for k, x in got.items():
         assert x["roundTrip"], k
 
@@ -1366,18 +1393,18 @@ def in_session(doc, run_id, data_set, session_id, sha=None, factor=1.0, host=Non
 
 
 @node
-def test_compare_counts_the_sessions_a_side_holds(tmp_path):
-    """A data set is not a session: a screen and the reruns that fill its noisy cells are published under one
-    name, and a certification sharded over host pairs is one session under one name.
+def test_compare_takes_every_sitting_of_a_build_as_one_comparison(tmp_path):
+    """Every run of a build counts, whatever sitting it came from: a screen, the reruns that filled its noisy
+    cells and a certification sharded over hosts are one comparison of 12 cells, not one per sitting.
     """
     ci = load(CI1)
     repo, sha, other = ci["run"]["build"]["repo"], ci["run"]["build"]["sha"], "e" * 40
-    # the screen and its reruns: one data set, two sessions a side
+    # the screen and its reruns: one data set, two sittings a side
     docs = [
         in_session(ci, "a-screen", SCREEN_SET, "s20261203t195230z-b1eb"),
         in_session(ci, "b-screen", SCREEN_SET, "s20261203t195230z-b1eb", sha=other, factor=1.5),  # fmt: skip
-        in_session(ci, "a-rerun", SCREEN_SET, "s20261203t213806z-2f05"),
-        in_session(ci, "b-rerun", SCREEN_SET, "s20261203t213806z-2f05", sha=other, factor=1.5),  # fmt: skip
+        later(in_session(ci, "a-rerun", SCREEN_SET, "s20261203t213806z-2f05")),
+        later(in_session(ci, "b-rerun", SCREEN_SET, "s20261203t213806z-2f05", sha=other, factor=1.5)),  # fmt: skip
     ]
     # the certification: 7 shards a build, every one of them the same session
     gate = "s20261202t210133z-d13d"
@@ -1387,25 +1414,18 @@ def test_compare_counts_the_sessions_a_side_holds(tmp_path):
             in_session(ci, f"a-gate-{n}", CERTIFY_SET, gate, host=host),
             in_session(ci, f"b-gate-{n}", CERTIFY_SET, gate, sha=other, factor=1.5, host=host),  # fmt: skip
         ]
-    scoped = lambda ds: (  # noqa: E731
-        f"#a={repo}%40{sha}&af=continuous&ad={ds}"
-        f"&b={repo}%40{other}&bf=continuous&bd={ds}"
-    )
-    q = {
-        "screen": scoped(SCREEN_SET),
-        "gate": scoped(CERTIFY_SET),
-        "run": "#a=a-gate-0&b=b-gate-0",
-    }
+    keys = f"#a={repo}%40{sha}&af=continuous&b={repo}%40{other}&bf=continuous"
+    q = {"builds": keys, "run": "#a=a-gate-0&b=b-gate-0"}
     got = harness("compare", q, *write(tmp_path, *docs))
-    # two sittings published under one name: the page says the comparison crosses sessions
-    assert got["screen"]["runs"] == [2, 2] and got["screen"]["pooled"] == [
-        "A: pooled across 2 sessions: not a same-session comparison",
-        "B: pooled across 2 sessions: not a same-session comparison",
-    ]
-    # the certification's shards are one session, however many run files it took
-    assert got["gate"]["runs"] == [7, 7] and got["gate"]["pooled"] == []
-    # one run file a side is one sitting, which is why a run-id link is the same-session comparison to give
-    assert got["run"]["runs"] == [1, 1] and got["run"]["pooled"] == []
+    # 9 run files a side, one comparison, one cell a cell id: no split by sitting, data set or date
+    b = got["builds"]
+    # the shards ran on 7 cpu models of ONE instance type: one host shape, so one comparison
+    assert b["runs"] == [9, 9] and b["shapes"] == ["not recorded"]
+    assert b["matched"] == 12 and b["counted"] == [12, 12]
+    assert b["counts"]["better"] == 12 and b["counts"]["notOnBoth"] == 0
+    assert not [r for r in b["rows"] if SCREEN_SET in r or CERTIFY_SET in r]
+    # a run-id link opens that run's build, so it reads the same comparison
+    assert got["run"]["runs"] == [9, 9] and got["run"]["counts"] == b["counts"]
     for k, x in got.items():
         assert x["roundTrip"], k
 
@@ -1824,10 +1844,21 @@ PUBLISHED = [
 ]
 
 
+def as_published(doc, run_id):
+    """A copy of a run under a published id, as a run of the build that id names (its commit word)."""
+    sha = re.match(r".*-([0-9a-f]{9})-[0-9a-f]{8}$", run_id).group(1)
+    d = renamed(doc, run_id)
+    d["run"]["build"] = dict(d["run"]["build"], sha=(sha * 5)[:40])
+    return schema.finish(d)
+
+
+BUILD_OF = {i: f"valkey-io/valkey@{(re.match(r'.*-([0-9a-f]{9})-[0-9a-f]{8}$', i).group(1) * 5)[:40]}" for i in PUBLISHED}  # fmt: skip
+
+
 @node
 def test_every_sent_compare_link_still_opens(tmp_path):
     ci = load(CI1)
-    files = write(tmp_path, *(renamed(ci, i) for i in PUBLISHED))
+    files = write(tmp_path, *(as_published(ci, i) for i in PUBLISHED))
     base, pr = load(BASE)["run"]["build"], load(PR)["run"]["build"]
     q = dict(SENT)
     # the first link format: a scenario, then each side's branch and short commit
@@ -1842,12 +1873,18 @@ def test_every_sent_compare_link_still_opens(tmp_path):
         "#a=2026-12-01-nothing-like-this-0123456789-abcdef01&b=2026-12-01-mixed-rw-zipf80-unstable-5804dbfa4-68ad213d"
     )
     got = harness("compare", q, BASE, PR, CI9, *files)
+    # a run-id link opens that run's build, whole, and says so: a side is a build
     for k in ("hot20", "785c"):
         a, b = (dict(x.split("=", 1) for x in SENT[k][1:].split("&"))[s] for s in "ab")
-        assert (got[k]["a"]["r"], got[k]["b"]["r"], got[k]["notes"]) == (a, b, [])
+        assert (got[k]["a"]["r"], got[k]["b"]["r"]) == (BUILD_OF[a], BUILD_OF[b])
+        assert [n[:1] for n in got[k]["notes"]] == ["A", "B"]
+        assert all("a side is a build" in n for n in got[k]["notes"])
         assert got[k]["counts"]["within"] == 12
     r = got["renamed"]
-    assert (r["a"]["r"], r["b"]["r"]) == (PUBLISHED[5], PUBLISHED[7])
+    assert (r["a"]["r"], r["b"]["r"]) == (
+        BUILD_OF[PUBLISHED[5]],
+        BUILD_OF[PUBLISHED[7]],
+    )
     assert len(r["notes"]) == 2 and PUBLISHED[5] in r["notes"][0]
     f = got["first"]
     assert f["a"] == {
@@ -1863,13 +1900,11 @@ def test_every_sent_compare_link_still_opens(tmp_path):
     c = f["counts"]
     assert (c["worse"], c["within"], c["better"]) == (2, 60, 9) and f["notes"] == []
     s = got["short"]
-    assert (
-        s["a"]["r"] == f"valkey-io/valkey@{ci['run']['build']['sha']}"
-        and s["notes"] == []
-    )
+    assert s["a"]["r"] == f"valkey-io/valkey@{ci['run']['build']['sha']}"
+    assert len(s["notes"]) == 1 and s["notes"][0].startswith("B: the link named run")
     g = got["gone"]
     assert g["notes"] and "not in the published data" in g["notes"][0]
-    assert g["b"]["r"] == PUBLISHED[5]
+    assert g["b"]["r"] == BUILD_OF[PUBLISHED[5]]
     for k, x in got.items():
         assert x["roundTrip"], k
 
@@ -1879,9 +1914,11 @@ def test_a_compare_link_naming_another_repository_for_the_commit_still_opens_it(
     """A fork commit published under the parent repository, then corrected to the repository its checkout was
     cloned from: the links already sent name the parent, and the commit decides."""
     pr = load(PR)["run"]["build"]
+    base = load(BASE)["run"]["build"]
+    a = f"a={base['repo']}%40{base['sha']}&af=set+commands"
     q = {
-        "key": f"#a={BASE_ID}&b=valkey-io%2Fvalkey%40{pr['sha']}&bf=set+commands",
-        "short": f"#a={BASE_ID}&b=valkey-io%2Fvalkey%40{pr['sha'][:9]}&bf=set+commands",
+        "key": f"#{a}&b=valkey-io%2Fvalkey%40{pr['sha']}&bf=set+commands",
+        "short": f"#{a}&b=valkey-io%2Fvalkey%40{pr['sha'][:9]}&bf=set+commands",
         # the first link format, with the branch the build was published under before it was corrected
         "branch": f"#s=set+commands&ab=unstable&ac=8c82072a6&al=none&bb={pr['sha'][:9]}&bc={pr['sha'][:9]}&bl=none",
     }
@@ -1935,19 +1972,19 @@ def fork_only(tmp_path):
 
 
 @node
-def test_run_pickers_cascade_repository_scenario_branch_run(tmp_path):
+def test_build_pickers_cascade_repository_scenario_branch_build(tmp_path):
     ci, pr = load(CI1)["run"]["build"], load(PR)["run"]["build"]
     key, prkey = f"{ci['repo']}@{ci['sha']}", f"{pr['repo']}@{pr['sha']}"
     val = lambda r, f: json.dumps({"r": r, "f": f}, separators=(",", ":"))  # noqa: E731
     q = {
         "build": f"cascade(compareItems(), {json.dumps(val(key, 'continuous'))})",
-        "file": f"cascade(compareItems(), {json.dumps(val(CI9_ID, 'continuous'))})",
+        "hints": "compareItems().map((i) => [JSON.parse(i.value).r, i.hint])",
         "fork": f"cascade(compareItems(), {json.dumps(val(prkey, 'set commands'))})",
         # a pick keeps each level below while it still has runs, else takes the newest there
         "toFork": f"landOn(compareItems(), cascade(compareItems(), {json.dumps(val(key, 'continuous'))}), 'repo', 'xdk-amz/valkey').value",
         "backSet": f"landOn(compareItems(), cascade(compareItems(), {json.dumps(val(prkey, 'set commands'))}), 'repo', 'valkey-io/valkey').value",
         "toSet": f"landOn(compareItems(), cascade(compareItems(), {json.dumps(val(key, 'continuous'))}), 'scenario', 'set commands').value",
-        "filter": f'filterOptions(cascade(compareItems(), {json.dumps(val(key, "continuous"))}).runs, "{ci["sha"][:7]} iot9").map((o) => o.value)',
+        "filter": f'filterOptions(cascade(compareItems(), {json.dumps(val(key, "continuous"))}).runs, "{ci["sha"][:7]}").map((o) => o.value)',
         "none": 'filterOptions(compareItems(), "no such words").length',
     }
     got = harness("eval:compare", q, BASE, PR, CI1, CI9, fork_only(tmp_path))
@@ -1964,13 +2001,11 @@ def test_run_pickers_cascade_repository_scenario_branch_run(tmp_path):
         "continuous",
         "unstable",
     )
-    # the build, then each of its two run files, and nothing of another scenario
+    # ONE ENTRY A BUILD: the CI commit's two run files are that one entry, which says how many it holds
     assert [json.loads(r["value"]) for r in b["runs"]] == [
-        {"r": key, "f": "continuous"},
-        {"r": CI1_ID, "f": "continuous"},
-        {"r": CI9_ID, "f": "continuous"},
+        {"r": key, "f": "continuous"}
     ]
-    assert got["file"]["value"] == val(CI9_ID, "continuous")
+    assert dict(got["hints"])[key] == "2 run files"
     assert json.loads(got["toFork"])["r"].startswith("xdk-amz/valkey@")
     base = load(BASE)["run"]["build"]
     assert json.loads(got["backSet"]) == {
@@ -1981,7 +2016,7 @@ def test_run_pickers_cascade_repository_scenario_branch_run(tmp_path):
         "r": f"{base['repo']}@{base['sha']}",
         "f": "set commands",
     }
-    assert [json.loads(v)["r"] for v in got["filter"]] == [CI9_ID]
+    assert [json.loads(v)["r"] for v in got["filter"]] == [key]
     assert got["none"] == 0
 
 
@@ -2480,7 +2515,7 @@ def test_rows_name_a_cells_config_by_its_short_key(tmp_path):
 @node
 def test_tps_judges_the_client_rate_where_the_server_rate_is_missing(tmp_path):
     a = scaled(load(CI1), "a-run", {})
-    b = scaled(load(CI1), "b-run", {"ops": 2})
+    b = scaled(load(CI1), "b-run", {"ops": 2}, sha=OTHER)
     for d in (a, b):
         for c in d["cells"][:4]:
             for r in c["reps"]:
@@ -2517,6 +2552,7 @@ def overlap_files(tmp_path):
         CI9,
         *write(
             tmp_path,
+            relabelled(ci, "b-full", "a" * 40, "9.2.0"),
             relabelled(ci, "b-half", "e" * 40, "9.2.0", keep=6),
             relabelled(ci, "b-apart", "d" * 40, "9.2.0", prefix="other."),
             relabelled(ci, "x-other", "c" * 40, "x", prefix="other."),
@@ -2530,59 +2566,63 @@ def build(sha):
 
 
 @node
-def test_b_picker_lists_only_runs_that_share_cells_with_a(tmp_path):
+def test_b_picker_lists_only_builds_that_share_cells_with_a(tmp_path):
     files = overlap_files(tmp_path)
+    ci = build(load(CI1)["run"]["build"]["sha"])
+    full, half, apart, lonely = (build(c * 40) for c in "aedf")
+    at = lambda r: f"#a={ci}&af=continuous&b={r}&bf=continuous"  # noqa: E731
+    pick = (
+        "(S = parseHash('%s'), bItems().map((i) => [JSON.parse(i.value).r, i.label]))"
+    )
     q = {
-        "items": f"(S = parseHash('#a={CI1_ID}&b={CI9_ID}'), bItems().map((i) => [JSON.parse(i.value).r, i.label]))",
-        "levels": f"(S = parseHash('#a={CI1_ID}&b={CI9_ID}'), cascade(bItems(), bItems()[0].value).branches.map((b) => b.value))",
+        "items": pick % at(full),
+        "levels": f"(S = parseHash('{at(full)}'), cascade(bItems(), bItems()[0].value).branches.map((b) => b.value))",
         # a link may name a B that shares nothing: it opens, and B's picker keeps it listed with none in common
-        "named": f"(S = parseHash('#a={CI1_ID}&b=b-apart'), [S.b.r, bItems().filter((i) => JSON.parse(i.value).r === 'b-apart').map((i) => i.label)])",
+        "named": f"(S = parseHash('{at(apart)}'), [S.b.r, bItems().map((i) => [JSON.parse(i.value).r, i.label])])",
     }
     got = harness("eval:compare", q, *files)
     labels = dict(got["items"])
-    assert (
-        build("d" * 40) not in labels
-        and build("c" * 40) not in labels
-        and build("f" * 40) not in labels
-    )
-    assert CI1_ID not in labels  # A itself
-    assert labels[CI9_ID].endswith(" · 12 of 12 cells in common")
-    assert labels[build("e" * 40)].endswith(" · 6 of 12 cells in common")
-    # B's branches are only those with a run that shares cells with A
-    assert sorted(got["levels"]) == ["9.2.0", "unstable"]
-    assert got["named"][0] == "b-apart"
-    assert got["named"][1][0].endswith(" · 0 of 12 cells in common")
-    deep = harness("compare", {"d": f"#a={CI1_ID}&b=b-apart"}, *files)["d"]
-    assert deep["b"]["r"] == "b-apart" and deep["counts"]["notOnBoth"] == 24
+    assert apart not in labels and lonely not in labels
+    assert ci not in labels  # A itself
+    assert labels[full].endswith(" · 12 of 12 cells in common")
+    assert labels[half].endswith(" · 6 of 12 cells in common")
+    # B's branches are only those with a build that shares cells with A
+    assert sorted(got["levels"]) == ["9.2.0"]
+    assert got["named"][0] == apart
+    assert dict(got["named"][1])[apart].endswith(" · 0 of 12 cells in common")
+    deep = harness("compare", {"d": at(apart)}, *files)["d"]
+    assert deep["b"]["r"] == apart and deep["counts"]["notOnBoth"] == 36
 
 
 @node
 def test_a_new_a_takes_a_b_that_shares_cells_with_it(tmp_path):
     files = overlap_files(tmp_path)
-    ci = load(CI1)["run"]["build"]
-    run = lambda r: json.dumps(  # noqa: E731
+    ci = build(load(CI1)["run"]["build"]["sha"])
+    full, half, apart, other, lonely = (build(c * 40) for c in "aedcf")
+    val = lambda r: json.dumps(  # noqa: E731
         json.dumps({"r": r, "f": "continuous"}, separators=(",", ":"))
     )
+    at = lambda a, b: f"#a={a}&af=continuous&b={b}&bf=continuous"  # noqa: E731
     q = {
         # B shares cells with the new A: it stays
-        "keep": f"(S = parseHash('#a={CI1_ID}&b=b-half'), pickSide('a', {run(CI9_ID)}), S.b.r)",
+        "keep": f"(S = parseHash('{at(ci, half)}'), pickSide('a', {val(full)}), S.b.r)",
         # B shares none with the new A: the newest that does on B's own branch
-        "sameBranch": f"(S = parseHash('#a={CI1_ID}&b=b-half'), pickSide('a', {run('x-other')}), S.b.r)",
+        "sameBranch": f"(S = parseHash('{at(ci, half)}'), pickSide('a', {val(other)}), S.b.r)",
         # B's branch has none that does: the newest anywhere
-        "anywhere": f"(S = parseHash('#a=x-other&b=lonely'), pickSide('a', {run(CI1_ID)}), S.b.r)",
-        # no other run shares a cell with A: no B, and the hash names none and parses back the same
-        "none": f"(S = parseHash('#a={CI1_ID}&b={CI9_ID}'), pickSide('a', {run('lonely')}), [S.b, toHash(S), JSON.stringify(parseHash(toHash(S))) === JSON.stringify(S)])",
+        "anywhere": f"(S = parseHash('{at(other, lonely)}'), pickSide('a', {val(ci)}), S.b.r)",
+        # no other build shares a cell with A: no B, and the hash names none and parses back the same
+        "none": f"(S = parseHash('{at(ci, half)}'), pickSide('a', {val(lonely)}), [S.b, toHash(S), JSON.stringify(parseHash(toHash(S))) === JSON.stringify(S)])",
         # a link that names no B takes one that shares cells with A, or none
-        "noB": "(S = parseHash('#a=x-other'), S.b.r)",
-        "noneB": "(S = parseHash('#a=lonely'), S.b)",
+        "noB": f"(S = parseHash('#a={other}&af=continuous'), S.b.r)",
+        "noneB": f"(S = parseHash('#a={lonely}&af=continuous'), S.b)",
     }
     got = harness("eval:compare", q, *files)
-    assert got["keep"] == "b-half"
-    assert got["sameBranch"] == build("d" * 40)
-    assert got["anywhere"] in (build(ci["sha"]), CI9_ID, build("e" * 40))
+    assert got["keep"] == half
+    assert got["sameBranch"] == apart
+    assert got["anywhere"] in (full, half)
     b, hsh, same = got["none"]
     assert b is None and "b=" not in hsh and same
-    assert got["noB"] == build("d" * 40)
+    assert got["noB"] == apart
     assert got["noneB"] is None
 
 
@@ -2631,9 +2671,10 @@ def test_compare_shows_the_session_the_other_side_ran_in():
     assert n > 0 and same and five and ratios
 
 
-def reps_of(doc, run_id, n, factor, pairs=True):
-    """A copy of a run with each cell cut to its first n reps, ops scaled, the reps paired by id when pairs."""
-    d = scaled(doc, run_id, {"ops": factor})
+def reps_of(doc, run_id, n, factor, pairs=True, sha=None):
+    """A copy of a run with each cell cut to its first n reps, ops scaled, the reps paired by id when pairs.
+    sha: the build it is a run of, so the two sides of a comparison are two builds."""
+    d = scaled(doc, run_id, {"ops": factor}, sha=sha)
     for c in d["cells"]:
         c["reps"] = c["reps"][:n]
         for r in c["reps"]:
@@ -2646,13 +2687,13 @@ def test_a_change_on_too_few_reps_is_never_a_pass(tmp_path):
     ci = load(CI1)
     files = write(
         tmp_path,
-        reps_of(ci, "a3", 3, 1.0),
-        reps_of(ci, "b3", 3, 0.7),  # 30% slower on 3 pairs
-        reps_of(ci, "a5", 5, 1.0),
-        reps_of(ci, "b5", 5, 0.7),
-        reps_of(ci, "u3", 3, 0.7, pairs=False),
-        reps_of(ci, "u5a", 5, 1.0, pairs=False),
-        reps_of(ci, "u5b", 5, 0.7, pairs=False),
+        reps_of(ci, "a3", 3, 1.0, sha="a" * 40),
+        reps_of(ci, "b3", 3, 0.7, sha="b" * 40),  # 30% slower on 3 pairs
+        reps_of(ci, "a5", 5, 1.0, sha="c" * 40),
+        reps_of(ci, "b5", 5, 0.7, sha="d" * 40),
+        reps_of(ci, "u3", 3, 0.7, pairs=False, sha="e" * 40),
+        reps_of(ci, "u5a", 5, 1.0, pairs=False, sha="f" * 40),
+        reps_of(ci, "u5b", 5, 0.7, pairs=False, sha="1" * 40),
     )
     q = {
         "three": "#a=a3&b=b3",
@@ -2789,13 +2830,16 @@ def test_aba_cell_matches_the_lineage_rule_on_its_own_cases():
                 assert abs(g[k] - want[k]) < 1e-4, (c["name"], k, g[k], want[k])
 
 
-def aba_pair(doc, run_id, role, sessions, sha=None, rounds=None):
+def aba_pair(doc, run_id, role, sessions, sha=None, rounds=None, sitting=None):
     """A copy of a CI run as one side of ABA sessions: sessions is [(attempt suffix, [ops/s per rep], start
     minute)], A's reps at even slots and B's at odd ones, ids <group>.<k><suffix> as benchmark.py order_pairs.
     rounds: the run's recorded ABA order (run.order), one group of B meaning every cell ran A B A.
+    sitting: the run.session_id of the sitting of the harness it was made in, which is what pairs two readings.
     """
     d = copy.deepcopy(doc) if sha is None else as_build(doc, run_id, sha, 1.0)
     d["run"]["id"] = run_id
+    if sitting:
+        d["run"]["session_id"] = sitting
     if rounds:
         d["run"]["order"] = {"scheme": "aba", "rounds": rounds}
     for c in d["cells"]:
@@ -2819,31 +2863,32 @@ def aba_pair(doc, run_id, role, sessions, sha=None, rounds=None):
 def test_aba_reps_are_judged_by_the_lineage_rule(tmp_path):
     ci = load(CI1)
     # A B A B A B A: A 500k, B 350k, about -30%, three B reps between A reps
-    a = aba_pair(ci, "aba-a", "A", [("", [5e5, 5.05e5, 5.02e5, 5.01e5], 0)])
-    b = aba_pair(ci, "aba-b", "B", [("", [3.5e5, 3.52e5, 3.49e5], 0)], sha="e" * 40)
+    a = aba_pair(ci, "aba-a", "A", [("", [5e5, 5.05e5, 5.02e5, 5.01e5], 0)], sha="1" * 40)  # fmt: skip
+    b = aba_pair(ci, "aba-b", "B", [("", [3.5e5, 3.52e5, 3.49e5], 0)], sha="2" * 40)
     # a first pass of 1 round and a rerun of 3: the rerun has the most pairs and decides
     a2 = aba_pair(
         ci,
         "aba2-a",
         "A",
         [("", [5e5, 5e5], 0), (".a2", [5e5, 5.01e5, 5e5, 5.02e5], 20)],
+        sha="3" * 40,
     )
     b2 = aba_pair(
         ci,
         "aba2-b",
         "B",
         [("", [5.2e5], 0), (".a2", [4e5, 4.01e5, 4.02e5], 20)],
-        sha="e" * 40,
+        sha="4" * 40,
     )
     # an A-to-A spread past 5%: noisy
-    an = aba_pair(ci, "abn-a", "A", [("", [5e5, 5.4e5, 5e5], 0)])
-    bn = aba_pair(ci, "abn-b", "B", [("", [4e5, 4e5], 0)], sha="e" * 40)
+    an = aba_pair(ci, "abn-a", "A", [("", [5e5, 5.4e5, 5e5], 0)], sha="5" * 40)
+    bn = aba_pair(ci, "abn-b", "B", [("", [4e5, 4e5], 0)], sha="6" * 40)
     # B A B A, the run recording one group of B: a B rep without an A rep on both sides does not count
-    ac = aba_pair(ci, "abc-a", "B", [("", [5e5, 5e5], 0)], rounds=1)
-    bc = aba_pair(ci, "abc-b", "A", [("", [4e5, 4e5], 0)], sha="e" * 40, rounds=1)
+    ac = aba_pair(ci, "abc-a", "B", [("", [5e5, 5e5], 0)], sha="7" * 40, rounds=1)
+    bc = aba_pair(ci, "abc-b", "A", [("", [4e5, 4e5], 0)], sha="8" * 40, rounds=1)
     # the same reps from a run of three groups: every B rep against its neighbouring A reps, as the gate compares
-    ag = aba_pair(ci, "abg-a", "B", [("", [5e5, 5e5], 0)], rounds=3)
-    bg = aba_pair(ci, "abg-b", "A", [("", [4e5, 4e5], 0)], sha="e" * 40, rounds=3)
+    ag = aba_pair(ci, "abg-a", "B", [("", [5e5, 5e5], 0)], sha="9" * 40, rounds=3)
+    bg = aba_pair(ci, "abg-b", "A", [("", [4e5, 4e5], 0)], sha="a" * 40, rounds=3)
     files = write(tmp_path, a, b, a2, b2, an, bn, ac, bc, ag, bg)
     got = harness(
         "compare",
@@ -2883,13 +2928,13 @@ def test_aba_reps_are_judged_by_the_lineage_rule(tmp_path):
 def test_only_the_a_to_a_spread_makes_a_cell_noisy(tmp_path):
     ci = load(CI1)
     # A steady, B jumping 11% between its own reps: judged by its delta (+10%), its own spread no outcome
-    aj = aba_pair(ci, "abj-a", "A", [("", [1e6, 1e6, 1e6, 1e6], 0)])
+    aj = aba_pair(ci, "abj-a", "A", [("", [1e6, 1e6, 1e6, 1e6], 0)], sha="4" * 40)
     bj = aba_pair(ci, "abj-b", "B", [("", [1.10e6, 0.99e6, 1.10e6], 0)], sha="d" * 40)
     # the same jumps with the median delta inside the bar: within the bar, not noisy
-    at = aba_pair(ci, "abt-a", "A", [("", [1e6, 1e6, 1e6, 1e6], 0)])
+    at = aba_pair(ci, "abt-a", "A", [("", [1e6, 1e6, 1e6, 1e6], 0)], sha="6" * 40)
     bt = aba_pair(ci, "abt-b", "B", [("", [1e6, 0.90e6, 1e6], 0)], sha="c" * 40)
     # an A-to-A spread past 5% with a steady B: still noisy
-    an = aba_pair(ci, "abp-a", "A", [("", [1e6, 1.06e6, 1e6, 1.06e6], 0)])
+    an = aba_pair(ci, "abp-a", "A", [("", [1e6, 1.06e6, 1e6, 1.06e6], 0)], sha="8" * 40)  # fmt: skip
     bn = aba_pair(ci, "abp-b", "B", [("", [1e6, 1e6, 1e6], 0)], sha="b" * 40)
     files = write(tmp_path, aj, bj, at, bt, an, bn)
     got = harness(
@@ -2927,6 +2972,123 @@ def test_only_the_a_to_a_spread_makes_a_cell_noisy(tmp_path):
     assert one["jumps"][:3] == ["better", 10, 11.1111] and one["jumps"][3] is None
     assert one["spread"][:2] == ["noisy", -3] and one["spread"][2] == 0
     assert one["spread"][3] == "noisy: A-to-A spread 6% (above 5%); B-to-B spread 0%"
+
+
+# ---------- a build's runs folded, and the host shape that splits them ----------
+def on_shape(doc, run_id, instance_type, sha=None, factor=1.0):
+    """A copy of a run made on another host shape: the server's and the client's instance type."""
+    d = scaled(doc, run_id, {"ops": factor}, sha=sha)
+    for side in ("server", "client"):
+        d["run"]["fingerprint"][side]["instance_type"] = instance_type
+    return schema.finish(d)
+
+
+@node
+def test_a_rerun_of_a_noisy_cell_supersedes_the_reading_it_replaced(tmp_path):
+    """A cell read twice by one build takes its LATEST VALID reading: a cell noisy in the screen and steady in
+    the rerun that was made to replace it shows the rerun's outcome, and counts once.
+    """
+    ci = load(CI1)
+    s1, s2 = "s20261203t195230z-b1eb", "s20261203t213806z-2f05"
+    # the screen: A jumps 20% between its own reps, so every cell is noisy
+    a1 = aba_pair(ci, "f-a1", "A", [("", [1e6, 1.2e6, 1e6], 0)], sha="1" * 40, sitting=s1)  # fmt: skip
+    b1 = aba_pair(ci, "f-b1", "B", [("", [1e6, 1e6], 0)], sha="2" * 40, sitting=s1)
+    # the rerun, half an hour later and a sitting of its own: A steady, B 30% faster
+    a2 = aba_pair(ci, "f-a2", "A", [(".a2", [1e6, 1e6, 1e6, 1e6], 30)], sha="1" * 40, sitting=s2)  # fmt: skip
+    b2 = aba_pair(ci, "f-b2", "B", [(".a2", [1.3e6, 1.3e6, 1.3e6], 30)], sha="2" * 40, sitting=s2)  # fmt: skip
+    keys = "#a=valkey-io%2Fvalkey%40" + "1" * 40 + "&af=continuous"
+    keys += "&b=valkey-io%2Fvalkey%40" + "2" * 40 + "&bf=continuous"
+    got = harness("compare", {"x": keys, "screen": "#a=f-a1&b=f-b1"}, *write(tmp_path, a1, b1, a2, b2))  # fmt: skip
+    g = got["x"]
+    # one cell a cell id, on the rerun's reading: the noisy one is superseded, not counted beside it
+    assert g["runs"] == [2, 2] and g["matched"] == 12 and g["counted"] == [12, 12]
+    assert g["counts"]["better"] == 12 and g["counts"]["noisy"] == 0
+    assert g["countedText"] == "12 of 12 cells compared"
+    assert sorted(set(sum(g["readings"].values(), []))) == ["f-a2", "f-b2"]
+    # the rerun ran both builds, so the two readings are still one sitting: the ABA rule judges them
+    assert g["rules"] == {"ABA": 12}
+    # the screen's own run ids name the same builds, so the link reads the same comparison
+    assert got["screen"]["counts"] == g["counts"]
+
+
+@node
+def test_compare_splits_only_by_host_shape(tmp_path):
+    """One comparison per host shape both builds ran on, titled by that shape and by nothing else: never by the
+    date, the data set or the sitting.
+    """
+    ci = load(CI1)
+    metal, small = "c8g.metal-24xl", "r7gd.4xlarge"
+    docs = [
+        on_shape(ci, "s-a-metal", metal, sha="1" * 40),
+        on_shape(ci, "s-a-small", small, sha="1" * 40),
+        on_shape(ci, "s-b-metal", metal, sha="2" * 40, factor=1.5),
+        on_shape(ci, "s-b-small", small, sha="2" * 40, factor=1.5),
+        # a shape only A ran on: nothing to compare there, so it is left out and the page says so
+        on_shape(ci, "s-a-alone", "m8g.8xlarge", sha="1" * 40),
+    ]
+    keys = "#a=valkey-io%2Fvalkey%40" + "1" * 40 + "&af=continuous"
+    keys += "&b=valkey-io%2Fvalkey%40" + "2" * 40 + "&bf=continuous"
+    g = harness("compare", {"x": keys}, *write(tmp_path, *docs))["x"]
+    assert g["shapes"] == [metal, small]
+    assert g["countedPer"] == [[12, 12], [12, 12]] and g["counted"] == [24, 24]
+    assert g["counts"]["better"] == 24 and g["counts"]["notOnBoth"] == 0
+    assert g["leftOut"] == "A also ran on m8g.8xlarge, which the other side did not"
+    assert g["countedText"] == (
+        "24 of 24 cells compared."
+        " A also ran on m8g.8xlarge, which the other side did not."
+    )
+    # a row says its command and what varies, never a run, a data set or a date
+    assert not [r for r in g["rows"] if "s-a-" in r or "s-b-" in r or "2026-" in r]
+    assert not [r for r in g["rows"] if metal in r or small in r]
+    assert g["roundTrip"]
+
+
+@node
+def test_the_build_picker_lists_one_entry_for_a_build_of_three_runs(tmp_path):
+    """One entry a build, whatever it took to measure: no run, sitting or date is a choice of its own."""
+    ci = load(CI1)
+    three = [in_data_set(ci, f"p-{n}", f"lineage-x-00{n}-screen-2026-12-0{n}") for n in (1, 2, 3)]  # fmt: skip
+    other = as_build(ci, "p-other", OTHER, 1.5)
+    key = build(ci["run"]["build"]["sha"])
+    g = harness(
+        "compare",
+        {"x": f"#a={key}&af=continuous&b={build(OTHER)}&bf=continuous"},
+        *write(tmp_path, *three, other),
+    )["x"]
+    items = dict(g["items"])
+    assert sorted(items) == sorted([key, build(OTHER)])
+    assert items[key] == "3 run files" and items[build(OTHER)] == ""
+    assert g["runs"] == [3, 1] and g["matched"] == 12 and g["counted"] == [12, 12]
+
+
+@node
+def test_a_cell_the_two_builds_were_never_measured_together_at_is_invalid(tmp_path):
+    """The two readings are compared only when one sitting of the harness read the cell on both sides. With
+    none, each side falls back to its own latest valid reading, and the medians rule judges those unpaired: a
+    pair id pairs reps within a sitting, since one sitting numbers its groups from 1 as the next one does.
+    """
+    ci = load(CI1)
+    s1, s2 = "s20261203t195230z-b1eb", "s20261204t031201z-f18f"
+    # A read in its own sitting, B in another: the pair ids coincide and mean nothing across the two
+    a = aba_pair(ci, "x-a", "A", [("", [1e6, 1e6, 1e6, 1e6], 0)], sha="1" * 40, sitting=s1)  # fmt: skip
+    b = aba_pair(ci, "x-b", "B", [("", [1.3e6, 1.3e6, 1.3e6], 30)], sha="2" * 40, sitting=s2)  # fmt: skip
+    keys = "#a=valkey-io%2Fvalkey%40" + "1" * 40 + "&af=continuous"
+    keys += "&b=valkey-io%2Fvalkey%40" + "2" * 40 + "&bf=continuous"
+    g = harness("compare", {"x": keys}, *write(tmp_path, a, b))["x"]
+    assert g["rules"] == {"unpaired medians": 12}
+    # 12 cells in the benchmark set, read on both sides, and none of them judged
+    assert g["counted"] == [12, 12] and g["counts"]["invalid"] == 12
+    one = harness(
+        "eval:compare",
+        {
+            "j": f"(async () => {{ S = parseHash('{keys}'); const st = await compareState();"
+            " const j = comparison([...st.cells.values()][0], st.m);"
+            " return [j.status, j.how, j.why, Math.round(j.pct)]; })()"
+        },
+        *write(tmp_path, a, b),
+    )["j"]
+    assert one[0] == "invalid" and "unpaired reps" in one[1]
+    assert "needs 5 pairs" in one[2] and one[3] == 30  # the change is still shown
 
 
 # ---------- variants of a config (base) ----------
@@ -3313,8 +3475,15 @@ def test_a_compare_cell_link_made_before_grouping_opens_the_cell(tmp_path):
         },
         *files,
     )["x"]
-    # the link's run ids are gone: each side opens the run it joined, and says so
-    assert got["sides"] == ["g-a", "g-b"] and got["notes"] == 2
+    # the link's run ids are gone: each side opens the build of the run it joined, and says so
+    assert (
+        got["sides"]
+        == [
+            build(a["run"]["build"]["sha"]),
+            build("e" * 40),
+        ]
+        and got["notes"] == 2
+    )
     # the old key named no config, so the hash in the link is not the cell's hash now
     assert got["wasBase"] != got["hashBase"] and got["wasBig"] != got["hashBig"]
     # both forms open the same cell, and a hash of neither form opens none

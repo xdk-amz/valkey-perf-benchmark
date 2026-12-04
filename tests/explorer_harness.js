@@ -65,13 +65,13 @@ const COMPARE = `(async () => {
   for (const [name, hash] of Object.entries(__query)) {
     S = parseHash(hash);
     const said = notes; // the round trip below parses again
-    const { docs, m, cells } = await compareState();
+    const { docs, groups, cells, m } = await compareState();
     const counts = { worse: 0, within: 0, better: 0, invalid: 0, noisy: 0, notOnBoth: 0 };
     for (const c of cells.values()) {
       if (!(c.a && c.b)) { counts.notOnBoth++; continue; }
       counts[comparison(c, m).status]++;
     }
-    const setups = setupsOf(docs);
+    const setups = groups.flatMap((g) => g.setups);
     const p = setups.find((x) => x.a && x.b) || setups[0];
     const fa = p.a && fingerprint(p.a.run), fb = p.b && fingerprint(p.b.run);
     const back = parseHash(toHash(S));
@@ -81,7 +81,12 @@ const COMPARE = `(async () => {
       setups: setups.map((x) => [x.a && x.a.run.id, x.b && x.b.run.id]),
       rows: [...new Set(both.map((c) => c.row))].sort(),
       comparisons: Object.fromEntries(both.map((c) => [c.ca.id + (c.row.includes("io-threads") ? " " + c.row : ""), comparison(c, m).status])),
-      notes: said, pooled: pooledSides(), panelRows: [...new Set(both.map((c) => c.row + " | " + c.shape))].length, matched: both.length,
+      notes: said, shapes: groups.map((g) => g.label), counted: countedOf(groups), leftOut: leftOut(groups, docs),
+      countedPer: groups.map((g) => countedOf([g])), countedText: countedText(groups, leftOut(groups, docs)), items: compareItems().map((i) => [JSON.parse(i.value).r, i.hint]),
+      readings: Object.fromEntries(both.map((c) => [c.ca.id, [c.da.run.id, c.db.run.id]])),
+      panelRows: [...new Set(both.map((c) => c.row + " | " + c.shape))].length, matched: both.length,
+      rules: both.map((c) => comparison(c, m).how || "").reduce((o, h) => { const k = h.startsWith("ABA") ? "ABA"
+        : h.includes("pairs") ? "paired reps" : "unpaired medians"; o[k] = (o[k] || 0) + 1; return o; }, {}),
       diff: fa && fb ? fingerprintDiff(fa, fb, ["repository", "commit", "build_version", "build_binary_sha256"]) : null };
   }
   return JSON.stringify(out);

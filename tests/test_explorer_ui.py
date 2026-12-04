@@ -117,6 +117,14 @@ def flat_cells(doc, run_id):
     return schema.finish(d)
 
 
+def on_shape(doc, run_id, sha):
+    """A run on another host shape: the same cells, server and client on c8g.metal-24xl."""
+    d = _own_build(doc, run_id, sha, "setups") if sha else renamed(copy.deepcopy(doc), run_id)  # fmt: skip
+    for side in ("server", "client"):
+        d["run"]["fingerprint"][side]["instance_type"] = "c8g.metal-24xl"
+    return schema.finish(d)
+
+
 def docs():
     ci = load(CI1)
     sa = every_cell_sampled(
@@ -136,15 +144,11 @@ def docs():
                 r["series_match"] = "rate"
     # a build measured on two setups whose cells are disjoint, against a build that ran only one of them: the
     # other setup pairs with nothing, which is the state the Fingerprint section folds away. The two runs were
-    # published under two data sets, so a side holding both pools sittings, which Compare says and ad= scopes away
+    # published under two data sets, which changes nothing: a side is a build and takes every run of it.
     set_cells = _own_build(ci, "ts-set", "1" * 40, "setups")
     one = split_run(set_cells, "ts-set", lambda c: c["command"] == "set")
-    other = split_run(
-        set_cells,
-        "ts-get",
-        lambda c: c["command"] != "set",
-        instance_type="c7g.8xlarge",
-    )
+    other = split_run(set_cells, "ts-get", lambda c: c["command"] != "set")
+    other["run"]["fingerprint"]["io_threads"] = 4  # its own setup, on the same hardware
     other["run"]["data_set"] = SCREEN_SET
     schema.finish(other)
     return {
@@ -157,6 +161,11 @@ def docs():
         "sect": schema.finish(sect),
         "set_only": one,
         "other_setup": other,
+        # the same two builds on another host shape: Compare draws a comparison per shape, titled by it
+        "metal_a": on_shape(ci, "ts-metal-a", "1" * 40),
+        "metal_b": on_shape(
+            as_build(ci, "ts-metal-b", "2" * 40, 1.5), "ts-metal-b", None
+        ),
         "set_other_build": split_run(
             _own_build(ci, "ts-set2", "2" * 40, "setups"),
             "ts-set2",
@@ -266,14 +275,15 @@ def states(d):
             "url": f"compare.html#a={BASE_ID}&b={PR_ID}",
             "do": ["opencell"],
         },
-        # A holds a run of each of two data sets, so the page says that side pools sittings
+        # A holds a run of each of two data sets and of two host shapes: one comparison a shape, titled by it,
+        # and within a shape the setup that pairs with nothing is a fold of the Fingerprint section
         {
             "name": "compare-setups",
             "page": "Compare",
             "url": f"compare.html#a={a_build}&b={b_build}",
             "do": ["only", "fields"],
         },
-        # the same link scoped to one data set a side: one sitting each, and no pooled warning
+        # the same link scoped to one data set a side: the scope is read and ignored, and the page says so
         {
             "name": "compare-scoped",
             "page": "Compare",

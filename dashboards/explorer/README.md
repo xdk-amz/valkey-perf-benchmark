@@ -108,30 +108,58 @@ The selection is in the URL, so a page opens where a link says:
 | Link | Opens |
 |---|---|
 | `index.html#s=<scenario>&run=<run id>&m=tps` | one run in Single run |
-| `compare.html#a=<run id>&b=<run id>&m=tps` | run B against run A in Compare, any two run files, such as a node against its parent |
 | `compare.html#a=<repo>@<sha>&af=<scenario>&b=<repo>@<sha>&bf=<scenario>` | build B against build A, every run file of each |
-| `compare.html#a=<repo>@<sha>&af=<scenario>&ad=<data set>&b=...&bd=<data set>` | the same, each side scoped to one data set's runs of its build |
+| `compare.html#a=<run id>&b=<run id>&m=tps` | the same comparison of the builds those runs are of; the page says the link named a run |
+| `compare.html#a=<repo>@<sha>&af=<scenario>&ad=<data set>&b=...&bd=<data set>` | the same, the data set read and ignored; the page says so |
 | `history.html#b=<repo>:<ref>&s=<scenario>` | a branch over commits; `<repo>:*releases` for a repo's releases |
 | `cells.html#c=<run id>/<cell id>` | cells over time, one `c` per cell |
 | `scenarios.html#repo=<repo>&branch=<ref>&s=<scenario>&run=<run id>&f.<dimension>=<value>` | the cells of a scenario that take the ticked values, over time; one `f.<dimension>` per value ticked, such as `f.tiering=On&f.data-size=512 B` |
 
 `m` is `tps`, `p50`, `p99` or `mem`, and Compare also takes `rel` and `abs` for the bar.
 
-A build side holds every run file of its commit in the scenario, and those can
-come from several sittings of the harness: one commit is measured again in each
-screen it is a parent of, and pooling those runs with a certification's judges
-each cell on reps from more than one sitting. `ad` and `bd` scope a side to one
-data set, so the link opens that batch alone; a data set no run of the build
-carries is said above the comparison and the side keeps every run. A data set
-is not a session, though: a screen and the reruns that fill its noisy cells are
-published under one name, and a certification sharded over hosts is one session
-under one name. A side left holding more than one session is named at the top of
-the page, as `B: pooled across 5 sessions: not a same-session comparison`; the
-sessions counted are the `run.session_id` of the side's runs, and for a run
-written before those ids its data set, read as the sitting it was published as.
-A `#a=<run id>&b=<run id>` link needs no scope and never warns: one run file is
-one sitting, which is why a run-id link is the same-session comparison to give a
-reader.
+### A Compare side is a build
+
+A side of Compare is a build, never a run or a sitting: the picker holds one
+entry per build, and that entry is every run file of the commit in the
+scenario, whichever data set, screen, certification or shard each run came
+from.
+
+A cell is compared on **the latest sitting of the harness that read it on both
+sides**: the runs of one sitting carry one `run.session_id`, a rerun runs both
+builds and so is one such sitting, and taking the latest is what makes a rerun
+supersede the reading it was made to replace -- a cell noisy in a screen and
+steady in its rerun reads as the rerun. A reading counts when it has a rep that
+did not fail and carries a value, so a later invalid or missing reading never
+erases an earlier valid one. With no sitting that read the cell on both sides,
+each side falls back to its own latest valid reading. A cell's benchmark set
+counts it once, however many runs read it.
+
+Which rule judges the two readings follows from that. Two readings of one
+sitting with the pair ids and times of `--order aba` are judged by the ABA rule
+as before. Any other pair is judged by the medians rule, and unpaired: a pair id
+pairs reps within a sitting, since one sitting numbers its groups from 1 just as
+the next one does, so two readings made days apart are never paired by them.
+A cell the two builds were never measured together at reads as `Invalid`, with
+its change still shown.
+
+A comparison is split by one thing, the host shape: the server's and the
+client's `instance_type`. A build whose runs span two shapes gives one
+comparison per shape both sides ran on, titled `on c8g.metal-24xl` (with
+`client <type>` after it when another shape in view has the same server type), and
+a shape only one side ran on is named under the header and left out. Nothing
+else splits a comparison -- not the date, the data set or the sitting -- and
+within a shape only the knobs the benchmark set (io-threads, cores, pinning,
+the server config, the load generator) keep two readings of one cell on rows of
+their own; which machine of that shape a run landed on does not, so the shards
+of a sharded sitting are one reading of their cells.
+
+The header reads `71 of 94 cells compared`: the benchmark set, M, is every
+distinct cell across both builds' runs of that scenario and shape, and N the
+cells with a valid reading on both sides. With several shapes each comparison
+repeats its own count under its title.
+
+`run.session_id` stays in the run files and in the writer, since it is what
+decides ABA pairing, and `scripts/set_session_ids.py` still fills it in.
 
 ## Publishing
 
