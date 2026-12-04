@@ -442,13 +442,15 @@ function combobox(label, onpick) {
   } };
 }
 // one side's four combo boxes in a container, wired to a pick of an item value
-function runPicker(box, name, onpick) {
+// last: what the bottom level picks, which is what the page's items are -- a run on Single run, a build on
+// Compare, where a side is a build and no run is a choice of its own.
+function runPicker(box, name, onpick, last = "run") {
   let items = [], cur = {};
   const lab = (x) => (name ? `${name} ${x}` : x[0].toUpperCase() + x.slice(1));
   const level = (k, label) => combobox(lab(label), (v) => onpick(landOn(items, cur, k, v).value));
   const repo = level("repo", "repository"), scenario = level("scenario", "scenario"), branch = level("branch", "branch");
   scenario.el.classList.add("combo-scenario");
-  const run = combobox(lab("run"), onpick);
+  const run = combobox(lab(last), onpick);
   run.el.classList.add("combo-run");
   box.prepend(repo.el, scenario.el, branch.el, run.el);
   return { set(all, value) {

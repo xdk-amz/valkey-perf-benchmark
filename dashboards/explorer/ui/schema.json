@@ -145,7 +145,7 @@
   "Empty Note": {
    "purpose": "Says that this part of the page has nothing to show, and what to pick instead.",
    "fields": "none",
-   "format": "one line: \"No runs are published yet.\", \"No cells of this scenario in the run.\", \"no data\", \"No cells yet. Pick a cell above and check its runs, or open one from a cell in Single run or Compare.\", \"No cell of the runs checked matches. Untick a value, or check another run.\", \"A and B have no cell in common, so there is nothing to judge. The cells each one has are listed below.\", \"No published run shares a cell with A. Pick another A.\", \"None of the cells shown has per-second series.\"",
+   "format": "one line: \"No runs are published yet.\", \"No cells of this scenario in the run.\", \"no data\", \"No cells yet. Pick a cell above and check its runs, or open one from a cell in Single run or Compare.\", \"No cell of the runs checked matches. Untick a value, or check another run.\", \"A and B have no cell in common, so there is nothing to judge. The cells each one has are listed below.\", \"No published build shares a cell with A. Pick another A.\", \"None of the cells shown has per-second series.\"",
    "hidden": "whenever that part has something to show",
    "pages": ["Single run", "Compare", "History", "Cells over time", "Scenarios"]
   },
@@ -530,7 +530,7 @@
   "No Shared Cell Note": {
    "purpose": "Says that nothing published shares a cell with A, so B has nothing to pick.",
    "fields": "data/manifest.json runs[].cell_ids",
-   "format": "\"No run shares cells with A.\"",
+   "format": "\"No build shares cells with A.\"",
    "hidden": "whenever some run shares a cell with A",
    "pages": ["Compare"]
   },

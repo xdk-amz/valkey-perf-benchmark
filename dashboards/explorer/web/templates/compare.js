@@ -1104,7 +1104,7 @@ function wire() {
   }
   pickers = {};
   for (const k of ["a", "b"]) {
-    pickers[k] = runPicker(document.getElementById(`pick-${k}`), k.toUpperCase(), (v) => { pickSide(k, v); commit(); });
+    pickers[k] = runPicker(document.getElementById(`pick-${k}`), k.toUpperCase(), (v) => { pickSide(k, v); commit(); }, "build");
     document.getElementById(`sel-${k}-slice`).addEventListener("change", (e) => {
       S[k] = { ...S[k], sl: e.target.value };
       if (k === "a") S.b = repick(S.a, S.b);
