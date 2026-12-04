@@ -66,7 +66,7 @@ const COMPARE = `(async () => {
     S = parseHash(hash);
     const said = notes; // the round trip below parses again
     const { docs, groups, cells, m } = await compareState();
-    const counts = { worse: 0, within: 0, better: 0, invalid: 0, noisy: 0, notOnBoth: 0 };
+    const counts = { worse: 0, within: 0, better: 0, noisy: 0, "not comparable": 0, invalid: 0, notOnBoth: 0 };
     for (const c of cells.values()) {
       if (!(c.a && c.b)) { counts.notOnBoth++; continue; }
       counts[comparison(c, m).status]++;
@@ -83,7 +83,8 @@ const COMPARE = `(async () => {
       comparisons: Object.fromEntries(both.map((c) => [c.ca.id + (c.row.includes("io-threads") ? " " + c.row : ""), comparison(c, m).status])),
       notes: said, shapes: groups.map((g) => g.label), counted: countedOf(groups, m), leftOut: leftOut(groups, docs),
       countedPer: groups.map((g) => countedOf([g], m)), countedText: countedText(groups, leftOut(groups, docs), m),
-      benchSets: groups.map((g) => { const x = benchSetOf(g); return x && [x.side, x.set, x.ids.size]; }), items: compareItems().map((i) => [JSON.parse(i.value).r, i.hint]),
+      benchSets: groups.map((g) => { const x = benchSetOf(g); return x && [x.side, x.set, x.ids.size]; }),
+      crossShape: crossShapeCells(docs, groups).map((c) => [c.ca.id, comparison(c, m).why]), items: compareItems().map((i) => [JSON.parse(i.value).r, i.hint]),
       readings: Object.fromEntries(both.map((c) => [c.ca.id, [c.da.run.id, c.db.run.id]])),
       panelRows: [...new Set(both.map((c) => c.row + " | " + c.shape))].length, matched: both.length,
       rules: both.map((c) => comparison(c, m).how || "").reduce((o, h) => { const k = h.startsWith("ABA") ? "ABA"

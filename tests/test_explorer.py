@@ -729,8 +729,10 @@ def test_compare_reproduces_the_4959_comparisons():
         q[m] = series(PR_ID, "none", PR_ID, m)
     got = harness("compare", q, BASE, PR)
     plain = got["plain"]["counts"]
-    # PR vs unstable, no TTLs: 69 of 71 cells within bar or better (Worse / Within bar / Better 2 / 60 / 9)
-    assert (plain["worse"], plain["within"], plain["better"]) == (2, 60, 9)
+    # PR vs unstable, no TTLs, read by the one rule: Worse / Within bar / Better 4 / 37 / 15, with 15 cells
+    # noisy (the unstable run's own reps over 5% apart) and one with too few reps to read
+    assert (plain["worse"], plain["within"], plain["better"]) == (4, 37, 15)
+    assert (plain["noisy"], plain["invalid"], plain["not comparable"]) == (15, 1, 0)
     # by default the series are builds: the PR's head against its unstable merge-base, one run file each
     assert got["default"]["counts"] == plain and got["default"]["bar"] == [2, 20]
     base, pr = load(BASE)["run"]["build"], load(PR)["run"]["build"]
@@ -757,9 +759,9 @@ def test_compare_reproduces_the_4959_comparisons():
             c["worse"] + c["within"] + c["better"] for c in cs
         )
 
-    # within the PR run, each mix against no TTLs: 76 of 344 and 37 of 204 cells slower
-    assert summed(TTL) == (76, 344)
-    assert summed(EXPIRED) == (37, 204)
+    # within the PR run, each mix against no TTLs: 91 of 264 and 45 of 165 cells read are slower
+    assert summed(TTL) == (91, 264)
+    assert summed(EXPIRED) == (45, 165)
 
 
 @node
@@ -768,10 +770,12 @@ def test_compare_bar_is_part_of_the_comparison():
         "compare", {"wide": series(BASE_ID, "none", PR_ID, "none", (5, 50))}, BASE, PR
     )["wide"]
     assert c["bar"] == [5, 50] and c["hash"].endswith("&rel=5&abs=50")
+    # a wider % bar reads fewer cells as changed; for throughput the absolute part is the lineage rule's own
+    # min(5,000 ops/s, 1% of A), so the "abs" box moves the band and the other metrics' bar
     assert (c["counts"]["worse"], c["counts"]["within"], c["counts"]["better"]) == (
-        0,
-        64,
-        7,
+        2,
+        46,
+        8,
     )
 
 
@@ -946,13 +950,13 @@ def test_each_metric_judges_in_its_own_direction(tmp_path):
         {t: f"#a=a-run&b=b-run&m={t}" for t in ("tps", "p50", "p99", "mem")},
         *files,
     )
-    want = {"tps": "better", "p50": "worse", "p99": "better", "mem": "worse"}
-    for t, status in want.items():
+    # p99 halved on a cell whose A reps are over 5% apart reads noisy, which is not a direction
+    want = {"tps": 12, "p50": 12, "p99": 11, "mem": 12}
+    which = {"tps": "better", "p50": "worse", "p99": "better", "mem": "worse"}
+    for t, n in want.items():
         c = got[t]["counts"]
-        assert (
-            c[status] == 12
-            and sum(c[k] for k in ("worse", "within", "better", "invalid")) == 12
-        ), (t, c)
+        assert c[which[t]] == n, (t, c)
+        assert sum(c[k] for k in ("worse", "within", "better", "noisy", "invalid")) == 12, (t, c)  # fmt: skip
 
 
 @node
@@ -1036,8 +1040,9 @@ def test_a_metric_missing_on_either_side_is_invalid(tmp_path):
         "worse": 0,
         "within": 0,
         "better": 0,
-        "invalid": 72,
         "noisy": 0,
+        "not comparable": 0,
+        "invalid": 72,
         "notOnBoth": 43,
     }
 
@@ -1261,8 +1266,9 @@ def test_compare_pairs_every_cell_of_a_matrix_session_and_says_its_io_threads(tm
         "worse": 0,
         "within": 0,
         "better": len(ci["cells"]),
-        "invalid": 0,
         "noisy": 0,
+        "not comparable": 0,
+        "invalid": 0,
         "notOnBoth": 0,
     }
     # each row says the io-threads its cell ran at, which the run can no longer say for all of them
@@ -1502,11 +1508,22 @@ def test_compare_a_build_split_over_clients_covers_every_cell(tmp_path):
     assert g["diff"] == ["server_config"]
     assert sorted(g["setups"]) == [["a-c8g", "b-c8g"], ["a-m8g", "b-m8g"]]
     c = g["counts"]
-    assert (c["worse"], c["better"], c["notOnBoth"]) == (
-        8,
-        4,
-        0,
-    )  # all 12 cells on one page
+    # the newer release's own default settings are config fields of the cell, so no cell of the two is
+    # comparable: every one of the 12 says which field differs, and shows no change
+    assert (c["not comparable"], c["worse"], c["better"], c["notOnBoth"]) == (12, 0, 0, 0)  # fmt: skip
+    one = harness(
+        "eval:compare",
+        {
+            "j": f"(async () => {{ S = parseHash('{h}'); const st = await compareState();"
+            " const j = comparison([...st.cells.values()][0], st.m);"
+            " return [j.status, j.why, j.pct == null, compared(j)]; })()"
+        },
+        *write(tmp_path, a1, a2, b1, b2),
+    )["j"]
+    assert one[0] == "not comparable" and one[2] and not one[3]
+    assert one[1] == (
+        "not comparable: different server_config.lazyfree-lazy-expire not recorded vs yes"
+    )
     assert not any(
         "client" in r for r in g["rows"]
     )  # no cell is on two clients: rows carry no setup
@@ -1905,7 +1922,7 @@ def test_every_sent_compare_link_still_opens(tmp_path):
         "sl": "none",
     }
     c = f["counts"]
-    assert (c["worse"], c["within"], c["better"]) == (2, 60, 9) and f["notes"] == []
+    assert (c["worse"], c["within"], c["better"]) == (4, 37, 15) and f["notes"] == []
     s = got["short"]
     assert s["a"]["r"] == f"valkey-io/valkey@{ci['run']['build']['sha']}"
     assert len(s["notes"]) == 1 and s["notes"][0].startswith("B: the link named run")
@@ -2665,17 +2682,20 @@ def test_a_cell_shows_one_session_and_labels_the_pooled_view():
 
 
 @node
-def test_compare_shows_the_session_the_other_side_ran_in():
-    # within the PR run, each TTL mix (one session) against no TTLs (that session among several)
+def test_compare_reads_each_sides_own_latest_reps():
+    """A cell measured in more than one group of reps is read on its latest group, each side on its own: no
+    group of one side picks the other's, and the reading has no pairs, the one rule being unpaired.
+    """
     q = {
         "one": f"(async () => {{ S = parseHash({json.dumps(series(PR_ID, 'none', PR_ID, 'one'))}); const st = await compareState();"
         " const c = [...st.cells.values()].filter((x) => x.a && x.b && x.a.server_ops.pooled);"
         " const j = judge(c[0].a.server_ops, c[0].b.server_ops, 'server_ops');"
-        " return [c.length, c.every((x) => x.a.server_ops.session === x.b.server_ops.session),"
-        " c.every((x) => x.a.server_ops.n === 5), j.ratios.length === j.pairs.length && j.pairs.length === 5]; })()",
+        " return [c.length, c.every((x) => x.a.server_ops.session === latestReps(x.ca)),"
+        " c.every((x) => x.a.server_ops.n === 5), j.pairs.length, j.ratios.length, j.how]; })()",
     }
-    n, same, five, ratios = harness("eval:compare", q, PR)["one"]
-    assert n > 0 and same and five and ratios
+    n, latest, five, pairs, ratios, how = harness("eval:compare", q, PR)["one"]
+    assert n > 0 and latest and five
+    assert pairs == 0 and ratios == 5 and how.startswith("medians of 5 and 5 reps")
 
 
 def reps_of(doc, run_id, n, factor, pairs=True, sha=None):
@@ -2701,30 +2721,34 @@ def test_a_change_on_too_few_reps_is_never_a_pass(tmp_path):
         reps_of(ci, "u3", 3, 0.7, pairs=False, sha="e" * 40),
         reps_of(ci, "u5a", 5, 1.0, pairs=False, sha="f" * 40),
         reps_of(ci, "u5b", 5, 0.7, pairs=False, sha="1" * 40),
+        reps_of(ci, "b1", 1, 0.7, sha="2" * 40),
     )
     q = {
         "three": "#a=a3&b=b3",
         "five": "#a=a5&b=b5",
         "unpaired": "#a=u5a&b=u3",
         "unpaired5": "#a=u5a&b=u5b",
+        "one rep": "#a=a5&b=b1",
     }
     got = harness("compare", q, *files)
-    c = got["three"]["counts"]
-    assert (c["invalid"], c["within"], c["worse"]) == (12, 0, 0)
+    # 3 reps a side are read by the one rule: 30% slower is Worse, with or without pair ids
+    assert got["three"]["counts"]["worse"] == 12
     assert got["five"]["counts"]["worse"] == 12
-    assert got["unpaired"]["counts"]["invalid"] == 12
+    assert got["unpaired"]["counts"]["worse"] == 12
     assert got["unpaired5"]["counts"]["worse"] == 12
+    # one rep has no spread to read: Invalid, its change still shown
+    assert got["one rep"]["counts"]["invalid"] == 12
     one = harness(
         "eval:compare",
         {
-            "j": "(async () => { S = parseHash('#a=a3&b=b3'); const st = await compareState();"
+            "j": "(async () => { S = parseHash('#a=a5&b=b1'); const st = await compareState();"
             " const c = [...st.cells.values()][0]; const j = comparison(c, st.m);"
-            " return [j.status, Math.round(j.pct), j.why, STATUS_TEXT[j.status], compared(j)]; })()"
+            " return [j.status, j.why, STATUS_TEXT[j.status], compared(j)]; })()"
         },
         *files,
     )["j"]
-    assert one[:2] == ["invalid", -30] and "needs 5 pairs" in one[2]
-    assert one[3] == "Invalid" and one[4] is True
+    assert one[0] == "invalid" and "needs 2 a side" in one[1]
+    assert one[2] == "Invalid" and one[3] is False
 
 
 @node
@@ -2818,30 +2842,11 @@ def test_the_cell_view_lists_every_metric_in_groups(tmp_path):
 
 
 # ---------- ABA sessions ----------
-@node
-def test_aba_cell_matches_the_lineage_rule_on_its_own_cases():
-    cases = json.loads((FIX / "aba-cell-cases.json").read_text())["cases"]
-    q = {
-        str(
-            i
-        ): f"abaCell({json.dumps(c['reps'])}, {{ bothA: {json.dumps(c['both_a'])} }})"
-        for i, c in enumerate(cases)
-    }
-    got = harness("eval:compare", q, CI1)
-    for i, c in enumerate(cases):
-        g, want = got[str(i)], c["want"]
-        assert g["class"] == want["class"] and g["pairs"] == want["pairs"], c["name"]
-        assert g.get("note") == want.get("note"), c["name"]
-        for k in ("change_pct", "bar_pct", "gap", "spread_pct", "b_spread_pct"):
-            if k in want:
-                assert abs(g[k] - want[k]) < 1e-4, (c["name"], k, g[k], want[k])
-
-
-def aba_pair(doc, run_id, role, sessions, sha=None, rounds=None, sitting=None):
-    """A copy of a CI run as one side of ABA sessions: sessions is [(attempt suffix, [ops/s per rep], start
+def reps_pair(doc, run_id, role, sessions, sha=None, rounds=None, sitting=None):
+    """A copy of a CI run as one side of a run pair: sessions is [(attempt suffix, [ops/s per rep], start
     minute)], A's reps at even slots and B's at odd ones, ids <group>.<k><suffix> as benchmark.py order_pairs.
-    rounds: the run's recorded ABA order (run.order), one group of B meaning every cell ran A B A.
-    sitting: the run.session_id of the sitting of the harness it was made in, which is what pairs two readings.
+    rounds: the run's recorded reps order (run.order). sitting: its run.session_id, which Compare does not
+    read; the tests keep it only to write run files the way the harness does.
     """
     d = copy.deepcopy(doc) if sha is None else as_build(doc, run_id, sha, 1.0)
     d["run"]["id"] = run_id
@@ -2867,129 +2872,15 @@ def aba_pair(doc, run_id, role, sessions, sha=None, rounds=None, sitting=None):
 
 
 @node
-def test_aba_reps_are_judged_by_the_lineage_rule(tmp_path):
-    ci = load(CI1)
-    # A B A B A B A: A 500k, B 350k, about -30%, three B reps between A reps
-    a = aba_pair(ci, "aba-a", "A", [("", [5e5, 5.05e5, 5.02e5, 5.01e5], 0)], sha="1" * 40)  # fmt: skip
-    b = aba_pair(ci, "aba-b", "B", [("", [3.5e5, 3.52e5, 3.49e5], 0)], sha="2" * 40)
-    # a first pass of 1 round and a rerun of 3: the rerun has the most pairs and decides
-    a2 = aba_pair(
-        ci,
-        "aba2-a",
-        "A",
-        [("", [5e5, 5e5], 0), (".a2", [5e5, 5.01e5, 5e5, 5.02e5], 20)],
-        sha="3" * 40,
-    )
-    b2 = aba_pair(
-        ci,
-        "aba2-b",
-        "B",
-        [("", [5.2e5], 0), (".a2", [4e5, 4.01e5, 4.02e5], 20)],
-        sha="4" * 40,
-    )
-    # an A-to-A spread past 5%: noisy
-    an = aba_pair(ci, "abn-a", "A", [("", [5e5, 5.4e5, 5e5], 0)], sha="5" * 40)
-    bn = aba_pair(ci, "abn-b", "B", [("", [4e5, 4e5], 0)], sha="6" * 40)
-    # B A B A, the run recording one group of B: a B rep without an A rep on both sides does not count
-    ac = aba_pair(ci, "abc-a", "B", [("", [5e5, 5e5], 0)], sha="7" * 40, rounds=1)
-    bc = aba_pair(ci, "abc-b", "A", [("", [4e5, 4e5], 0)], sha="8" * 40, rounds=1)
-    # the same reps from a run of three groups: every B rep against its neighbouring A reps, as the gate compares
-    ag = aba_pair(ci, "abg-a", "B", [("", [5e5, 5e5], 0)], sha="9" * 40, rounds=3)
-    bg = aba_pair(ci, "abg-b", "A", [("", [4e5, 4e5], 0)], sha="a" * 40, rounds=3)
-    files = write(tmp_path, a, b, a2, b2, an, bn, ac, bc, ag, bg)
-    got = harness(
-        "compare",
-        {
-            "aba": "#a=aba-a&b=aba-b",
-            "rerun": "#a=aba2-a&b=aba2-b",
-            "noisy": "#a=abn-a&b=abn-b",
-            "cert": "#a=abc-b&b=abc-a",
-        },
-        *files,
-    )
-    assert got["aba"]["m"] == "ops" and got["aba"]["counts"]["worse"] == 12
-    assert (
-        got["rerun"]["counts"]["worse"] == 12
-    )  # the rerun's -20%, not the first pass's +4%
-    assert got["noisy"]["counts"]["noisy"] == 12
-    # A reps at the odd slots here: B at 0 and 2 has an A after it only, so in a certification only the second counts
-    one = harness(
-        "eval:compare",
-        {
-            "j": "(async () => { S = parseHash('#a=abc-b&b=abc-a'); const st = await compareState();"
-            " const j = comparison([...st.cells.values()][0], st.m); return [j.status, j.aba.pairs, j.how]; })()",
-            "g": "(async () => { S = parseHash('#a=abg-b&b=abg-a'); const st = await compareState();"
-            " const j = comparison([...st.cells.values()][0], st.m); return [j.status, j.aba.pairs, j.how]; })()",
-            "k": "(async () => { S = parseHash('#a=aba2-a&b=aba2-b'); const st = await compareState();"
-            " const c = [...st.cells.values()][0]; const j = comparison(c, st.m);"
-            " return [c.a.ops.session, j.aba.pairs, Math.round(j.pct)]; })()",
-        },
-        *files,
-    )
-    assert one["j"][:2] == ["better", 1] and one["j"][2].startswith("ABA, 1 B rep")
-    assert one["g"][:2] == ["better", 2] and one["g"][2].startswith("ABA, 2 B reps")
-    assert one["k"] == ["g1.a2", 3, -20]
-
-
-@node
-def test_only_the_a_to_a_spread_makes_a_cell_noisy(tmp_path):
-    ci = load(CI1)
-    # A steady, B jumping 11% between its own reps: judged by its delta (+10%), its own spread no outcome
-    aj = aba_pair(ci, "abj-a", "A", [("", [1e6, 1e6, 1e6, 1e6], 0)], sha="4" * 40)
-    bj = aba_pair(ci, "abj-b", "B", [("", [1.10e6, 0.99e6, 1.10e6], 0)], sha="d" * 40)
-    # the same jumps with the median delta inside the bar: within the bar, not noisy
-    at = aba_pair(ci, "abt-a", "A", [("", [1e6, 1e6, 1e6, 1e6], 0)], sha="6" * 40)
-    bt = aba_pair(ci, "abt-b", "B", [("", [1e6, 0.90e6, 1e6], 0)], sha="c" * 40)
-    # an A-to-A spread past 5% with a steady B: still noisy
-    an = aba_pair(ci, "abp-a", "A", [("", [1e6, 1.06e6, 1e6, 1.06e6], 0)], sha="8" * 40)  # fmt: skip
-    bn = aba_pair(ci, "abp-b", "B", [("", [1e6, 1e6, 1e6], 0)], sha="b" * 40)
-    files = write(tmp_path, aj, bj, at, bt, an, bn)
-    got = harness(
-        "compare",
-        {
-            "jumps": "#a=abj-a&b=abj-b",
-            "inside": "#a=abt-a&b=abt-b",
-            "spread": "#a=abp-a&b=abp-b",
-        },
-        *files,
-    )
-    assert (got["jumps"]["counts"]["better"], got["jumps"]["counts"]["noisy"]) == (
-        12,
-        0,
-    )
-    assert (got["inside"]["counts"]["within"], got["inside"]["counts"]["noisy"]) == (
-        12,
-        0,
-    )
-    assert got["spread"]["counts"]["noisy"] == 12
-    one = harness(
-        "eval:compare",
-        {
-            n: "(async () => { S = parseHash('%s'); const st = await compareState();"
-            " const j = comparison([...st.cells.values()][0], st.m);"
-            " return [j.status, Math.round(j.pct), j.aba.b_spread_pct, j.why]; })()" % h
-            for n, h in (
-                ("jumps", "#a=abj-a&b=abj-b"),
-                ("spread", "#a=abp-a&b=abp-b"),
-            )
-        },
-        *files,
-    )
-    # B's own spread is reported with the cell, and names itself only in a noisy cell's reason
-    assert one["jumps"][:3] == ["better", 10, 11.1111] and one["jumps"][3] is None
-    assert one["spread"][:2] == ["noisy", -3] and one["spread"][2] == 0
-    assert one["spread"][3] == "noisy: A-to-A spread 6% (above 5%); B-to-B spread 0%"
-
-
-@node
-def test_cross_cell_matches_the_lineage_rule_on_its_own_cases():
-    """The medians rule the explorer ports, on the inputs the lineage tooling's own rule was run over: the two
-    read a cell alike. "noisy" is not among its outcomes -- only an A-to-A spread makes a cell noisy, and a
-    cell measured once a side has none, its reps' spread widening the bar instead (the "a spread 6%" cases).
+def test_the_medians_rule_matches_the_lineage_rule_on_its_own_cases():
+    """The one rule the explorer reads every comparable cell with, on the inputs the lineage tooling's own rule
+    was run over: the two read a cell alike, bar one difference of the explorer's own. A cell whose A side's
+    reps are over 5% apart is "noisy" here, where the tooling widens the bar by that spread and reads the cell;
+    the change and the bar are the same either way, so those cases are checked against them all the same.
     """
     cases = json.loads((FIX / "cross-cell-cases.json").read_text())["cases"]
     q = {
-        str(i): f"crossCell({json.dumps(c['a'])}, {json.dumps(c['b'])}, {{ pct: 2 }})"
+        str(i): f"cellMedians({json.dumps(c['a'])}, {json.dumps(c['b'])}, {{ pct: 2 }})"
         for i, c in enumerate(cases)
     }
     got = harness("eval:compare", q, CI1)
@@ -2997,18 +2888,20 @@ def test_cross_cell_matches_the_lineage_rule_on_its_own_cases():
     was = {"better": "faster", "worse": "slower", "within bar": "tie", "invalid": "missing"}  # fmt: skip
     for i, c in enumerate(cases):
         g, want = got[str(i)], c["want"]
-        assert g["class"] == was[want["outcome"]], c["name"]
         assert g["pairs"] == want["reps"], c["name"]
         if want["outcome"] == "invalid":
+            assert g["class"] == "missing", c["name"]
             continue
+        noisy = want["bar_pct"] > 5  # the bar took an A side over 5% apart
+        assert g["class"] == ("noisy" if noisy else was[want["outcome"]]), c["name"]
         for mine, theirs in (("change_pct", "delta_pct"), ("bar_pct", "bar_pct"), ("gap", "abs_bar")):  # fmt: skip
             assert abs(g[mine] - want[theirs]) < 1e-4, (c["name"], mine, g[mine], want[theirs])  # fmt: skip
 
 
 @node
-def test_a_cell_read_in_a_sitting_of_each_sides_own_is_judged_by_the_medians_rule(tmp_path):  # fmt: skip
-    """A stored baseline against a reading made another day: 3 reps a side, no sitting that read the cell on
-    both, so the medians rule judges it and the cell gets an outcome instead of reading Invalid.
+def test_a_cell_each_side_read_on_its_own_is_read_by_the_one_rule(tmp_path):
+    """A stored baseline against a reading made another day: 3 reps a side, read by the one rule whatever runs
+    the two came from, so the cell gets an outcome instead of reading Invalid.
     """
     ci = load(CI1)
     s1, s2 = "s20261202t210133z-d13d", "s20261203t195230z-b1eb"
@@ -3019,41 +2912,41 @@ def test_a_cell_read_in_a_sitting_of_each_sides_own_is_judged_by_the_medians_rul
             ("better", [1e6, 1e6, 1e6], [1.1e6, 1.1e6, 1.1e6]),
             ("worse", [1e6, 1e6, 1e6], [0.9e6, 0.9e6, 0.9e6]),
             ("within", [1e6, 1e6, 1e6], [1.01e6, 1.01e6, 1.01e6]),
-            # A's own reps 6% apart: the bar widens to 6%, which B's +4% does not pass. Not noisy: the cell has no
-            # A-to-A spread, the two builds never having run interleaved.
+            # A's own reps 6% apart: too unsteady to read a change against, so the cell is noisy
             ("spread", [0.97e6, 1e6, 1.03e6], [1.04e6, 1.04e6, 1.04e6]),
             ("one rep", [1e6, 1e6, 1e6], [1.1e6]),
         )
     ):
         tag = name.replace(" ", "")
         pairs[name] = (
-            aba_pair(ci, f"{tag}-a", "A", [("", a_reps, 0)], sha=f"{n}a" * 20, sitting=s1),  # fmt: skip
-            aba_pair(ci, f"{tag}-b", "B", [("", b_reps, 30)], sha=f"{n}b" * 20, sitting=s2),  # fmt: skip
+            reps_pair(ci, f"{tag}-a", "A", [("", a_reps, 0)], sha=f"{n}a" * 20, sitting=s1),  # fmt: skip
+            reps_pair(ci, f"{tag}-b", "B", [("", b_reps, 30)], sha=f"{n}b" * 20, sitting=s2),  # fmt: skip
         )
     files = write(tmp_path, *[d for ab in pairs.values() for d in ab])
     q = {n: f"#a={a['run']['id']}&b={b['run']['id']}" for n, (a, b) in pairs.items()}
     got = harness("compare", q, *files)
-    for name, status in (("better", "better"), ("worse", "worse"), ("within", "within"), ("spread", "within"), ("one rep", "invalid")):  # fmt: skip
+    for name, status in (("better", "better"), ("worse", "worse"), ("within", "within"), ("spread", "noisy"), ("one rep", "invalid")):  # fmt: skip
         assert got[name]["counts"][status] == 12, (name, got[name]["counts"])
-        assert got[name]["counts"]["noisy"] == 0, name
+        assert got[name]["counts"]["not comparable"] == 0, name
         assert got[name]["rules"] == {"medians": 12}, name
     one = harness(
         "eval:compare",
         {
             n: "(async () => { S = parseHash('%s'); const st = await compareState();"
             " const j = comparison([...st.cells.values()][0], st.m);"
-            " return [j.status, j.how, j.why, j.cross && [j.cross.bar_pct, j.cross.change_pct]]; })()"
+            " return [j.status, j.how, j.why, j.medians && [j.medians.bar_pct, j.medians.change_pct]]; })()"
             % h
             for n, h in (("spread", q["spread"]), ("one rep", q["one rep"]))
         },
         *files,
     )
-    assert one["spread"][0] == "within" and one["spread"][3] == [6, 4]
+    # A's reps 6% apart: noisy, with its change still drawn
+    assert one["spread"][0] == "noisy" and one["spread"][3] == [6, 4]
     assert one["spread"][1] == "medians of 3 and 3 reps, A rep spread 6.0%, bar 6.0%"
-    assert one["spread"][2] is None
+    assert one["spread"][2] == "noisy: A's reps are 6% apart (above 5%); B's are 0%"
     assert one["one rep"][0] == "invalid" and one["one rep"][3] is None
     assert one["one rep"][2] == (
-        "too few reps to judge: 3 and 1 reps, the medians rule needs 2 a side"
+        "too few reps to read: 3 and 1 reps, the medians rule needs 2 a side"
     )
 
 
@@ -3086,7 +2979,7 @@ def test_the_header_counts_the_nodes_own_benchmark_set(tmp_path):
     assert got["counted"] == [4, 4] and got["countedText"] == "4 of 4 cells compared"
     # every cell is still compared: the 4 of the set and the 8 B read only as a baseline
     assert got["matched"] == 12 and got["counts"]["better"] == 12
-    assert got["rules"] == {"medians": 8, "unpaired medians": 4}
+    assert got["rules"] == {"medians": 12}
 
 
 # ---------- a build's runs folded, and the host shape that splits them ----------
@@ -3105,12 +2998,12 @@ def test_a_rerun_of_a_noisy_cell_supersedes_the_reading_it_replaced(tmp_path):
     """
     ci = load(CI1)
     s1, s2 = "s20261203t195230z-b1eb", "s20261203t213806z-2f05"
-    # the screen: A jumps 20% between its own reps, so every cell is noisy
-    a1 = aba_pair(ci, "f-a1", "A", [("", [1e6, 1.2e6, 1e6], 0)], sha="1" * 40, sitting=s1)  # fmt: skip
-    b1 = aba_pair(ci, "f-b1", "B", [("", [1e6, 1e6], 0)], sha="2" * 40, sitting=s1)
+    # the screen: A jumps 20% between its own reps, so every cell of it is noisy
+    a1 = reps_pair(ci, "f-a1", "A", [("", [1e6, 1.2e6, 1e6], 0)], sha="1" * 40, sitting=s1)  # fmt: skip
+    b1 = reps_pair(ci, "f-b1", "B", [("", [1e6, 1e6], 0)], sha="2" * 40, sitting=s1)
     # the rerun, half an hour later and a sitting of its own: A steady, B 30% faster
-    a2 = aba_pair(ci, "f-a2", "A", [(".a2", [1e6, 1e6, 1e6, 1e6], 30)], sha="1" * 40, sitting=s2)  # fmt: skip
-    b2 = aba_pair(ci, "f-b2", "B", [(".a2", [1.3e6, 1.3e6, 1.3e6], 30)], sha="2" * 40, sitting=s2)  # fmt: skip
+    a2 = reps_pair(ci, "f-a2", "A", [(".a2", [1e6, 1e6, 1e6, 1e6], 30)], sha="1" * 40, sitting=s2)  # fmt: skip
+    b2 = reps_pair(ci, "f-b2", "B", [(".a2", [1.3e6, 1.3e6, 1.3e6], 30)], sha="2" * 40, sitting=s2)  # fmt: skip
     keys = "#a=valkey-io%2Fvalkey%40" + "1" * 40 + "&af=continuous"
     keys += "&b=valkey-io%2Fvalkey%40" + "2" * 40 + "&bf=continuous"
     got = harness("compare", {"x": keys, "screen": "#a=f-a1&b=f-b1"}, *write(tmp_path, a1, b1, a2, b2))  # fmt: skip
@@ -3120,8 +3013,8 @@ def test_a_rerun_of_a_noisy_cell_supersedes_the_reading_it_replaced(tmp_path):
     assert g["counts"]["better"] == 12 and g["counts"]["noisy"] == 0
     assert g["countedText"] == "12 of 12 cells compared"
     assert sorted(set(sum(g["readings"].values(), []))) == ["f-a2", "f-b2"]
-    # the rerun ran both builds, so the two readings are still one sitting: the ABA rule judges them
-    assert g["rules"] == {"ABA": 12}
+    # one rule reads them, whatever runs they came from
+    assert g["rules"] == {"medians": 12}
     # the screen's own run ids name the same builds, so the link reads the same comparison
     assert got["screen"]["counts"] == g["counts"]
 
@@ -3186,8 +3079,8 @@ def test_a_cell_the_two_builds_were_never_measured_together_at_reads_the_medians
     ci = load(CI1)
     s1, s2 = "s20261203t195230z-b1eb", "s20261204t031201z-f18f"
     # A read in its own sitting, B in another: the pair ids coincide and mean nothing across the two
-    a = aba_pair(ci, "x-a", "A", [("", [1e6, 1e6, 1e6, 1e6], 0)], sha="1" * 40, sitting=s1)  # fmt: skip
-    b = aba_pair(ci, "x-b", "B", [("", [1.3e6, 1.3e6, 1.3e6], 30)], sha="2" * 40, sitting=s2)  # fmt: skip
+    a = reps_pair(ci, "x-a", "A", [("", [1e6, 1e6, 1e6, 1e6], 0)], sha="1" * 40, sitting=s1)  # fmt: skip
+    b = reps_pair(ci, "x-b", "B", [("", [1.3e6, 1.3e6, 1.3e6], 30)], sha="2" * 40, sitting=s2)  # fmt: skip
     keys = "#a=valkey-io%2Fvalkey%40" + "1" * 40 + "&af=continuous"
     keys += "&b=valkey-io%2Fvalkey%40" + "2" * 40 + "&bf=continuous"
     g = harness("compare", {"x": keys}, *write(tmp_path, a, b))["x"]
@@ -3206,6 +3099,65 @@ def test_a_cell_the_two_builds_were_never_measured_together_at_reads_the_medians
     )["j"]
     assert one[0] == "better" and one[1] == "medians of 4 and 3 reps, A rep spread 0.0%, bar 2.0%"  # fmt: skip
     assert one[2] is None and one[3] == 30
+
+
+@node
+def test_a_cell_read_on_two_host_shapes_is_not_comparable(tmp_path):
+    """Comparable groups are compared; a cell whose two readings were made on different hardware is not
+    comparable, so the page says which shapes and shows no change for it.
+    """
+    ci = load(CI1)
+    a = on_shape(ci, "a-c8g", "c8g.metal-24xl", sha="1" * 40)
+    b = on_shape(ci, "b-r7gd", "r7gd.4xlarge", sha="2" * 40, factor=1.5)
+    keys = "#a=valkey-io%2Fvalkey%40" + "1" * 40 + "&af=continuous"
+    keys += "&b=valkey-io%2Fvalkey%40" + "2" * 40 + "&bf=continuous"
+    g = harness("compare", {"x": keys}, *write(tmp_path, a, b))["x"]
+    # no shape both sides ran, so nothing is compared and every cell is named with the two shapes
+    assert g["matched"] == 0 and len(g["crossShape"]) == 12
+    whys = {w for _, w in g["crossShape"]}
+    assert whys == {
+        "not comparable: different host shape c8g.metal-24xl vs r7gd.4xlarge"
+    }
+
+
+BANNED_WORDS = [
+    "gate",
+    "gated",
+    "verdict",
+    "advance",
+    "cross-session",
+    "same session",
+    "same-session",
+    "in-session",
+    "for reference",
+    " aba",
+    "aba ",
+    "sitting",
+]
+
+
+def test_compare_carries_no_gate_or_session_wording():
+    """Comparing builds is data, not a judgement, and no session decides anything in it: the template, the
+    Compare part of the README and the Compare elements of the UI schema carry none of that vocabulary.
+    """
+    tpl = (
+        Path(site.__file__).resolve().parent / "web" / "templates" / "compare.js"
+    ).read_text()
+    readme = (Path(site.__file__).resolve().parent / "README.md").read_text()
+    part = readme[readme.index("### A Compare side is a build") : readme.index("## Publishing")]  # fmt: skip
+    schema_ui = json.loads(
+        (Path(site.__file__).resolve().parent / "ui" / "schema.json").read_text()
+    )
+    ui = json.dumps(
+        {
+            k: v
+            for k, v in schema_ui["elements"].items()
+            if v.get("pages") == ["Compare"]
+        }
+    )
+    for name, text in (("compare.js", tpl), ("README", part), ("ui/schema.json", ui)):
+        low = text.lower()
+        assert [w for w in BANNED_WORDS if w in low] == [], name
 
 
 # ---------- variants of a config (base) ----------
@@ -3242,10 +3194,28 @@ def test_a_variant_cell_pairs_with_the_base_cell_of_another_build(tmp_path):
     # the unstable run pairs with the tiering-off run and, its variant, the tiering-on run: every cell on both
     assert sorted(g["g"]["setups"]) == [[CI1_ID, "b-off"], [CI1_ID, "b-on"]]
     c = g["g"]["counts"]
-    assert (c["notOnBoth"], c["worse"], c["within"]) == (0, 12, 12)
-    assert any(r.split(" · ")[0].endswith("-tier") for r in g["g"]["rows"])
-    # a link to the two run files pairs them by the base too
-    assert g["run"]["counts"]["worse"] == 12 and g["run"]["counts"]["notOnBoth"] == 0
+    # the variant's own settings are config fields of its cells, so a variant against its base is not
+    # comparable: the 12 variant cells say which field differs, the 12 base cells read within the bar
+    assert (c["notOnBoth"], c["not comparable"], c["within"]) == (0, 12, 12)
+    assert c["worse"] == 0 and any(r.split(" \u00b7 ")[0].endswith("-tier") for r in g["g"]["rows"])  # fmt: skip
+    # a link to the two run files pairs them by the base too, and says the same
+    assert g["run"]["counts"]["not comparable"] == 12
+    assert g["run"]["counts"]["notOnBoth"] == 0
+    one = harness(
+        "eval:compare",
+        {
+            "j": "(async () => { S = parseHash('#a="
+            + CI1_ID
+            + "&b=b-on'); const st = await compareState();"
+            " const c = [...st.cells.values()].find((x) => x.cb && x.cb.id.endsWith('-tier'));"
+            " const j = comparison(c, st.m); return [j.status, j.why]; })()"
+        },
+        *files,
+    )["j"]
+    assert one[0] == "not comparable"
+    assert one[1] == (
+        "not comparable: different server_config.ext-storage-enabled not recorded vs yes"
+    )
     # each side's server settings are rows of the config table, the one place that states them
     s = harness(
         "eval:compare",

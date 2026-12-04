@@ -1,16 +1,18 @@
 /* Template: Compare. Series B against series A, cell by cell (TEMPLATES.md).
-   A side is a BUILD, never a run or a sitting: one entry per build, `repo@sha` in one scenario and, when the
+   A side is a BUILD, never a run: one entry per build, `repo@sha` in one scenario and, when the
    scenario declares a variable dimension (sliceOf), one value of it: the slice. A side holds every run file of
    that build in the scenario, and a cell takes the LATEST valid reading of it across those runs, so a rerun
    supersedes the reading it was made to replace. Each cell of A pairs with B's cell of the same scenario and
    cell id (the slice left out); cells only one side has are listed once.
-   Two readings of one sitting are judged by the ABA rule; two readings each made in a sitting of its own -- a
-   stored baseline against a reading of another day -- by the medians rule, the lineage tooling's cross-session
-   rule ported here (crossCell).
+   A comparison is DATA, never a judgement: one rule reads every comparable cell, the medians rule
+   (cellMedians), on each side's latest valid reading, whatever runs those came from.
+   Two readings are comparable when they are of the same scenario, the same config fields and the same host
+   shape. A cell whose two readings are not reads "not comparable: different <field> <a> vs <b>" and no
+   change (notComparable).
    The header counts the NODE's benchmark set: the cells the B side measured in the data set it was first
    measured in, which is its screen or its certification (benchSetOf).
-   The page splits only by hardware: one comparison per host shape (the server and client instance types) both
-   sides ran on, titled "on <shape>". Never by date, data set or session. */
+   One comparison per host shape (the server and client instance types) both sides ran on, titled
+   "on <shape>". Never by date, data set or run. */
 "use strict";
 
 let S = null;
@@ -244,22 +246,11 @@ const matchable = (da, db) => {
   return seriesCells(db, S.b).some((c) => ia.has(m.b(c)));
 };
 
-// how many pairs two cells' reps make in one session: B reps with an A rep in the session (ABA ids), else reps of
-// B whose pair id A also has
-function sessionPairs(ca, cb, s) {
-  const of = (c) => c.reps.filter((r) => r.ok && sessionOf(r.pair) === s);
-  const a = of(ca), b = of(cb);
-  if (!a.length) return 0;
-  if ([...a, ...b].every((r) => r.pair && ABA_PAIR.test(r.pair))) return b.length;
-  const ids = new Set(a.map((r) => r.pair));
-  return b.filter((r) => ids.has(r.pair)).length;
-}
-
 // The setup fields that keep two readings of one cell on rows of their own: the knobs the benchmark ran under,
 // the scenario, load generator and hardware groups (io-threads, the server config, the load generator, the
 // network path, the pinning, the cores). Nothing else does. A server or client host field says which machine
 // of the shape the run landed on, and the shape is what splits the comparison, so two shards of one sharded
-// sitting are one reading of their cells; the harness commit says which version wrote the run, which is no
+// sharded run are one reading of their cells; the harness commit says which version wrote the run, which is no
 // setup at all.
 const ROW_GROUPS = ["scenario", "load generator", "hardware"];
 const rowSplit = (ks) => ks.filter((k) => ROW_GROUPS.includes((FP.fields.find((f) => f.field === k) || {}).group));
@@ -272,6 +263,17 @@ const readingAt = (x) => Math.max(when(x.doc.run.started), ...(x.c.reps || []).m
 const repMeasured = (r) => r.ok !== false && Object.keys(r).some((k) => !REP_KEYS.has(k) && r[k] != null);
 const validReading = (c) => (c.reps || []).some(repMeasured)
   || (!(c.reps || []).length && !!c.metrics && !!Object.keys(c.metrics).length);
+// A reading's own latest reps: a run file's cell can hold more than one group of reps (a rerun of the cell in
+// the same file), and the later group is the reading, as a later run file is. Which group is a group of reps
+// made back to back, by their pair ids, and the latest is the one whose first rep is last; a group with no rep
+// that measured anything is passed over. Nothing here reads a run's session id.
+function latestReps(c) {
+  const groups = cellSessions(c);
+  for (const g of [...groups].reverse()) {
+    if ((c.reps || []).some((r) => sessionOf(r.pair) === g && repMeasured(r))) return g;
+  }
+  return groups.length ? groups[groups.length - 1] : null;
+}
 // One side's LATEST VALID reading across every run of the build, so a later invalid or missing reading never
 // erases an earlier valid one. With no valid reading at all the latest one is shown, so the cell still says
 // what it says.
@@ -280,28 +282,11 @@ function pickReading(xs) {
   const by = [...xs].sort((p, q) => readingAt(q) - readingAt(p) || q.doc.run.id.localeCompare(p.doc.run.id));
   return by.find((x) => validReading(x.c)) || by[0];
 }
-// The two readings a cell is compared on: the LATEST SITTING OF THE HARNESS that read it on both sides, so a
-// rerun supersedes the reading it was made to replace (a rerun runs both builds, so it is one such sitting) and
-// the two readings stay comparable, which is what lets the ABA rule judge them. With no sitting that read it on
-// both, each side falls back to its own latest valid reading, and the medians rule judges those.
-function pickPair(as, bs) {
-  const valid = (xs) => xs.filter((x) => validReading(x.c));
-  const [va, vb] = [valid(as), valid(bs)];
-  const pairs = [];
-  for (const a of va) for (const b of vb) {
-    if (a.doc.run.id === b.doc.run.id || sittingOf(a.doc.run) === sittingOf(b.doc.run)) {
-      pairs.push([Math.min(readingAt(a), readingAt(b)), a, b]);
-    }
-  }
-  if (!pairs.length) return { a: pickReading(as), b: pickReading(bs) };
-  pairs.sort((p, q) => q[0] - p[0] || q[1].doc.run.id.localeCompare(p[1].doc.run.id));
-  return { a: pairs[0][1], b: pairs[0][2] };
-}
 
 function cellsOf(docs, setups = setupsOf(docs), shapeTag = "") {
   // Runs of one build that hold the same cell on two setups (CI at io-threads 1 and 9) keep their rows apart.
   // Only the knobs the benchmark set do that: not the facts that say which machine of the shape a run landed
-  // on (cpu model, kernel, nic), since the shape is the split and two shards of one sitting are one reading
+  // on (cpu model, kernel, nic), since the shape is the split and two shards of one run are one reading
   // of their cells.
   const split = rowSplit([...new Set([...splitFields(docs.a, S.a.f), ...splitFields(docs.b, S.b.f)])]);
   const cs = setups.flatMap((p) => {
@@ -344,31 +329,23 @@ function cellsOf(docs, setups = setupsOf(docs), shapeTag = "") {
       cells.set(key, y); }
     y[`${x.side}s`].push(x);
   }
-  // one reading a side: the latest sitting that read the cell on both, else each side's own latest (pickPair)
+  // one reading a side: that side's own latest valid reading, with a rerun folded in as the later reading of
+  // the cell. Which runs the two came from is no part of it: they are read alike whatever ran when.
   for (const y of cells.values()) {
-    const pick = pickPair(y.as, y.bs);
+    const pick = { a: pickReading(y.as), b: pickReading(y.bs) };
     for (const k of ["a", "b"]) {
       const x = pick[k];
       if (!x) continue;
-      y[k] = cellView(x.c);
+      y[k] = cellView(x.c, latestReps(x.c));
       y[`c${k}`] = x.c;
       y[`d${k}`] = x.doc;
     }
     delete y.as;
     delete y.bs;
   }
-  // a cell measured in several sessions shows the session it shares with the other side's cell, the reps the judge
-  // pairs (the first such session); with none shared each side shows its own first
-  for (const y of cells.values()) {
-    if (!y.ca || !y.cb) continue;
-    const sb = cellSessions(y.cb), shared = cellSessions(y.ca).filter((s) => sb.includes(s));
-    const pairsIn = (s) => sessionPairs(y.ca, y.cb, s);
-    const best = shared.reduce((x, s) => (x === null || pairsIn(s) >= pairsIn(x) ? s : x), null);
-    if (best !== null) { y.a = cellView(y.ca, best); y.b = cellView(y.cb, best); }
-  }
   // The row a page shows is the command and what varies; only cells that would share a row and shape add what
   // tells them apart: the short setup label among those cells' setups, then the scenario config, then the cell
-  // id, as far as it takes. Never the data set, the run or the date: those name a sitting, not a cell.
+  // id, as far as it takes. Never the data set, the run or the date: those name a run, not a cell.
   const tells = [(ys) => { const m = setupShort([...new Set(ys.map((y) => y.own))], split); return (y) => m.get(y.own.id); },
     configShort, () => (y) => (y.ca || y.cb).id];
   for (const of of tells) {
@@ -399,175 +376,85 @@ function configShort(ys) {
 // per call for throughput, else in the metric's own unit) and in its direction (better: higher or lower): paired
 // reps when they share pair ids, else the medians with non-overlapping ranges. A side without the metric is
 // "no data".
-// ---------- ABA ----------
-// A session of two builds run interleaved on one host, one cell at a time (VPB's --order aba): each B rep between
-// A reps, its reps' pair ids <group>.<k> with an attempt suffix .a<n> on a rerun (benchmark.py order_pairs). Such a
-// cell is judged by the lineage tooling's ABA rule, ported here as abaCell and tested against that rule's own
-// results (tests/fixtures/explorer/aba-cell-cases.json).
-const ABA_PAIR = /\.\d+(?:\.a\d+)?$/;
-const ABA_NOISY_PCT = 5, ABA_ABS_REL = 0.01;
-const round = (x, d) => Math.round(x * 10 ** d) / 10 ** d;
-// the A-to-A spread: the largest |A(i+1) / A(i) - 1| between consecutive A reps in time order (0 with fewer than 2)
-const abaSpread = (vs) => vs.slice(1).reduce((mx, b, i) => (vs[i] ? Math.max(mx, Math.abs(b / vs[i] - 1)) : mx), 0);
-// reps: [[role "A" or "B", value or null], ...] in time order. Each B rep against the mean of its nearest A rep on
-// each side (one at the ends); change = median of those deltas, diff = median of the differences. Bar = max(pct,
-// the A-to-A spread); the change must also pass the absolute part: gapKind "ops", min(gap, 1% of the median A
-// run); else gap as given. Noisy: the A-to-A spread above 5%, and nothing else; the B-to-B spread is reported as
-// b_spread_pct for the reader and never classes a cell. bothA: a B rep counts only between two A reps.
-function abaCell(reps, { pct = 2, gap = 5000, gapKind = "ops", bothA = false } = {}) {
-  const ai = reps.map(([r, v], i) => (r === "A" && v ? i : -1)).filter((i) => i >= 0);
-  let bi = reps.map(([r, v], i) => (r !== "A" && v ? i : -1)).filter((i) => i >= 0);
-  if (bothA) bi = bi.filter((i) => ai.some((j) => j < i) && ai.some((j) => j > i));
-  if (!ai.length || !bi.length) return { class: "missing", pairs: ai.length ? bi.length : 0 };
-  const av = ai.map((i) => reps[i][1]);
-  const sp = abaSpread(av), bsp = abaSpread(bi.map((i) => reps[i][1]));
-  const deltas = [], diffs = [], refs = [];
-  for (const i of bi) {
-    const before = ai.filter((j) => j < i).pop(), after = ai.find((j) => j > i);
-    const nb = [before, after].filter((j) => j !== undefined).map((j) => reps[j][1]);
-    const ref = nb.reduce((a, b) => a + b, 0) / nb.length, v = reps[i][1];
-    deltas.push(v / ref - 1); diffs.push(v - ref); refs.push(ref);
-  }
-  const ch = median(deltas), diff = median(diffs);
-  const bar = round(Math.max(pct / 100, sp), 12);
-  const g = gapKind === "ops" ? Math.min(gap, ABA_ABS_REL * median(av)) : gap;
-  const out = { change_pct: round(ch * 100, 4), change: ch, diff, bar_pct: round(bar * 100, 4), bar, gap: g,
-    spread_pct: round(sp * 100, 4), b_spread_pct: round(bsp * 100, 4), pairs: deltas.length, deltas, refs,
-    values: bi.map((i) => reps[i][1]) };
-  if (round(sp * 100, 9) > ABA_NOISY_PCT) return { ...out, class: "noisy" };
-  const over = Math.abs(diff) > g, c = round(ch, 12); // exactly on the bar is inside it
-  return { ...out, class: over && c > bar ? "faster" : over && c < -bar ? "slower" : "tie" };
-}
-// A and B of one cell are an ABA session: every rep of both in one session, with ABA pair ids and its start time,
-// and no A rep starting when a B rep does (one build at a time)
-function abaSession(ra, rb) {
-  const xs = [...ra.reps, ...rb.reps];
-  if (!ra.reps.length || !rb.reps.length || ra.session == null || ra.session !== rb.session) return false;
-  if (!xs.every((x) => x.p && ABA_PAIR.test(x.p) && when(x.t))) return false;
-  const ta = new Set(ra.reps.map((x) => when(x.t)));
-  return !rb.reps.some((x) => ta.has(when(x.t)));
-}
-// B against A on an ABA session by abaCell, in the metric's direction: throughput with the lineage bar (the bar's
-// % and min(5,000 ops/s, 1% of A)), any other metric with the bar's % and its absolute part in the metric's unit.
-// Every B rep against its neighbouring A reps, as the lineage gate compares a session; bothA (one group of B, so
-// every cell ran A B A) drops a B rep without an A rep on both sides.
-function judgeAba(ra, rb, m, bothA) {
-  const [relBar, absBar] = S.bar, perCall = DATA.metrics[m].unit === "ops/s";
-  const reps = [...ra.reps.map((x) => ["A", x, x.t]), ...rb.reps.map((x) => ["B", x, x.t])].sort((p, q) => when(p[2]) - when(q[2]))
-    .map(([r, x]) => [r, ok(x) && x.v ? x.v : null]);
-  const c = abaCell(reps, perCall ? { pct: relBar, bothA } : { pct: relBar, gap: absBar, gapKind: "unit", bothA });
-  const how = `ABA, ${c.pairs || 0} B ${c.pairs === 1 ? "rep" : "reps"} against their neighbouring A reps` +
-    (c.spread_pct != null ? `, A-to-A spread ${c.spread_pct.toFixed(1)}%` : "");
-  if (c.class === "missing") return { status: "invalid", pairs: [], ratios: [], how, why: "ABA: no B rep with an A rep beside it", aba: c };
-  const up = c.class === "faster", down = c.class === "slower";
-  const worse = higherBetter(m) ? down : up;
-  const ref = median(c.refs), b = c.values;
-  const bandRel = Math.max(c.bar, c.gap / ref);
-  return { status: c.class === "noisy" ? "noisy" : up || down ? (worse ? "worse" : "better") : "within",
-    pct: c.change * 100, dabs: perCall ? median(b.map((v, i) => 1e9 / v - 1e9 / c.refs[i])) : c.diff,
-    pairs: b.map((v, i) => ({ p: `B ${i + 1}`, a: c.refs[i], b: v })), ratios: c.deltas.map((d) => 1 + d),
-    band: [Math.max(0.01, 1 - bandRel), 1 + bandRel], how, a: ra.value, b: rb.value, na: ra.n, nb: rb.n, aba: c,
-    why: c.class === "noisy" ? `noisy: A-to-A spread ${c.spread_pct}% (above 5%); B-to-B spread ${c.b_spread_pct}%` : null };
-}
-
-// ---------- medians: the two readings were made in sittings of their own ----------
-// A cell whose two readings were not made in one sitting of the harness. The builds never ran interleaved, so
-// their reps have no ABA order to pair in and the cell has no A-to-A spread; each side is a baseline measured
-// once, on its own reps. The lineage tooling's cross-session rule judges such a cell and this is that rule,
-// ported here so the two tools read one cell alike: each side's median, the bar max(the bar's %, A's rep
+// ---------- the one rule: the medians of each side's reps ----------
+// Every comparable cell is read the same way, whatever runs its two readings came from. The rule is the lineage
+// tooling's, ported here so the two read one cell alike: each side's median, the bar max(the bar's %, A's rep
 // spread, B's rep spread capped at twice A's), and the change must also pass the absolute part (throughput:
-// min(5,000 ops/s, 1% of A), else the bar's own absolute part in the metric's unit). A side with fewer than 2
-// reps has no spread to read, so the cell is no reading. Nothing here is noisy: only an A-to-A spread makes a
-// cell noisy, and a cell measured once a side has none, its reps' own spread widening the bar instead.
+// min(5,000 ops/s, 1% of A), else the bar's own absolute part in the metric's unit). A cell whose baseline's
+// own reps are more than 5% apart is "noisy": its A side is too unsteady to read a change against, and that
+// spread, and nothing else, makes a cell noisy. A side with fewer than 2 reps has no spread to read, so the
+// cell is "invalid".
+const NOISY_PCT = 5, ABS_REL = 0.01;
+const round = (x, d) => Math.round(x * 10 ** d) / 10 ** d;
 // a build's rep-to-rep spread in a cell: (max - min) / median
 const repSpread = (vs) => { const m = median(vs); return m ? (Math.max(...vs) - Math.min(...vs)) / m : 0; };
-function crossCell(av, bv, { pct = 2, gap = 5000, gapKind = "ops" } = {}) {
+function cellMedians(av, bv, { pct = 2, gap = 5000, gapKind = "ops" } = {}) {
   const n = Math.min(av.length, bv.length);
   if (n < 2) return { class: "missing", pairs: n };
   const ma = median(av), mb = median(bv), sa = repSpread(av), sb = repSpread(bv);
   const bar = round(Math.max(pct / 100, sa, Math.min(sb, 2 * sa)), 12);
   const ch = ma ? mb / ma - 1 : 0, diff = mb - ma;
-  const g = gapKind === "ops" ? Math.min(gap, ABA_ABS_REL * ma) : gap;
-  const over = Math.abs(diff) > g, c = round(ch, 12); // exactly on the bar is inside it
-  return { class: over && c > bar ? "faster" : over && c < -bar ? "slower" : "tie",
-    change_pct: round(ch * 100, 4), change: ch, diff, bar_pct: round(bar * 100, 4), bar, gap: g,
+  const g = gapKind === "ops" ? Math.min(gap, ABS_REL * ma) : gap;
+  const out = { change_pct: round(ch * 100, 4), change: ch, diff, bar_pct: round(bar * 100, 4), bar, gap: g,
     spread_pct: round(sa * 100, 4), b_spread_pct: round(sb * 100, 4), pairs: n, a: ma, b: mb, values: bv };
+  if (round(sa * 100, 9) > NOISY_PCT) return { ...out, class: "noisy" };
+  const over = Math.abs(diff) > g, c = round(ch, 12); // exactly on the bar is inside it
+  return { ...out, class: over && c > bar ? "faster" : over && c < -bar ? "slower" : "tie" };
 }
-// B against A by crossCell, in the metric's direction: throughput with the lineage bar (the bar's % and
+// B against A by cellMedians, in the metric's direction: throughput with the lineage bar (the bar's % and
 // min(5,000 ops/s, 1% of A)), any other metric with the bar's % and its absolute part in the metric's own unit.
-function judgeCross(ra, rb, m) {
-  const [relBar, absBar] = S.bar, perCall = DATA.metrics[m].unit === "ops/s";
-  const av = ra.reps.filter(ok).map((x) => x.v), bv = rb.reps.filter(ok).map((x) => x.v);
-  const c = crossCell(av, bv, perCall ? { pct: relBar } : { pct: relBar, gap: absBar, gapKind: "unit" });
-  const how = `medians of ${av.length} and ${bv.length} reps`
-    + (c.spread_pct != null ? `, A rep spread ${c.spread_pct.toFixed(1)}%, bar ${c.bar_pct.toFixed(1)}%` : "");
-  const sides = { a: ra.value, b: rb.value, na: ra.n, nb: rb.n, how };
-  if (c.class === "missing") return { ...sides, status: "invalid", pairs: [], ratios: [],
-    why: `too few reps to judge: ${av.length} and ${bv.length} reps, the medians rule needs 2 a side` };
-  const up = c.class === "faster", down = c.class === "slower";
-  const worse = higherBetter(m) ? down : up;
-  const bandRel = Math.max(c.bar, c.a ? c.gap / c.a : c.bar);
-  return { ...sides, status: up || down ? (worse ? "worse" : "better") : "within", pct: c.change * 100,
-    dabs: perCall ? 1e9 / c.b - 1e9 / c.a : c.diff, pairs: [], ratios: c.a ? bv.map((v) => v / c.a) : [],
-    band: [Math.max(0.01, 1 - bandRel), 1 + bandRel], cross: c };
-}
-
-// sitting: the two readings were made in ONE sitting of the harness, which is what lets their reps be paired as
-// ABA. A side is a build and its readings can come from any of its runs, so the pair ids alone do not say it:
-// one sitting numbers its groups from 1 just as the next one does. The runs' own session id does (oneSitting).
-function judge(ra, rb, m, bothA = false, sitting = true) {
-  if (sitting && ra && rb && ra.value != null && rb.value != null && abaSession(ra, rb)) return judgeAba(ra, rb, m, bothA);
+function judge(ra, rb, m) {
   if (!ra || !rb || ra.value == null || rb.value == null) {
     const side = !ra || ra.value == null ? "A" : "B";
     const r = side === "A" ? ra : rb;
     return { status: "invalid", why: `no data on ${side}${r && r.missing ? `: ${r.missing}` : ""}` };
   }
-  // each side read in a sitting of its own: the medians rule above, which judges a stored baseline against a
-  // reading made another day, and needs 2 reps a side and no more
-  if (!sitting) return judgeCross(ra, rb, m);
-  const [relBar, absBar] = S.bar;
-  const perCall = DATA.metrics[m].unit === "ops/s";
-  const delta = perCall ? (a, b) => 1e9 / b - 1e9 / a : (a, b) => b - a;
-  // Pair ids pair reps WITHIN a sitting: one sitting numbers its groups from 1 just as the next one does, so
-  // two readings of different sittings are never paired by them, and the medians judge those unpaired.
-  const am = new Map(sitting ? ra.reps.filter(ok).filter((x) => x.p).map((x) => [x.p, x.v]) : []);
-  const pairs = rb.reps.filter(ok).filter((x) => x.p && am.has(x.p)).map((x) => ({ p: x.p, a: am.get(x.p), b: x.v }));
-  // a comparison needs MIN_REPS pairs, or without pairs MIN_REPS valid reps a side; with fewer the change is shown
-  // but the cell is "invalid", never "within bar"
-  let pct, dabs, ref, agree, how, ratios, enough;
-  if (pairs.length) {
-    ratios = pairs.map((x) => x.b / x.a);
-    const ps = pairs.map((x) => 100 * (x.b / x.a - 1));
-    pct = median(ps);
-    dabs = median(pairs.map((x) => delta(x.a, x.b)));
-    ref = median(pairs.map((x) => x.a));
-    enough = pairs.length >= MIN_REPS;
-    agree = enough && (ps.every((x) => x > 0) || ps.every((x) => x < 0));
-    how = `${pairs.length} pairs`;
-  } else {
-    const va = ra.reps.filter(ok).map((x) => x.v), vb = rb.reps.filter(ok).map((x) => x.v);
-    ratios = vb.map((v) => v / ra.value);
-    pct = 100 * (rb.value / ra.value - 1);
-    dabs = delta(ra.value, rb.value);
-    ref = ra.value;
-    enough = va.length >= MIN_REPS && vb.length >= MIN_REPS;
-    agree = enough && (Math.max(...vb) < Math.min(...va) || Math.min(...vb) > Math.max(...va));
-    how = `${va.length} and ${vb.length} unpaired reps`;
-  }
-  const flag = agree && Math.abs(pct) > relBar && Math.abs(dabs) > absBar;
-  const worse = higherBetter(m) ? pct < 0 : pct > 0;
-  let band;
-  if (perCall) {
-    const t = 1e9 / ref;
-    band = [Math.max(0.01, Math.min(1 - relBar / 100, t / (t + absBar))), Math.max(1 + relBar / 100, t > absBar ? t / (t - absBar) : 99)];
-  } else {
-    band = [Math.max(0.01, Math.min(1 - relBar / 100, 1 - absBar / ref)), Math.max(1 + relBar / 100, 1 + absBar / ref)];
-  }
-  return { status: !enough ? "invalid" : flag ? (worse ? "worse" : "better") : "within", pct, dabs, pairs, ratios, band, how, a: ra.value, b: rb.value, na: ra.n, nb: rb.n,
-    why: enough ? null : `too few reps to judge: ${how}, a comparison needs ${MIN_REPS} pairs or ${MIN_REPS} reps a side` };
+  const [relBar, absBar] = S.bar, perCall = DATA.metrics[m].unit === "ops/s";
+  const av = ra.reps.filter(ok).map((x) => x.v), bv = rb.reps.filter(ok).map((x) => x.v);
+  const c = cellMedians(av, bv, perCall ? { pct: relBar } : { pct: relBar, gap: absBar, gapKind: "unit" });
+  const how = `medians of ${av.length} and ${bv.length} reps`
+    + (c.spread_pct != null ? `, A rep spread ${c.spread_pct.toFixed(1)}%, bar ${c.bar_pct.toFixed(1)}%` : "");
+  const sides = { a: ra.value, b: rb.value, na: ra.n, nb: rb.n, how, pairs: [] };
+  if (c.class === "missing") return { ...sides, status: "invalid", ratios: [],
+    why: `too few reps to read: ${av.length} and ${bv.length} reps, the medians rule needs 2 a side` };
+  const up = c.class === "faster", down = c.class === "slower";
+  const worse = higherBetter(m) ? down : up;
+  const bandRel = Math.max(c.bar, c.a ? c.gap / c.a : c.bar);
+  const read = { ...sides, pct: c.change * 100, dabs: perCall ? 1e9 / c.b - 1e9 / c.a : c.diff,
+    ratios: c.a ? bv.map((v) => v / c.a) : [], band: [Math.max(0.01, 1 - bandRel), 1 + bandRel], medians: c };
+  if (c.class === "noisy") return { ...read, status: "noisy",
+    why: `noisy: A's reps are ${c.spread_pct}% apart (above ${NOISY_PCT}%); B's are ${c.b_spread_pct}%` };
+  return { ...read, status: up || down ? (worse ? "worse" : "better") : "within" };
 }
-const MIN_REPS = 5;
-// a judged cell, or an invalid one with too few reps to judge: both have a change to draw
+
+// ---------- comparable, or not ----------
+// Two readings are comparable when they are of the same scenario, the same config fields and the same host
+// shape. They always share the scenario (a side names one), so what is left to check is the host shape and the
+// cell's config: its scenario config and its server settings. A cell whose two readings differ in any of them
+// reads "not comparable: different <field> <a> vs <b>" and no change, since there is no change to state.
+const SHAPE_FIELD = "host shape";
+// the first field the two readings differ in, with each side's value, or null when they are comparable
+function notComparable(c) {
+  if (!c.da || !c.db || !c.ca || !c.cb) return null;
+  const [sa, sb] = [hostShapeKey(c.da.run), hostShapeKey(c.db.run)];
+  if (sa !== sb) return { field: SHAPE_FIELD, a: hostShapeLabel(sa, [sa, sb]), b: hostShapeLabel(sb, [sa, sb]) };
+  // a key neither side records a value under is no difference: an empty object against nothing is the same
+  // configuration written two ways
+  const empty = (v) => v === undefined || v === null || v === "" || v === "{}" || v === "[]";
+  const ds = configDiffRows(cellLeaves(c.da, c.ca), cellLeaves(c.db, c.cb))
+    .filter((r) => !r.same && !(empty(r.a) && empty(r.b)))
+    // the clearest difference first: both sides recorded a value, then one side's value against nothing
+    .sort((x, y) => (empty(x.a) || empty(x.b) ? 1 : 0) - (empty(y.a) || empty(y.b) ? 1 : 0));
+  if (!ds.length) return null;
+  const said = (v) => (empty(v) ? "not recorded" : v);
+  return { field: ds[0].key, a: said(ds[0].a), b: said(ds[0].b) };
+}
+const notComparableJudge = (x) => ({ status: "not comparable", pairs: [], ratios: [],
+  how: `not comparable: different ${x.field}`,
+  why: `not comparable: different ${x.field} ${x.a} vs ${x.b}` });
+
+// a cell that was read, or one invalid with too few reps: both have a change to draw. A cell that is not
+// comparable has none, so nothing of it is drawn on the scale.
 const compared = (j) => ["within", "worse", "better", "invalid", "noisy"].includes(j.status) && j.pct != null;
 
 // ---------- the delta colour scale ----------
@@ -589,7 +476,7 @@ function deltaShade(pct, worse) {
 }
 // the scale class of one cell's mark, and its --t. A noisy cell and one with nothing to judge are off the ramp;
 // every other cell is shaded by its own change, on the side the metric's operator puts that change.
-const SC_OFF_RAMP = { noisy: "sc-noisy", invalid: "sc-void" };
+const SC_OFF_RAMP = { noisy: "sc-noisy", invalid: "sc-void", "not comparable": "sc-void" };
 function markShade(j, m) {
   if (SC_OFF_RAMP[j.status]) return { cls: SC_OFF_RAMP[j.status] };
   // the side the change went: the metric's operator over its sign, and for a cell with no change on the page
@@ -603,20 +490,12 @@ function markShade(j, m) {
 // The metric a cell is judged on: the tab's, except that TPS takes both sides' client rate where the two do not
 // both have the server-side one (a cell the server rate was not sampled for), so such a cell is still judged.
 const cellMetric = (c, m) => (m === "server_ops" && !(c.a.server_ops && c.b.server_ops) && c.a.ops && c.b.ops ? "ops" : m);
-// Both runs recorded an ABA order of one group of B (run.order, SCHEMA.md): every cell ran A B A, so only a B
-// rep between two A reps counts. With more groups, or no recorded order, every neighbouring-A pair counts.
-const abaRounds = (d) => (d && d.run.order && d.run.order.scheme === "aba" ? d.run.order.rounds : null);
-const bothASides = (c) => abaRounds(c.da) === 1 && abaRounds(c.db) === 1;
-// The sitting of the harness a run was made in: its run.session_id, which both builds of an A/B and every shard
-// of a sharded sitting share and two sittings never do. A run written before those ids counts as its data set,
-// the sitting as it was published.
-const sittingOf = (run) => run.session_id || `data set ${run.data_set}`;
-// The two readings of a cell are of one sitting when they are the same run file or their runs are. Only such a
-// pair is judged by the ABA rule, and only within such a pair do the reps' pair ids pair; any other pair is
-// judged by the medians rule, unpaired.
-const oneSitting = (c) => !!c.da && !!c.db
-  && (c.da.run.id === c.db.run.id || sittingOf(c.da.run) === sittingOf(c.db.run));
-const comparison = (c, m) => { const mm = cellMetric(c, m); return { ...judge(c.a[mm], c.b[mm], mm, bothASides(c), oneSitting(c)), metric: mm }; };
+// One cell's comparison on one metric: not comparable, else the medians rule over the two readings.
+function comparison(c, m) {
+  const mm = cellMetric(c, m);
+  const x = notComparable(c);
+  return { ...(x ? notComparableJudge(x) : judge(c.a[mm], c.b[mm], mm)), metric: mm };
+}
 
 // ---------- formatting ----------
 const pctText = (v) => `${v >= 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(1)}%`;
@@ -634,7 +513,8 @@ function absText(m, v) {
   return `${sign(v)}${+a.toPrecision(3)} ${u}`;
 }
 // a cell with no measurement of the metric, or too few reps to judge, is "invalid" (its own why says which)
-const STATUS_TEXT = { worse: "Worse", within: "Within bar", better: "Better", invalid: "Invalid", noisy: "Noisy" };
+const STATUS_TEXT = { worse: "Worse", within: "Within bar", better: "Better", noisy: "Noisy",
+  "not comparable": "Not comparable", invalid: "Invalid" };
 
 // ---------- panels (the #4959 report's per-command panels) ----------
 const TICKS = [-75, -50, -25, -10, -5, -2, 0, 2, 5, 10, 25, 50, 100, 200, 300];
@@ -751,8 +631,9 @@ function panels(cells, m, i = 0) {
   return h("section", { class: "block", id: i ? `panels-${i}` : "panels", "data-ui": "Compare Panels" },
     h("p", { class: "legend", "data-ui": "Compare Legend" },
       scaleKey(),
-      was("noisy") ? [h("span", { class: "sw sc sc-noisy" }), "Noisy"] : null,
-      was("invalid") ? [h("span", { class: "sw sc sc-void" }), `Invalid (no measurement, or under ${MIN_REPS} pairs)`] : null,
+      was("noisy") ? [h("span", { class: "sw sc sc-noisy" }), `Noisy (A's own reps over ${NOISY_PCT}% apart)`] : null,
+      was("not comparable") ? [h("span", { class: "sw sc sc-void" }), "Not comparable (a different host shape or config)"] : null,
+      was("invalid") ? [h("span", { class: "sw sc sc-void" }), "Invalid (no measurement, or under 2 reps a side)"] : null,
       h("span", { class: "sw cband" }), `bar: ${rel}% and ${abs} ${unit}`,
       h("span", { class: "sw whisker" }), "min to max",
       h("span", { class: "sw sdband" }), "\u00b11 std dev",
@@ -794,14 +675,16 @@ function tally(cells, m, i = 0) {
     h("p", { class: "empty", "data-ui": "Empty Note" }, "A and B have no cell in common, so there is nothing to judge. The cells each one has are listed below."));
   const js = both.map((c) => comparison(c, m));
   const t = Object.fromEntries(Object.keys(STATUS_TEXT).map((s) => [s, js.filter((j) => j.status === s).length]));
-  const cols = [["worse", "Worse"], ["within", "Within bar"], ["better", "Better"], ...(t.invalid ? [["invalid", "Invalid"]] : []), ...(t.noisy ? [["noisy", "Noisy"]] : [])];
+  const cols = [["worse", "Worse"], ["within", "Within bar"], ["better", "Better"], ...(t.noisy ? [["noisy", "Noisy"]] : []),
+    ...(t["not comparable"] ? [["not comparable", "Not comparable"]] : []), ...(t.invalid ? [["invalid", "Invalid"]] : [])];
   // a column's swatch stands for a whole column of cells, so it takes no --t and the stylesheet mixes the
   // middle of the ramp; one cell's own change is on its diamond and in its cell table
   const colSwatch = (s) => h("span", { class: `sw sc ${SC_OFF_RAMP[s] || (s === "within" ? "sc-mid" : `sc-${s}`)}` });
+  const cls = (s) => `num v-${s.replace(/ /g, "-")}`;
   return h("section", { class: "block", id, "data-ui": "Comparison Totals" },
     h("table", { class: "coverage tally", "data-ui": "Comparison Totals Table" },
       h("thead", {}, h("tr", {}, h("td", {}), cols.map(([s, x]) => h("th", { scope: "col", class: "num" }, colSwatch(s), x)))),
-      h("tbody", {}, h("tr", { class: "total" }, h("th", { scope: "row" }, "Total"), cols.map(([s]) => h("td", { class: `num v-${s}` }, t[s]))))));
+      h("tbody", {}, h("tr", { class: "total" }, h("th", { scope: "row" }, "Total"), cols.map(([s]) => h("td", { class: cls(s) }, t[s]))))));
 }
 
 // cells only one series has, listed once
@@ -818,7 +701,7 @@ function notOnBoth(cells, i = 0) {
 
 // ---------- one comparison per host shape ----------
 // The comparisons the page draws: one per host shape both sides ran on, newest first, each over that shape's
-// runs alone. A build measured on one shape is one comparison, however many runs or sittings it took. With no
+// runs alone. A build measured on one shape is one comparison, however many runs it took. With no
 // shape both sides ran on there is nothing to compare, so each shape is drawn on its own and says so.
 function groupsOf(docs) {
   const keys = [...new Set([...docs.a, ...docs.b].map((d) => hostShapeKey(d.run)))];
@@ -839,9 +722,30 @@ function leftOut(groups, docs) {
   const say = (K, ks) => (ks.length ? `${K} also ran on ${ks.map((k) => hostShapeLabel(k, [k])).join(" and ")}, which the other side did not` : null);
   return [say("A", only("a")), say("B", only("b"))].filter(Boolean).join("; ");
 }
+// The cells both sides read but never on one host shape: comparable groups are compared above, and these are
+// not comparable, so the page names them and the shapes they were read on, and shows no change for them.
+function crossShapeCells(docs, groups) {
+  if (!docs.a.length || !docs.b.length) return [];
+  const shown = new Set();
+  for (const g of groups) for (const c of g.cells.values()) if (c.ca && c.cb) shown.add(c.key);
+  const all = cellsOf(docs, setupsOf(docs), "");
+  return [...all.values()].filter((c) => c.ca && c.cb && !shown.has(c.key) && c.da && c.db
+    && hostShapeKey(c.da.run) !== hostShapeKey(c.db.run));
+}
+function notComparableSection(rows, i = 0) {
+  if (!rows.length) return null;
+  const line = (c) => {
+    const x = notComparable(c);
+    return `${panelName(c.row)} \u00b7 ${shapeShort(c.shape)}: not comparable: different ${x.field} ${x.a} vs ${x.b}`;
+  };
+  return h("section", { class: "block", id: i ? `not-comparable-${i}` : "not-comparable", "data-ui": "Not Comparable" },
+    h("h2", {}, "Not comparable"),
+    h("p", { class: "note" }, `${rows.length} ${rows.length === 1 ? "cell was" : "cells were"} read on both sides, on hardware that cannot be compared:`),
+    h("ul", { class: "cells" }, rows.map((c) => h("li", {}, line(c)))));
+}
 // "N of M cells compared": M is the NODE's benchmark set and N the cells of that set the page read on both
 // sides. The node is the B side, the build being judged, and its set is the cells it measured in the data set
-// it was FIRST measured in: its screen or its certification, the sitting that set was run for. A run file
+// it was FIRST measured in: its screen or its certification, the run that set was made for. A run file
 // declares no planned set, so that data set is what names it. A build measured again later as another node's
 // stored baseline reads cells outside its own set, and those are not part of it; they are compared all the
 // same, below, and the note under the header says how many. With no run on B's side in a shape, A's own set is
@@ -868,8 +772,9 @@ function benchSetOf(g) {
 function judgedOf(g, b, m) {
   const inSet = new Set(), out = new Set();
   let rows = 0;
+  const read = ["better", "worse", "within", "noisy"];
   for (const c of g.cells.values()) {
-    if (!readBoth(c) || !c.a || !c.b || comparison(c, m).status === "invalid") continue;
+    if (!readBoth(c) || !c.a || !c.b || !read.includes(comparison(c, m).status)) continue;
     const id = unslice(c[`c${b.side}`].id, S[b.side].sl);
     (b.ids.has(id) ? inSet : out).add(id);
     rows++;
@@ -884,7 +789,8 @@ function countedOf(groups, m) {
     if (!b) {
       const cs = [...g.cells.values()];
       tot += cs.length;
-      n += cs.filter((c) => readBoth(c) && c.a && c.b && comparison(c, m).status !== "invalid").length;
+      n += cs.filter((c) => readBoth(c) && c.a && c.b
+        && ["better", "worse", "within", "noisy"].includes(comparison(c, m).status)).length;
       continue;
     }
     tot += b.ids.size;
@@ -1027,7 +933,8 @@ function renderCellSeries(cell, cs, back) {
 
 function renderCellReps(m, cell, back) {
   const mm = cell.a && cell.b ? cellMetric(cell, m) : m;
-  const j = judge(cell.a && cell.a[mm], cell.b && cell.b[mm], mm, bothASides(cell), oneSitting(cell));
+  const x = cell.a && cell.b ? notComparable(cell) : null;
+  const j = x ? notComparableJudge(x) : judge(cell.a && cell.a[mm], cell.b && cell.b[mm], mm);
   const jsc = compared(j) ? markShade(j, mm) : null; // the cell's own shade, beside its change
   const unit = DATA.metrics[m].unit;
   const any = cell.cb || cell.ca;
@@ -1051,17 +958,13 @@ function renderCellReps(m, cell, back) {
       ["Scenario", any.family], ["A", seriesLabel(S.a)], ["B", seriesLabel(S.b)], ["Command sent", any.command_line || "not recorded"],
     ].map(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))])),
     h("div", { class: "scroll" }, h("table", { "data-ui": "Cell Comparison Table" },
-      h("thead", {}, h("tr", {}, [mm === m ? mlabel(m) : "Client throughput (ops/s)", "A", "B", "Change", "Absolute", "Pairs", "Comparison"].map((x, i) => h("th", { scope: "col", class: i && i < 5 ? "num" : "" }, x)))),
+      h("thead", {}, h("tr", {}, [mm === m ? mlabel(m) : "Client throughput (ops/s)", "A", "B", "Change", "Absolute", "Reps", "Comparison"].map((x, i) => h("th", { scope: "col", class: i && i < 5 ? "num" : "" }, x)))),
       h("tbody", {}, h("tr", {}, h("th", { scope: "row" }, "median"),
         h("td", { class: "num" }, cell.a && cell.a[mm] ? exact(cell.a[mm].value, unit) : "not on A"),
         h("td", { class: "num" }, cell.b && cell.b[mm] ? exact(cell.b[mm].value, unit) : "not on B"),
         h("td", { class: `num v-${j.status}` }, jsc ? [h("span", { class: `sw sc ${jsc.cls}`, style: jsc.style }), pctText(j.pct)] : ""),
         h("td", { class: "num" }, compared(j) ? absText(m, j.dabs) : ""),
         h("td", {}, compared(j) ? j.how : ""), h("td", {}, j.why || STATUS_TEXT[j.status]))))),
-    compared(j) && j.pairs.length ? h("details", { open: j.pairs.length <= 12, style: "margin-top: 12px", "data-ui": "Pairs Fold" }, h("summary", {}, `Pairs (${j.pairs.length})`),
-      h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Pair", "A", "B", "Change"].map((x, i) => h("th", { scope: "col", class: i ? "num" : "" }, x)))),
-        h("tbody", {}, j.pairs.map((p) => h("tr", {}, h("th", { scope: "row" }, p.p), h("td", { class: "num" }, compact(p.a, unit)),
-          h("td", { class: "num" }, compact(p.b, unit)), h("td", { class: "num" }, pctText(100 * (p.b / p.a - 1))))))))) : null,
     overTimeLink(cell),
     h("div", { class: "sides" }, side("A", S.a, cell.a, cell.ca, cell.da), side("B", S.b, cell.b, cell.cb, cell.db)))];
 }
@@ -1076,7 +979,7 @@ function overTimeLink(cell) {
 // ---------- render ----------
 // What a side can pick: every build of each scenario, newest first, ONE ENTRY A BUILD (cascade: repository,
 // scenario, branch, build). A build of several run files is that one entry, which says how many it holds; no
-// run, sitting or date is a choice of its own.
+// run, session or date is a choice of its own.
 function compareItems() {
   if (compareItems.n !== DATA.runs.length) {
     const out = [];
@@ -1197,6 +1100,7 @@ async function render() {
       many ? h("section", { class: "block shape", "data-ui": "Compare Shape", "data-ui-of": g.label },
         h("h2", {}, `on ${g.label}`), countedLine([g], "", m)) : null,
       tally(g.cells, m, i), panels(g.cells, m, i), notOnBoth(g.cells, i)]),
+    notComparableSection(crossShapeCells(docs, groups)),
     h("section", { class: "block", id: "fingerprint", "data-ui": "Fingerprint Section" }, h("h2", {}, "Fingerprint"),
       groups.flatMap((g) => header(g.setups)))].filter(Boolean));
   if (backTo) {

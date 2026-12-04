@@ -119,72 +119,78 @@ The selection is in the URL, so a page opens where a link says:
 
 ### A Compare side is a build
 
-A side of Compare is a build, never a run or a sitting: the picker holds one
-entry per build, and that entry is every run file of the commit in the
-scenario, whichever data set, screen, certification or shard each run came
-from.
+A side of Compare is a build, never a run: the picker holds one entry per
+build, and that entry is every run file of the commit in the scenario,
+whichever data set, screen, certification or shard each run came from.
 
-A cell is compared on **the latest sitting of the harness that read it on both
-sides**: the runs of one sitting carry one `run.session_id`, a rerun runs both
-builds and so is one such sitting, and taking the latest is what makes a rerun
-supersede the reading it was made to replace -- a cell noisy in a screen and
-steady in its rerun reads as the rerun. A reading counts when it has a rep that
-did not fail and carries a value, so a later invalid or missing reading never
-erases an earlier valid one. With no sitting that read the cell on both sides,
-each side falls back to its own latest valid reading. A cell's benchmark set
-counts it once, however many runs read it.
+A comparison is **data, not a judgement**: no cell passes or fails here, and
+which run or session a reading came from decides nothing. Each side shows
+its **latest valid reading** of the cell across every run of the build, so a
+rerun supersedes the reading it was made to replace -- a cell noisy in a screen
+and steady in its rerun reads as the rerun. A reading counts when it has a rep
+that did not fail and carries a value, so a later invalid or missing reading
+never erases an earlier valid one; within one reading, the later group of reps
+is the one read. A cell's benchmark set counts it once, however many runs read
+it.
 
-Which rule judges the two readings follows from that. Two readings of one
-sitting with the pair ids and times of `--order aba` are judged by the ABA rule
-as before. Two readings of a sitting of each side's own -- a stored baseline
-against a reading made another day -- are judged by **the medians rule**, the
-lineage tooling's cross-session rule ported here so the two read a cell alike:
-each side's median, the bar `max(the bar's %, A's rep spread, B's rep spread
-capped at twice A's)`, and the change must also pass the absolute part
-(throughput: `min(5,000 ops/s, 1% of A)`, else the bar's own absolute part in
-the metric's unit). It judges a cell from 2 reps a side, and a side with fewer
-than 2 has no spread to read, so that cell is `Invalid`; `Invalid` is now only
-that, a missing side or a side with no readable value. Nothing in it is noisy:
-only an A-to-A spread makes a cell noisy, and a cell measured once a side has
-none -- its reps' own spread widens the bar instead. A pair id pairs reps within
-a sitting, since one sitting numbers its groups from 1 just as the next one
-does, so two readings made days apart are never paired by them. Where the two
-tools still differ: the explorer reads each side's reps from the latest valid
-reading of one run file, the tooling from every rep its store holds for the
-side's sitting; a same-sitting pair without pair ids keeps the explorer's own
-rule (5 reps a side and non-overlapping ranges, judged `Invalid` under that),
-where the tooling would read its medians; a metric that is not throughput takes
-the explorer's absolute bar in the metric's unit, where the tooling has none
-unless a lineage gives it one; and the tooling splits a cell by the server boot
-it was measured in, which run files do not record.
+**Comparable, or not.** Two readings are comparable when they are of the same
+scenario, the same config fields and the same host shape. A cell whose two
+readings differ in any of them reads `Not comparable` and shows no change, with
+the field that differs and both values named:
+`not comparable: different host shape r7gd.4xlarge vs c8g.metal-24xl`, or the
+first config key that differs. Cells both sides read but never on one host
+shape are listed under **Not comparable** below the comparison.
 
-A comparison is split by one thing, the host shape: the server's and the
-client's `instance_type`. A build whose runs span two shapes gives one
-comparison per shape both sides ran on, titled `on c8g.metal-24xl` (with
-`client <type>` after it when another shape in view has the same server type), and
-a shape only one side ran on is named under the header and left out. Nothing
-else splits a comparison -- not the date, the data set or the sitting -- and
-within a shape only the knobs the benchmark set (io-threads, cores, pinning,
-the server config, the load generator) keep two readings of one cell on rows of
-their own; which machine of that shape a run landed on does not, so the shards
-of a sharded sitting are one reading of their cells.
+**One rule reads every comparable cell**, the medians rule, which is the
+lineage tooling's own, ported here so the two read a cell alike: each side's
+median, the bar `max(the bar's %, A's rep spread, B's rep spread capped at
+twice A's)`, and the change must also pass the absolute part (throughput:
+`min(5,000 ops/s, 1% of A)`, else the bar's own absolute part in the metric's
+unit). A cell whose A side's own reps are more than 5% apart is `Noisy`: too
+unsteady to read a change against, and that spread and nothing else makes a
+cell noisy. Two reps a side are enough; a side with fewer has no spread to
+read, so the cell is `Invalid`, which is now only that -- a missing side or a
+side with no readable value. The words are `Better`, `Worse`, `Within bar`,
+`Noisy`, `Not comparable` and `Invalid`, and which way is better is the
+metric's own (`operator` in metrics.json).
+
+Where the explorer and the lineage tooling still differ: the explorer reads
+each side's reps from the latest valid reading of one run file, the tooling
+from every rep its store holds for that side; a cell whose A side is over 5%
+apart reads `Noisy` here, where the tooling's own medians function widens the
+bar by that spread and reads the cell; a metric that is not throughput
+takes the explorer's absolute bar in the metric's unit, where the tooling has
+none unless a lineage gives it one; and the tooling splits a cell by the server
+boot it was measured in, which run files do not record.
+
+A comparison is grouped by host shape: the server's and the client's
+`instance_type`. A build whose runs span two shapes gives one comparison per
+shape both sides ran on, titled `on c8g.metal-24xl` (with `client <type>` after
+it when another shape in view has the same server type), and a shape only one
+side ran on is named under the header. Nothing else groups a comparison -- not
+the date, the data set or the run -- and within a shape only the knobs the
+benchmark set (io-threads, cores, pinning, the server config, the load
+generator) keep two readings of one cell on rows of their own; which machine of
+that shape a run landed on does not, so the shards of one sharded run are one
+reading of their cells.
 
 The header reads `71 of 94 cells compared`: M is **the node's benchmark set**
-and N the cells of it the page read on both sides and judged (an outcome other
-than `Invalid`). The node is the B side, the build being judged; where the two
+and N the cells of it the page read on both sides and read a change for
+(`Better`, `Worse`, `Within bar` or `Noisy`; not `Not comparable`, not
+`Invalid`). The node is the B side, the build being judged; where the two
 sides' sets differ, B's is the one counted, and in a shape B has no run of,
 A's. A run file declares no planned set, so a build's set is read from the data
-set it was **first measured in** -- its screen or its certification, the sitting
-that set was run for -- and the note under the header says which data set that
-is. A build measured again later as another node's stored baseline reads cells
-outside its own set: those are compared all the same, and the note says how
-many. The set is counted in cells, not in the rows the page draws, so a cell the
-other side holds a config and its variants of is one cell of the set and several
-rows of the totals; the note says so when the two differ. With several shapes
-each comparison repeats its own count under its title.
+set it was **first measured in** -- its screen or its certification -- and the
+note under the header says which data set that is. A build measured again later
+as another node's stored baseline reads cells outside its own set: those are
+compared all the same, and the note says how many. The set is counted in cells,
+not in the rows the page draws, so a cell the other side holds a config and its
+variants of is one cell of the set and several rows of the totals; the note
+says so when the two differ. With several shapes each comparison repeats its
+own count under its title.
 
-`run.session_id` stays in the run files and in the writer, since it is what
-decides ABA pairing, and `scripts/set_session_ids.py` still fills it in.
+`run.session_id` stays in the run files and in the writer as provenance, and
+`scripts/set_session_ids.py` still fills it in; Compare does not read it.
 
 ## Publishing
 

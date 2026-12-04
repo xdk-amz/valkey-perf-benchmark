@@ -135,6 +135,13 @@
    "hidden": "never",
    "pages": ["Compare"]
   },
+  "Not Comparable": {
+   "purpose": "The cells both sides read but never on one host shape: not comparable, so the page names them and the shapes instead of a change.",
+   "fields": "cells[].id, run.fingerprint.server.instance_type, run.fingerprint.client.instance_type",
+   "format": "\"Not comparable\", a note counting them, then one line a cell: \"SET 16 B \u00b7 string: not comparable: different host shape r7gd.4xlarge vs c8g.metal-24xl\"",
+   "hidden": "when every cell both sides read was read on one shape",
+   "pages": ["Compare"]
+  },
   "Benchmark Set": {
    "purpose": "Which set the count above is of: the data set the node was first measured in, and how many cells read on both sides fall outside it.",
    "fields": "run.data_set, run.started, cells[].id",
@@ -579,7 +586,7 @@
   "Comparison Totals Table": {
    "purpose": "Worse, Within bar and Better over every cell both series have.",
    "fields": "cells[].metrics.<metric>, cells[].reps[]",
-   "format": "a column per outcome, each headed by the scale swatch of that outcome, Worse | Within bar | Better, with Invalid and Noisy only when some cell is one of them; one Total row",
+   "format": "a column per outcome, each headed by the scale swatch of that outcome, Worse | Within bar | Better, with Noisy, Not comparable and Invalid only when some cell is one of them; one Total row",
    "hidden": "a comparison with no shared cell shows the note instead",
    "pages": ["Compare"]
   },
@@ -593,7 +600,7 @@
   "Compare Legend": {
    "purpose": "What a row's colour, its band and its dots mean, and what bar is in force.",
    "fields": "bars.json <metric>, metrics.json <metric>.operator",
-   "format": "the delta scale's key, then swatches: Noisy and Invalid (no measurement, or under 5 pairs) when any cell is one, \"bar: 5% and 50 ns per call\", min to max, \u00b11 std dev, pairs, B against A (hover)",
+   "format": "the delta scale's key, then swatches: Noisy (A's own reps over 5% apart), Not comparable (a different host shape or config) and Invalid (no measurement, or under 2 reps a side) when any cell is one, \"bar: 5% and 50 ns per call\", min to max, \u00b11 std dev, reps, B against A (hover)",
    "hidden": "with Compare Panels",
    "pages": ["Compare"]
   },
@@ -607,7 +614,7 @@
   "Compare Panel": {
    "purpose": "One command's cells as B against A, so a change reads against the bar.",
    "fields": "cells[].metrics.<metric>, cells[].reps[]",
-   "format": "the command's written name as the caption, a row per shape with its % change, its absolute change, the bar band, its pairs as dots and its outcome's colour; the two cells' config folds under it (data-ui-of=\"<panel title>\")",
+   "format": "the command's written name as the caption, a row per shape with its % change, its absolute change, the bar band, its reps as dots and its outcome's colour; the two cells' config folds under it (data-ui-of=\"<panel title>\")",
    "hidden": "a command with no cell on both series is not drawn",
    "pages": ["Compare"]
   },
@@ -656,15 +663,8 @@
   "Cell Comparison Table": {
    "purpose": "The cell's two medians, their change and the comparison.",
    "fields": "cells[].metrics.<metric>, cells[].reps[]",
-   "format": "the metric's name | A | B | Change | Absolute | Pairs | Comparison, one median row whose Change carries the cell's own scale swatch; \"not on A\" where a side lacks the cell",
+   "format": "the metric's name | A | B | Change | Absolute | Reps | Comparison, one median row whose Change carries the cell's own scale swatch; \"not on A\" where a side lacks the cell",
    "hidden": "a cell charted over time shows the charts instead",
-   "pages": ["Compare"]
-  },
-  "Pairs Fold": {
-   "purpose": "Each pair of reps the comparison was taken over.",
-   "fields": "cells[].reps[] {pair, <metric>}",
-   "format": "\"Pairs (7)\", opening to Pair | A | B | Change; open already at 12 pairs or fewer",
-   "hidden": "a cell judged without pairs has none",
    "pages": ["Compare"]
   },
   "Side Block": {
