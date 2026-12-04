@@ -1,7 +1,9 @@
 """python -m dashboards.explorer: build the static site from vpb-result run files, or check them.
 
 build INPUT... --out DIR [--inline] [--metrics FILE]   site from run files, or directories holding them (a VPB
-                                                       results directory: each run writes vpb-runs/<id>.json)
+                                                       results directory: each run writes vpb-runs/<id>.json).
+                                                       The site's data files are written gzipped, as
+                                                       <name>.json.gz (site.py)
 check PATH... [--data-root DIR] [--metrics FILE]      the format, the fingerprint and the identifier scan;
                                                        --data-root also checks each file's place in a results
                                                        repo, data/<data set>/<run id>.json

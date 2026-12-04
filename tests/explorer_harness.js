@@ -14,8 +14,13 @@ const [mode, queryJson, ...files] = process.argv.slice(2);
 const template = mode.replace(/^eval:/, "");
 const read = (f) => JSON.parse(f.endsWith(".gz") ? zlib.gunzipSync(fs.readFileSync(f)).toString("utf8") : fs.readFileSync(f, "utf8"));
 const noop = () => {};
-const ctx = vm.createContext({ console, URLSearchParams, Promise, addEventListener: noop, location: { hash: "" }, history: { replaceState: noop }, fetch: null });
+// The site's data files are gzipped and common.js inflates them, so the context carries what it inflates with:
+// the platform's DecompressionStream, unless HARNESS_NO_DECOMPRESSION asks for inflate.js instead, the way a
+// browser that has none reads the same bytes.
+const ctx = vm.createContext({ console, URLSearchParams, Promise, addEventListener: noop, location: { hash: "" }, history: { replaceState: noop }, fetch: null,
+  TextDecoder, TextEncoder, Response, Blob, DecompressionStream: process.env.HARNESS_NO_DECOMPRESSION ? undefined : DecompressionStream });
 const run = (code, name) => vm.runInContext(code, ctx, { filename: name });
+run(fs.readFileSync(path.join(WEB, "inflate.js"), "utf8"), "inflate.js");
 run(fs.readFileSync(path.join(WEB, "common.js"), "utf8"), "common.js");
 run(fs.readFileSync(path.join(WEB, "series.js"), "utf8"), "series.js");
 run(fs.readFileSync(path.join(WEB, "facets.js"), "utf8"), "facets.js");
@@ -26,21 +31,22 @@ ctx.__spec = read(path.join(EXPLORER, "fingerprint-fields.json"));
 ctx.__metrics = read(path.join(EXPLORER, "metrics.json"));
 ctx.__bars = read(path.join(EXPLORER, "bars.json"));
 ctx.__query = JSON.parse(queryJson);
+ctx.__gzip = (s) => new Uint8Array(zlib.gzipSync(Buffer.from(s, "utf8"), { level: 9 }));
 // A run file is given to the page as loaded; a series file (vpb-series) is served to getSeries instead, the way
-// the site serves it, so a page that charts series fetches it itself.
+// the site serves it, gzipped under data/, so a page that charts series fetches it itself.
 run(`
   FP.fields = __spec.fields;
   DATA.metrics = metricDefs(__metrics.metrics);
   DATA.bars = defaultBars(__bars.bars, __metrics.metrics);
-  const served = new Map();
+  const gz = new Map();
   for (const d of __docs) {
     if (d.schema === "vpb-redirects") { DATA.redirects = d.runs; continue; }
-    if (d.schema === "vpb-series") { served.set("data/" + d.run + ".series.json", d); continue; }
+    if (d.schema === "vpb-series") { gz.set("data/" + d.run + ".series.json.gz", d); continue; }
     withReps(d);
     DATA.files.set(d.run.id, Promise.resolve(d)); DATA.runs.push(manifestEntry(d));
   }
-  fetch = (url) => Promise.resolve({ ok: served.has(url), status: served.has(url) ? 200 : 404,
-    json: () => Promise.resolve(served.get(url)) });
+  fetch = (url) => Promise.resolve({ ok: gz.has(url), status: gz.has(url) ? 200 : 404,
+    arrayBuffer: () => Promise.resolve(__gzip(JSON.stringify(gz.get(url)))) });
 `, "load");
 
 const COMPARE = `(async () => {

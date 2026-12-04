@@ -165,6 +165,31 @@ function defaultBars(bars, metrics) {
   return Object.fromEntries(Object.entries(metrics).filter(([, d]) => d.bar).map(([m, d]) => [m, d.bar]));
 }
 
+// The site writes the files under data/ gzipped (site.py), so each one is fetched as <name>.gz and inflated
+// here: with the browser's own DecompressionStream, or with inflate.js on a browser that has none (Chrome
+// before 80, Firefox before 113, Safari before 16.4). A host that serves a .gz with Content-Encoding: gzip has
+// the browser inflate it on the way in, and the bytes arrive as the JSON itself: the gzip magic says which.
+async function gunzipText(buf) {
+  const b = new Uint8Array(buf);
+  if (!(b[0] === 0x1f && b[1] === 0x8b)) return new TextDecoder().decode(b);
+  if (typeof DecompressionStream === "function")
+    return new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+  return new TextDecoder().decode(inflateGzip(b));
+}
+// one of the site's own data files, named by its plain .json path; errors name that path, which is the one a
+// link, the manifest and SCHEMA.md give
+async function fetchData(path) {
+  const r = await fetch(path + ".gz");
+  if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
+  return JSON.parse(await gunzipText(await r.arrayBuffer()));
+}
+// a plain JSON file: the site's small top-level files
+async function fetchJson(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  return r.json();
+}
+
 function manifestEntry(doc) {
   const run = doc.run, fp = run.fingerprint;
   return { id: run.id, file: `${run.id}.json`, series_file: run.series_file || null, data_set: run.data_set, families: [...new Set(doc.cells.map((c) => c.family))].sort(),
@@ -191,14 +216,14 @@ async function load() {
     const moved = document.getElementById("vpb-redirects");
     DATA.redirects = moved ? JSON.parse(moved.textContent) : {};
   } else {
-    const [manifest, metrics] = await Promise.all([fetch("data/manifest.json"), fetch("metrics.json")].map(async (p) => (await p).json()));
+    const [manifest, metrics] = await Promise.all([fetchData("data/manifest.json"), fetchJson("metrics.json")]);
     // a site published before the bars moved out of metrics.json has no bars.json
     const bars = await fetch("bars.json").then((r) => (r.ok ? r.json() : null), () => null);
     DATA.runs = manifest.runs;
     DATA.redirects = manifest.redirects || {};
     DATA.metrics = metricDefs(metrics.metrics);
     DATA.bars = defaultBars(bars && bars.bars, metrics.metrics);
-    spec = await (await fetch("fingerprint-fields.json")).json();
+    spec = await fetchJson("fingerprint-fields.json");
   }
   if (spec.schema !== "vpb-fingerprint-fields/4") throw new Error(`unknown fingerprint spec ${spec.schema}`);
   FP.fields = spec.fields;
@@ -214,10 +239,7 @@ function getRun(id) {
   if (!DATA.files.has(id)) {
     const e = entry(id);
     if (!e) return Promise.reject(new Error(`run ${id} is not in the manifest`));
-    const p = fetch(`data/${e.file}`).then((r) => {
-      if (!r.ok) throw new Error(`${e.file}: HTTP ${r.status}`);
-      return r.json();
-    }).then((d) => {
+    const p = fetchData(`data/${e.file}`).then((d) => {
       if (d.schema !== "vpb-result") throw new Error(`${e.file}: unknown schema ${d.schema}`);
       return withReps(d);
     });
@@ -234,10 +256,7 @@ function getSeries(id) {
     const p = getRun(id).then((d) => {
       const name = (d.run && d.run.series_file) || (entry(id) || {}).series_file;
       if (!name || d.cells.some((c) => c.reps.some((r) => r.series && r.series !== true))) return d;
-      return fetch(`data/${name}`).then((r) => {
-        if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
-        return r.json();
-      }).then((s) => {
+      return fetchData(`data/${name}`).then((s) => {
         if (s.schema !== "vpb-series") throw new Error(`${name}: unknown schema ${s.schema}`);
         for (const c of d.cells) for (const r of c.reps) if (r.series === true) r.series = ((s.cells || {})[c.id] || {})[String(r.rep)] || null;
         return d;

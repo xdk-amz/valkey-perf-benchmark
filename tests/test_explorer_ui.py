@@ -439,7 +439,7 @@ def served(tmp_path_factory):
     )["metrics"]
     site.write_site(list(ds.values()), d / "site", metrics)
     (
-        d / "site" / "data" / "ts-gone.json"
+        d / "site" / "data" / f"ts-gone.json{site.GZ}"
     ).unlink()  # a manifest entry whose run file the site does not serve
     srv = ThreadingHTTPServer(
         ("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(d / "site"))

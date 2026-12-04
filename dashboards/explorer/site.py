@@ -1,7 +1,13 @@
 """Write the static site: the template pages, the metric definitions, a manifest of the runs and one data file
 per run, or self-contained pages with all of it inlined (--inline, for a viewer that serves one file with no
-network)."""
+network).
 
+The data files under data/ are written gzipped, as `<name>.json.gz`, and the pages inflate them in the browser
+(common.js, inflate.js): they are all but a few kB of the site, and the Pages artifact and the repo have a size
+limit. The metric definitions and the fingerprint field spec stay plain, being a few kB that other tools read.
+"""
+
+import gzip
 import html
 import json
 import re
@@ -16,6 +22,7 @@ from .fingerprint import SPEC_PATH
 WEB = Path(__file__).resolve().parent / "web"
 ROOT = WEB.parents[2]
 GITHUB_REMOTE = re.compile(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
+GZ = ".gz"
 PAGES = (
     "index.html",
     "compare.html",
@@ -65,26 +72,32 @@ def cell_ids(cells: List[Dict[str, Any]]) -> Dict[str, Dict[str, List[str]]]:
     }
 
 
-def pin() -> Optional[Tuple[str, str]]:
-    """(owner/name, commit) of the VPB checkout this site is built from, or None outside a git checkout."""
+def _git(cwd: Path, *args: str) -> str:
+    try:
+        p = subprocess.run(
+            ["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=10
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return p.stdout.strip() if p.returncode == 0 else ""
 
-    def git(*args):
-        try:
-            p = subprocess.run(
-                ["git", "-C", str(ROOT), *args],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return ""
-        return p.stdout.strip() if p.returncode == 0 else ""
 
-    sha = git("rev-parse", "HEAD")
+def checkout(d: Path) -> Optional[Tuple[Optional[str], str]]:
+    """(owner/name on GitHub or None, commit) of the git checkout d sits in, or None when it is not one."""
+    sha = _git(d, "rev-parse", "HEAD")
     if not re.match(r"^[0-9a-f]{40}$", sha):
         return None
-    m = GITHUB_REMOTE.search(git("remote", "get-url", "origin"))
-    return (m.group(1) if m else "valkey-io/valkey-perf-benchmark"), sha
+    m = GITHUB_REMOTE.search(_git(d, "remote", "get-url", "origin"))
+    return (m.group(1) if m else None), sha
+
+
+def pin() -> Optional[Tuple[str, str]]:
+    """(owner/name, commit) of the VPB checkout this site is built from, or None outside a git checkout."""
+    c = checkout(ROOT)
+    if not c:
+        return None
+    repo, sha = c
+    return (repo or "valkey-io/valkey-perf-benchmark"), sha
 
 
 def _with_footer(page: str) -> str:
@@ -139,6 +152,14 @@ def _inline_page(
             ("\n".join(blobs) + "\n" if i == 0 else "") + f"<script>\n{js}</script>",
         )
     return page
+
+
+def _write_gz(path: Path, text: str) -> Path:
+    """A data file as the site serves it: `<name>.gz`, gzipped at level 9, which the pages inflate in the
+    browser. mtime 0, so the same data rebuilds to the same bytes."""
+    dst = path.with_name(path.name + GZ)
+    dst.write_bytes(gzip.compress(text.encode("utf-8"), 9, mtime=0))
+    return dst
 
 
 def write_site(
@@ -206,18 +227,18 @@ def write_site(
     data = out / "data"
     data.mkdir(exist_ok=True)
     for d in docs:
-        dst = data / f"{d['run']['id']}.json"
+        rid = d["run"]["id"]
         # the reps' series go to their own file, which only the pages' time charts fetch (series_file.py)
         run_doc, series = series_file.split(d)
-        dst.write_text(_json(run_doc) + "\n", encoding="utf-8")
-        written.append(dst)
+        written.append(_write_gz(data / f"{rid}.json", _json(run_doc) + "\n"))
         if series is not None:
-            side = data / series_file.file_name(d["run"]["id"])
-            side.write_text(series_file.text(series), encoding="utf-8")
-            written.append(side)
+            written.append(
+                _write_gz(data / series_file.file_name(rid), series_file.text(series))
+            )
     manifest = {"runs": [manifest_entry(d) for d in docs], "redirects": redirects}
-    (data / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
-    written.append(data / "manifest.json")
+    written.append(
+        _write_gz(data / "manifest.json", json.dumps(manifest, indent=1) + "\n")
+    )
     return written
 
 
@@ -232,6 +253,7 @@ def scan(paths: List[Path], docs: List[Dict[str, Any]] = ()) -> List[str]:
             pass
     out = []
     for p in paths:
-        own = p.parent.name == "data" and p.name != "manifest.json"
+        name = p.name[: -len(GZ)] if p.name.endswith(GZ) else p.name
+        own = p.parent.name == "data" and name != "manifest.json"
         out += idscan.scan(p) if own else idscan.scan(p, declared)
     return out

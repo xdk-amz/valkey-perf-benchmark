@@ -67,6 +67,9 @@ writes `index.html`, `compare.html` and `history.html` with the data, scripts an
 inlined, for a viewer that serves single files with no network. `--metrics`
 names the metric definitions (default `metrics.json` here).
 
+The site's data files are written gzipped, as `data/<name>.json.gz`, and the
+pages inflate them in the browser (`SCHEMA.md`).
+
 ```
 python -m dashboards.explorer check data/ --data-root data/ --metrics metrics.json
 ```
@@ -151,7 +154,7 @@ lowercase, with the date as `YYYY-MM-DD`, for example
 | `site.py` | writes the site, or the inlined pages |
 | `idscan.py` | the identifier scan |
 | `keynames.py` | VPB's own key names, and the `key_names` declarations of keys a config writes itself |
-| `web/` | the pages: `common.js` and `app.css` shared, one script per template |
+| `web/` | the pages: `common.js` and `app.css` shared, one script per template, `inflate.js` for a browser with no `DecompressionStream` |
 
 Tests: `tests/test_explorer.py` and `tests/test_vpb_result.py`; the template
 tests run the pages' own scripts in node through `tests/explorer_harness.js`.

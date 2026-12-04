@@ -311,6 +311,24 @@ the explorer's defaults are `dashboards/explorer/bars.json`,
 <absolute part>, <the absolute part's unit>]}}` (`ops` `[2, 20, "ns per call"]`),
 and the Compare page's bar inputs start from them.
 
+## Published site (`python -m dashboards.explorer build`)
+
+| Path | Holds |
+|---|---|
+| `data/manifest.json.gz` | `{"runs": [<manifest entry>], "redirects": {...}}`: what the pages need to list and pick a run without loading it, and the redirect map. |
+| `data/<run id>.json.gz` | One run, as the repo holds it. |
+| `data/<run id>.series.json.gz` | That run's per-second series, when its reps have any. |
+| `metrics.json`, `bars.json`, `fingerprint-fields.json` | The metric definitions, Compare's default bars and the fingerprint field spec, plain. |
+
+Every file under `data/` is written gzipped (`gzip -9`, no timestamp, so the
+same data rebuilds to the same bytes) and the pages inflate it in the browser
+with `DecompressionStream`, or with `web/inflate.js` where the browser has none
+(Chrome before 80, Firefox before 113, Safari before 16.4). A host that serves
+a `.gz` with `Content-Encoding: gzip` has the browser inflate it on the way in;
+either way the pages read the same file. The repo itself keeps plain JSON. A
+site published before this holds plain `data/*.json` and the scripts that read
+them, so it keeps loading.
+
 ## Rules a file must pass (`python -m dashboards.explorer check`)
 
 - `schema` is `vpb-result`; `run`, each cell and each rep have exactly the

@@ -5,6 +5,7 @@ UUIDs, private or cloud hostnames, e-mail addresses, local home paths, key file 
 and every link must point at a public host on the allowlist.
 """
 
+import gzip
 import hashlib
 import json
 import re
@@ -105,10 +106,17 @@ def declared_key_names(text: str):
         return []
 
 
+def read(path: Path) -> str:
+    """A file's text, inflated when it is gzipped: the site writes its data files as `<name>.json.gz`."""
+    if Path(path).name.endswith(".gz"):
+        return gzip.decompress(Path(path).read_bytes()).decode("utf-8", "replace")
+    return Path(path).read_text(encoding="utf-8", errors="replace")
+
+
 def scan(path: Path, declared=None):
     """Every hit in a file. declared: the key name declarations its tokens may match; by default the file's own
     run.key_names when it is a run file."""
-    text = path.read_text(encoding="utf-8", errors="replace")
+    text = read(path)
     declared = declared_key_names(text) if declared is None else declared
     line = lambda pos: text.count("\n", 0, pos) + 1  # noqa: E731
     for name, rx in PATTERNS.items():

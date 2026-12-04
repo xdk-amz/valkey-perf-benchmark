@@ -11,6 +11,7 @@ import copy
 import gzip
 import hashlib
 import json
+import os
 import re
 import shutil
 import statistics
@@ -55,6 +56,11 @@ def unzip(p, d: Path) -> Path:
     f = d / p.name[: -len(".gz")]
     f.write_text(gzip.open(p, "rt", encoding="utf-8").read())
     return f
+
+
+def site_json(p: Path):
+    """A data file of a built site, named by the plain .json path it is written gzipped under (site.py)."""
+    return json.loads(gzip.decompress(Path(f"{p}.gz").read_bytes()).decode("utf-8"))
 
 
 # ---------- the format ----------
@@ -189,7 +195,7 @@ def test_files_naming_reps_runs_still_check_and_build(tmp_path):
     assert '"runs":' in old.read_text() and '"reps":' not in old.read_text()
     assert cli.main(["check", str(old)]) == 0
     assert cli.main(["build", str(old.parent), "--out", str(tmp_path / "site")]) == 0
-    built = json.loads((tmp_path / "site" / "data" / f"{CI1_ID}.json").read_text())
+    built = site_json(tmp_path / "site" / "data" / f"{CI1_ID}.json")
     assert built["cells"] == load(CI1)["cells"]
 
 
@@ -312,7 +318,7 @@ def test_build_writes_one_data_file_per_run(tmp_path):
         unzip(p, data)
     out = tmp_path / "site"
     assert cli.main(["build", str(data), "--out", str(out)]) == 0
-    manifest = json.loads((out / "data" / "manifest.json").read_text())
+    manifest = site_json(out / "data" / "manifest.json")
     assert sorted(r["id"] for r in manifest["runs"]) == sorted(
         [BASE_ID, PR_ID, CI1_ID, CI9_ID]
     )
@@ -477,7 +483,7 @@ def test_check_fails_on_an_identifier(tmp_path):
 node = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 
 
-def harness(template, query, *files):
+def harness(template, query, *files, env=None):
     out = subprocess.run(
         [
             "node",
@@ -489,6 +495,7 @@ def harness(template, query, *files):
         capture_output=True,
         text=True,
         check=True,
+        env={**os.environ, **(env or {})} if env else None,
     )
     return json.loads(out.stdout)
 
@@ -3037,7 +3044,7 @@ def test_redirects_name_published_runs_and_their_cells(tmp_path):
     (data / "redirects.json").write_text(json.dumps(m))
     out = tmp_path / "site"
     assert cli.main(["build", str(data), "--out", str(out)]) == 0
-    manifest = json.loads((out / "data" / "manifest.json").read_text())
+    manifest = site_json(out / "data" / "manifest.json")
     assert manifest["redirects"] == m["runs"]
 
 
@@ -3456,16 +3463,14 @@ def test_build_and_publish_write_the_series_beside_the_run(tmp_path):
         cli.main(["build", str(tmp_path / "in"), "--out", str(tmp_path / "site")]) == 0
     )
     data = tmp_path / "site" / "data"
-    written = json.loads((data / "ts-site.json").read_text())
-    side = json.loads((data / "ts-site.series.json").read_text())
+    written = site_json(data / "ts-site.json")
+    side = site_json(data / "ts-site.series.json")
     assert written["run"]["series_file"] == "ts-site.series.json"
     assert written["cells"][0]["reps"][0]["series"] is True
     cid = doc["cells"][0]["id"]
     assert side["cells"][cid]["1"]["ops"] == doc["cells"][0]["reps"][0]["series"]["ops"]
     entry = next(
-        r
-        for r in json.loads((data / "manifest.json").read_text())["runs"]
-        if r["id"] == "ts-site"
+        r for r in site_json(data / "manifest.json")["runs"] if r["id"] == "ts-site"
     )
     assert entry["series_file"] == "ts-site.series.json"
     # an inlined page carries the series itself: it fetches nothing
@@ -3479,6 +3484,11 @@ def test_build_and_publish_write_the_series_beside_the_run(tmp_path):
     assert "ts-site.series.json" not in page and '"ops":[50,50' in page.replace(" ", "")
 
     # and a run file read back with its series file publishes as the same two files
+    split = tmp_path / "split"
+    split.mkdir()
+    run_doc, series_doc = series_file.split(doc)
+    (split / "ts-site.json").write_text(json.dumps(run_doc))
+    (split / "ts-site.series.json").write_text(series_file.text(series_doc))
     repo = tmp_path / "repo"
     (repo / "data").mkdir(parents=True)
     subprocess.run(["git", "init", "-q", "-b", "seed", str(repo)], check=True)
@@ -3490,7 +3500,7 @@ def test_build_and_publish_write_the_series_beside_the_run(tmp_path):
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-qm", "data"], check=True)
     out = publish.publish(
-        [data / "ts-site.json"],
+        [split / "ts-site.json"],
         "baseline-mixed-rw-series-2026-12-03",
         repo,
         push=False,
@@ -3504,6 +3514,71 @@ def test_build_and_publish_write_the_series_beside_the_run(tmp_path):
     assert (
         cli.main(["check", str(repo / "data"), "--data-root", str(repo / "data")]) == 0
     )
+
+
+# ---------- the site's data files are gzipped ----------
+def test_the_site_writes_its_data_files_gzipped(tmp_path):
+    """Every file under data/ is written `<name>.json.gz` and nothing plain, which is what the pages fetch and
+    inflate; the small top-level files other tools read stay plain."""
+    doc = with_series(load(CI1), "ts-gz")
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in" / "ts-gz.json").write_text(json.dumps(doc))
+    out = tmp_path / "site"
+    assert cli.main(["build", str(tmp_path / "in"), "--out", str(out)]) == 0
+    assert sorted(p.name for p in (out / "data").iterdir()) == [
+        "manifest.json.gz",
+        "ts-gz.json.gz",
+        "ts-gz.series.json.gz",
+    ]
+    assert site_json(out / "data" / "ts-gz.json")["run"]["id"] == "ts-gz"
+    assert site_json(out / "data" / "manifest.json")["runs"][0]["id"] == "ts-gz"
+    assert (out / "metrics.json").is_file() and (
+        out / "fingerprint-fields.json"
+    ).is_file()
+    # gzip at level 9 with no timestamp: the same data rebuilds byte for byte
+    again = tmp_path / "again"
+    assert cli.main(["build", str(tmp_path / "in"), "--out", str(again)]) == 0
+    assert (again / "data" / "ts-gz.json.gz").read_bytes() == (
+        out / "data" / "ts-gz.json.gz"
+    ).read_bytes()
+    # and the identifier scan reads a gzipped file as its text
+    leaky = tmp_path / "leak"
+    leaky.mkdir()
+    (leaky / "x.json.gz").write_bytes(gzip.compress(b'{"a": "i-0123456789abcdef0"}'))
+    assert [h.rsplit(": ", 1)[1] for h in idscan.scan(leaky / "x.json.gz")] == [
+        "i-0123456789abcdef0"
+    ]
+
+
+@node
+@pytest.mark.parametrize("inflate", ["browser", "inflate.js"])
+def test_a_page_inflates_the_sites_gzipped_data_files(tmp_path, inflate):
+    """A page reads a gzipped data file with the browser's DecompressionStream, or with inflate.js where the
+    browser has none; bytes a host already inflated read as the JSON they are."""
+    doc = with_series(load(CI1), "ts-inflate")
+    run_doc, series_doc = series_file.split(doc)
+    f = tmp_path / "ts-inflate.json"
+    f.write_text(json.dumps(run_doc))
+    side = tmp_path / "ts-inflate.series.json"
+    side.write_text(series_file.text(series_doc))
+    env = {"HARNESS_NO_DECOMPRESSION": "1"} if inflate == "inflate.js" else {}
+    got = harness(
+        "eval:cells",
+        {
+            "has": "typeof DecompressionStream === 'function'",
+            # the fetched file is gzipped, as the site writes it
+            "fetched": "getSeries('ts-inflate').then((d) => [seriesIds([d.cells[0]]), cellLine(d.cells[0], 'ops').med])",
+            # a host that sends Content-Encoding: gzip has the browser inflate it: the bytes are the JSON
+            "plain": "gunzipText(new TextEncoder().encode('{\"a\":1}'))",
+        },
+        f,
+        side,
+        env=env,
+    )
+    assert got["has"] == (inflate == "browser")
+    assert got["fetched"][0] == ["ops"]
+    assert got["fetched"][1] == [[-2, 50], [-1, 50], [0, 100], [1, 200], [2, 300]]
+    assert got["plain"] == '{"a":1}'
 
 
 @node
