@@ -490,7 +490,7 @@ function stats(vs) {
 const CV_TEXT = "CV: coefficient of variation = std dev / mean \u00d7 100";
 
 // The view of one cell: per metric the reps of one session (want, else the cell's first) and their summary, the
-// shape the panels and verdicts read, plus every session's summary and, when there are several, the pooled one.
+// shape the panels and comparisons read, plus every session's summary and, when there are several, the pooled one.
 // A metric with no reps keeps the run file's stored summary.
 function cellView(cell, want) {
   const sessions = cellSessions(cell);

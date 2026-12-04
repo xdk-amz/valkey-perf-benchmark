@@ -45,7 +45,7 @@
    "pages": ["Single run", "Compare", "History", "Cells over time", "Scenarios"]
   },
   "Metric Tabs": {
-   "purpose": "Picks the metric every chart, table and verdict on the page shows.",
+   "purpose": "Picks the metric every chart, table and comparison on the page shows.",
    "fields": "none (the tab is in the address, m=)",
    "format": "TPS, p50, p99, memory per key (B); one Tab stop, arrows move",
    "hidden": "Cells over time and Scenarios have no tabs: they draw every series",
@@ -555,17 +555,17 @@
    "hidden": "with Build Lines",
    "pages": ["Compare"]
   },
-  "Verdict Totals": {
+  "Comparison Totals": {
    "purpose": "How the cells on both series came out, in one row.",
    "fields": "cells[].metrics.<metric>, cells[].reps[], run.order",
    "format": "the total table, or the note that A and B share no cell",
    "hidden": "never",
    "pages": ["Compare"]
   },
-  "Verdict Totals Table": {
+  "Comparison Totals Table": {
    "purpose": "Worse, Within bar and Better over every cell both series have.",
    "fields": "cells[].metrics.<metric>, cells[].reps[]",
-   "format": "a column per verdict, Worse | Within bar | Better, with Invalid and Noisy only when some cell is one of them; one Total row",
+   "format": "a column per outcome, Worse | Within bar | Better, with Invalid and Noisy only when some cell is one of them; one Total row",
    "hidden": "a comparison with no shared cell shows the note instead",
    "pages": ["Compare"]
   },
@@ -586,7 +586,7 @@
   "Compare Panel": {
    "purpose": "One command's cells as B against A, so a change reads against the bar.",
    "fields": "cells[].metrics.<metric>, cells[].reps[]",
-   "format": "the command's written name as the caption, a row per shape with its % change, its absolute change, the bar band, its pairs as dots and its verdict's colour; the two cells' config folds under it (data-ui-of=\"<panel title>\")",
+   "format": "the command's written name as the caption, a row per shape with its % change, its absolute change, the bar band, its pairs as dots and its outcome's colour; the two cells' config folds under it (data-ui-of=\"<panel title>\")",
    "hidden": "a command with no cell on both series is not drawn",
    "pages": ["Compare"]
   },
@@ -626,21 +626,21 @@
    "pages": ["Compare"]
   },
   "Compare Cell View": {
-   "purpose": "One matched cell in full: the two sides' numbers and verdict, or the two cells over time.",
+   "purpose": "One matched cell in full: the two sides' numbers and comparison, or the two cells over time.",
    "fields": "cells[] of both sides, run {id, build, configs, reproduce}",
    "format": "with per-second series: Back, the title, a chip a side, the series sidebar, a card a side and a chart per series; without: Back, the title, the cell's facts, the comparison table, the pairs fold, then each side's reps and rerun",
    "hidden": "only while a cell is open (cell= in the address)",
    "pages": ["Compare"]
   },
   "Cell Comparison Table": {
-   "purpose": "The cell's two medians, their change and the verdict.",
+   "purpose": "The cell's two medians, their change and the comparison.",
    "fields": "cells[].metrics.<metric>, cells[].reps[]",
-   "format": "the metric's name | A | B | Change | Absolute | Pairs | Verdict, one median row; \"not on A\" where a side lacks the cell",
+   "format": "the metric's name | A | B | Change | Absolute | Pairs | Comparison, one median row; \"not on A\" where a side lacks the cell",
    "hidden": "a cell charted over time shows the charts instead",
    "pages": ["Compare"]
   },
   "Pairs Fold": {
-   "purpose": "Each pair of reps the verdict was taken over.",
+   "purpose": "Each pair of reps the comparison was taken over.",
    "fields": "cells[].reps[] {pair, <metric>}",
    "format": "\"Pairs (7)\", opening to Pair | A | B | Change; open already at 12 pairs or fewer",
    "hidden": "a cell judged without pairs has none",

@@ -69,7 +69,7 @@ const COMPARE = `(async () => {
     const counts = { worse: 0, within: 0, better: 0, invalid: 0, noisy: 0, notOnBoth: 0 };
     for (const c of cells.values()) {
       if (!(c.a && c.b)) { counts.notOnBoth++; continue; }
-      counts[verdict(c, m).status]++;
+      counts[comparison(c, m).status]++;
     }
     const setups = setupsOf(docs);
     const p = setups.find((x) => x.a && x.b) || setups[0];
@@ -80,7 +80,7 @@ const COMPARE = `(async () => {
       roundTrip: JSON.stringify(back) === JSON.stringify(S), runs: [docs.a.length, docs.b.length],
       setups: setups.map((x) => [x.a && x.a.run.id, x.b && x.b.run.id]),
       rows: [...new Set(both.map((c) => c.row))].sort(),
-      verdicts: Object.fromEntries(both.map((c) => [c.ca.id + (c.row.includes("io-threads") ? " " + c.row : ""), verdict(c, m).status])),
+      comparisons: Object.fromEntries(both.map((c) => [c.ca.id + (c.row.includes("io-threads") ? " " + c.row : ""), comparison(c, m).status])),
       notes: said, pooled: pooledSides(), panelRows: [...new Set(both.map((c) => c.row + " | " + c.shape))].length, matched: both.length,
       diff: fa && fb ? fingerprintDiff(fa, fb, ["repository", "commit", "build_version", "build_binary_sha256"]) : null };
   }

@@ -405,7 +405,7 @@ function judge(ra, rb, m, bothA = false) {
   const delta = perCall ? (a, b) => 1e9 / b - 1e9 / a : (a, b) => b - a;
   const am = new Map(ra.reps.filter(ok).filter((x) => x.p).map((x) => [x.p, x.v]));
   const pairs = rb.reps.filter(ok).filter((x) => x.p && am.has(x.p)).map((x) => ({ p: x.p, a: am.get(x.p), b: x.v }));
-  // a verdict needs MIN_REPS pairs, or without pairs MIN_REPS valid reps a side; with fewer the change is shown
+  // a comparison needs MIN_REPS pairs, or without pairs MIN_REPS valid reps a side; with fewer the change is shown
   // but the cell is "invalid", never "within bar"
   let pct, dabs, ref, agree, how, ratios, enough;
   if (pairs.length) {
@@ -437,7 +437,7 @@ function judge(ra, rb, m, bothA = false) {
     band = [Math.max(0.01, Math.min(1 - relBar / 100, 1 - absBar / ref)), Math.max(1 + relBar / 100, 1 + absBar / ref)];
   }
   return { status: !enough ? "invalid" : flag ? (worse ? "worse" : "better") : "within", pct, dabs, pairs, ratios, band, how, a: ra.value, b: rb.value, na: ra.n, nb: rb.n,
-    why: enough ? null : `too few reps to judge: ${how}, a verdict needs ${MIN_REPS} pairs or ${MIN_REPS} reps a side` };
+    why: enough ? null : `too few reps to judge: ${how}, a comparison needs ${MIN_REPS} pairs or ${MIN_REPS} reps a side` };
 }
 const MIN_REPS = 5;
 // a judged cell, or an invalid one with too few reps to judge: both have a change to draw
@@ -449,7 +449,7 @@ const cellMetric = (c, m) => (m === "server_ops" && !(c.a.server_ops && c.b.serv
 // rep between two A reps counts. With more groups, or no recorded order, every neighbouring-A pair counts.
 const abaRounds = (d) => (d && d.run.order && d.run.order.scheme === "aba" ? d.run.order.rounds : null);
 const bothASides = (c) => abaRounds(c.da) === 1 && abaRounds(c.db) === 1;
-const verdict = (c, m) => { const mm = cellMetric(c, m); return { ...judge(c.a[mm], c.b[mm], mm, bothASides(c)), metric: mm }; };
+const comparison = (c, m) => { const mm = cellMetric(c, m); return { ...judge(c.a[mm], c.b[mm], mm, bothASides(c)), metric: mm }; };
 
 // ---------- formatting ----------
 const pctText = (v) => `${v >= 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(1)}%`;
@@ -562,7 +562,7 @@ function panelConfig(rows) {
 
 const onBoth = (c) => c.a && c.b;
 function panels(cells, m) {
-  const cs = [...cells.values()].filter(onBoth).map((c) => ({ c, j: verdict(c, m) }));
+  const cs = [...cells.values()].filter(onBoth).map((c) => ({ c, j: comparison(c, m) }));
   const names = [...new Set(cs.map((x) => x.c.row))].sort(panelOrder);
   const shapes = [...new Set(cs.map((x) => x.c.shape))].sort(panelShapeOrder);
   const figs = names.map((name) => {
@@ -577,7 +577,7 @@ function panels(cells, m) {
       h("span", { class: "sw worse" }), "Worse",
       h("span", { class: "sw inside" }), "Within bar",
       h("span", { class: "sw better" }), "Better",
-      [...cells.values()].some((c) => onBoth(c) && verdict(c, m).status === "invalid") ? [h("span", { class: "sw invalid" }), `Invalid (no measurement, or under ${MIN_REPS} pairs)`] : null,
+      [...cells.values()].some((c) => onBoth(c) && comparison(c, m).status === "invalid") ? [h("span", { class: "sw invalid" }), `Invalid (no measurement, or under ${MIN_REPS} pairs)`] : null,
       h("span", { class: "sw cband" }), `bar: ${rel}% and ${abs} ${unit}`,
       h("span", { class: "sw whisker" }), "min to max",
       h("span", { class: "sw sdband" }), "\u00b11 std dev",
@@ -589,13 +589,13 @@ function panels(cells, m) {
 // (and Invalid, when a cell on both lacks the metric on a side or has too few reps to judge)
 function tally(cells, m) {
   const both = [...cells.values()].filter(onBoth);
-  if (!both.length) return h("section", { class: "block", id: "tally", "data-ui": "Verdict Totals" },
+  if (!both.length) return h("section", { class: "block", id: "tally", "data-ui": "Comparison Totals" },
     h("p", { class: "empty", "data-ui": "Empty Note" }, "A and B have no cell in common, so there is nothing to judge. The cells each one has are listed below."));
-  const js = both.map((c) => verdict(c, m));
+  const js = both.map((c) => comparison(c, m));
   const t = Object.fromEntries(Object.keys(STATUS_TEXT).map((s) => [s, js.filter((j) => j.status === s).length]));
   const cols = [["worse", "Worse"], ["within", "Within bar"], ["better", "Better"], ...(t.invalid ? [["invalid", "Invalid"]] : []), ...(t.noisy ? [["noisy", "Noisy"]] : [])];
-  return h("section", { class: "block", id: "tally", "data-ui": "Verdict Totals" },
-    h("table", { class: "coverage tally", "data-ui": "Verdict Totals Table" },
+  return h("section", { class: "block", id: "tally", "data-ui": "Comparison Totals" },
+    h("table", { class: "coverage tally", "data-ui": "Comparison Totals Table" },
       h("thead", {}, h("tr", {}, h("td", {}), cols.map(([, x]) => h("th", { scope: "col", class: "num" }, x)))),
       h("tbody", {}, h("tr", { class: "total" }, h("th", { scope: "row" }, "Total"), cols.map(([s]) => h("td", { class: `num v-${s}` }, t[s]))))));
 }
@@ -701,7 +701,7 @@ function header(setups) {
 const cellAt = (cells, hash) => [...cells.values()].find((c) => c.hash === hash) || [...cells.values()].find((c) => c.was === hash);
 // A cell opens as the Cells over time view of the two cells the comparison matched, A and B both checked: the same
 // charts and the same off= and hide= state that page has. A cell whose runs carry no per-second series has no line
-// to draw, so it keeps the reps and verdict tables below.
+// to draw, so it keeps the reps and comparison tables below.
 function renderCell(m, cell) {
   const back = h("button", { type: "button", class: "back", "data-ui": "Back Button", onclick: () => { S.cell = ""; commit(); } }, "\u2190 Back to the comparison");
   if (!cell) return [back, h("p", { "data-ui": "Empty Note" }, "This cell is not in the selected series.")];
@@ -760,7 +760,7 @@ function renderCellReps(m, cell, back) {
       ["Scenario", any.family], ["A", seriesLabel(S.a)], ["B", seriesLabel(S.b)], ["Command sent", any.command_line || "not recorded"],
     ].map(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))])),
     h("div", { class: "scroll" }, h("table", { "data-ui": "Cell Comparison Table" },
-      h("thead", {}, h("tr", {}, [mm === m ? mlabel(m) : "Client throughput (ops/s)", "A", "B", "Change", "Absolute", "Pairs", "Verdict"].map((x, i) => h("th", { scope: "col", class: i && i < 5 ? "num" : "" }, x)))),
+      h("thead", {}, h("tr", {}, [mm === m ? mlabel(m) : "Client throughput (ops/s)", "A", "B", "Change", "Absolute", "Pairs", "Comparison"].map((x, i) => h("th", { scope: "col", class: i && i < 5 ? "num" : "" }, x)))),
       h("tbody", {}, h("tr", {}, h("th", { scope: "row" }, "median"),
         h("td", { class: "num" }, cell.a && cell.a[mm] ? exact(cell.a[mm].value, unit) : "not on A"),
         h("td", { class: "num" }, cell.b && cell.b[mm] ? exact(cell.b[mm].value, unit) : "not on B"),

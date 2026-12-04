@@ -720,7 +720,7 @@ def test_scenarios_links_round_trip_and_a_single_source_link_reads_as_src0(tmp_p
 
 
 @node
-def test_compare_reproduces_the_4959_verdicts():
+def test_compare_reproduces_the_4959_comparisons():
     q = {"default": "", "plain": series(BASE_ID, "none", PR_ID, "none")}
     for m in TTL + EXPIRED:
         q[m] = series(PR_ID, "none", PR_ID, m)
@@ -762,7 +762,7 @@ def test_compare_reproduces_the_4959_verdicts():
 
 
 @node
-def test_compare_bar_is_part_of_the_verdict():
+def test_compare_bar_is_part_of_the_comparison():
     c = harness(
         "compare", {"wide": series(BASE_ID, "none", PR_ID, "none", (5, 50))}, BASE, PR
     )["wide"]
@@ -941,14 +941,14 @@ def test_each_metric_judges_in_its_own_direction(tmp_path):
 
 @node
 def test_the_definitions_operator_sets_which_way_is_better(tmp_path):
-    """The verdict follows the metric's operator: flip `ops` to "<" and B's higher throughput reads as Worse."""
+    """The comparison follows the metric's operator: flip `ops` to "<" and B's higher throughput reads as Worse."""
     a = scaled(load(CI1), "a-run", {})
     b = scaled(load(CI1), "b-run", {"ops": 2})
     files = write(tmp_path, a, b)
     statuses = (
         "(async () => { S = parseHash('#a=a-run&b=b-run&m=tps');"
         " const st = await compareState();"
-        " return [...new Set([...st.cells.values()].filter((c) => c.a && c.b).map((c) => verdict(c, st.m).status))]; })()"
+        " return [...new Set([...st.cells.values()].filter((c) => c.a && c.b).map((c) => comparison(c, st.m).status))]; })()"
     )
     got = harness(
         "eval:compare",
@@ -987,8 +987,8 @@ def test_a_cell_no_rep_measured_is_invalid(tmp_path):
         {
             "j": "(async () => { S = parseHash('#a=a-run&b=b-run&m=tps');"
             " const st = await compareState();"
-            " const c = [...st.cells.values()].find((x) => verdict(x, st.m).status === 'invalid');"
-            " const j = verdict(c, st.m); return [STATUS_TEXT[j.status], j.why, j.pct == null]; })()"
+            " const c = [...st.cells.values()].find((x) => comparison(x, st.m).status === 'invalid');"
+            " const j = comparison(c, st.m); return [STATUS_TEXT[j.status], j.why, j.pct == null]; })()"
         },
         *files,
     )["j"]
@@ -1288,8 +1288,8 @@ def test_compare_a_build_takes_every_run_file_and_pairs_each_setup(tmp_path):
         0,
     )
     # a cell is one row per setup, never averaged across io-threads
-    assert {v for k, v in g["verdicts"].items() if "io-threads 1" in k} == {"better"}
-    assert {v for k, v in g["verdicts"].items() if "io-threads 9" in k} == {"worse"}
+    assert {v for k, v in g["comparisons"].items() if "io-threads 1" in k} == {"better"}
+    assert {v for k, v in g["comparisons"].items() if "io-threads 9" in k} == {"worse"}
     assert "get · pipeline 1 · io-threads 9" in g["rows"]
     assert got["files"]["runs"] == [1, 1] and got["files"]["counts"]["better"] == 12
 
@@ -2613,7 +2613,7 @@ def test_a_change_on_too_few_reps_is_never_a_pass(tmp_path):
         "eval:compare",
         {
             "j": "(async () => { S = parseHash('#a=a3&b=b3'); const st = await compareState();"
-            " const c = [...st.cells.values()][0]; const j = verdict(c, st.m);"
+            " const c = [...st.cells.values()][0]; const j = comparison(c, st.m);"
             " return [j.status, Math.round(j.pct), j.why, STATUS_TEXT[j.status], compared(j)]; })()"
         },
         *files,
@@ -2808,11 +2808,11 @@ def test_aba_reps_are_judged_by_the_lineage_rule(tmp_path):
         "eval:compare",
         {
             "j": "(async () => { S = parseHash('#a=abc-b&b=abc-a'); const st = await compareState();"
-            " const j = verdict([...st.cells.values()][0], st.m); return [j.status, j.aba.pairs, j.how]; })()",
+            " const j = comparison([...st.cells.values()][0], st.m); return [j.status, j.aba.pairs, j.how]; })()",
             "g": "(async () => { S = parseHash('#a=abg-b&b=abg-a'); const st = await compareState();"
-            " const j = verdict([...st.cells.values()][0], st.m); return [j.status, j.aba.pairs, j.how]; })()",
+            " const j = comparison([...st.cells.values()][0], st.m); return [j.status, j.aba.pairs, j.how]; })()",
             "k": "(async () => { S = parseHash('#a=aba2-a&b=aba2-b'); const st = await compareState();"
-            " const c = [...st.cells.values()][0]; const j = verdict(c, st.m);"
+            " const c = [...st.cells.values()][0]; const j = comparison(c, st.m);"
             " return [c.a.ops.session, j.aba.pairs, Math.round(j.pct)]; })()",
         },
         *files,
@@ -2825,7 +2825,7 @@ def test_aba_reps_are_judged_by_the_lineage_rule(tmp_path):
 @node
 def test_only_the_a_to_a_spread_makes_a_cell_noisy(tmp_path):
     ci = load(CI1)
-    # A steady, B jumping 11% between its own reps: judged by its delta (+10%), its own spread no verdict
+    # A steady, B jumping 11% between its own reps: judged by its delta (+10%), its own spread no outcome
     aj = aba_pair(ci, "abj-a", "A", [("", [1e6, 1e6, 1e6, 1e6], 0)])
     bj = aba_pair(ci, "abj-b", "B", [("", [1.10e6, 0.99e6, 1.10e6], 0)], sha="d" * 40)
     # the same jumps with the median delta inside the bar: within the bar, not noisy
@@ -2857,7 +2857,7 @@ def test_only_the_a_to_a_spread_makes_a_cell_noisy(tmp_path):
         "eval:compare",
         {
             n: "(async () => { S = parseHash('%s'); const st = await compareState();"
-            " const j = verdict([...st.cells.values()][0], st.m);"
+            " const j = comparison([...st.cells.values()][0], st.m);"
             " return [j.status, Math.round(j.pct), j.aba.b_spread_pct, j.why]; })()" % h
             for n, h in (
                 ("jumps", "#a=abj-a&b=abj-b"),
