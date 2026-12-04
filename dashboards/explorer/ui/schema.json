@@ -129,10 +129,17 @@
    "pages": ["Single run", "Compare"]
   },
   "Cells Counted": {
-   "purpose": "How much of the comparison's benchmark set it compared, and any host shape left out of it.",
-   "fields": "cells[].id, cells[].reps[], run.fingerprint.server.instance_type",
+   "purpose": "How much of the node's benchmark set the comparison compared, and any host shape left out of it.",
+   "fields": "cells[].id, cells[].reps[], run.data_set, run.fingerprint.server.instance_type",
    "format": "\"71 of 94 cells compared\", with \". A also ran on r7gd.4xlarge, which the other side did not.\" after it when a shape is left out",
    "hidden": "never",
+   "pages": ["Compare"]
+  },
+  "Benchmark Set": {
+   "purpose": "Which set the count above is of: the data set the node was first measured in, and how many cells read on both sides fall outside it.",
+   "fields": "run.data_set, run.started, cells[].id",
+   "format": "\"The benchmark set is B's 36 cells of the data set lineage-..., the one it was first measured in; 26 more cells read on both sides are outside it and are compared below.\"",
+   "hidden": "when neither side has a run of the shape",
    "pages": ["Compare"]
   },
   "Compare Shape": {

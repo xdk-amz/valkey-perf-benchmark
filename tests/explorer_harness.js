@@ -81,12 +81,14 @@ const COMPARE = `(async () => {
       setups: setups.map((x) => [x.a && x.a.run.id, x.b && x.b.run.id]),
       rows: [...new Set(both.map((c) => c.row))].sort(),
       comparisons: Object.fromEntries(both.map((c) => [c.ca.id + (c.row.includes("io-threads") ? " " + c.row : ""), comparison(c, m).status])),
-      notes: said, shapes: groups.map((g) => g.label), counted: countedOf(groups), leftOut: leftOut(groups, docs),
-      countedPer: groups.map((g) => countedOf([g])), countedText: countedText(groups, leftOut(groups, docs)), items: compareItems().map((i) => [JSON.parse(i.value).r, i.hint]),
+      notes: said, shapes: groups.map((g) => g.label), counted: countedOf(groups, m), leftOut: leftOut(groups, docs),
+      countedPer: groups.map((g) => countedOf([g], m)), countedText: countedText(groups, leftOut(groups, docs), m),
+      benchSets: groups.map((g) => { const x = benchSetOf(g); return x && [x.side, x.set, x.ids.size]; }), items: compareItems().map((i) => [JSON.parse(i.value).r, i.hint]),
       readings: Object.fromEntries(both.map((c) => [c.ca.id, [c.da.run.id, c.db.run.id]])),
       panelRows: [...new Set(both.map((c) => c.row + " | " + c.shape))].length, matched: both.length,
       rules: both.map((c) => comparison(c, m).how || "").reduce((o, h) => { const k = h.startsWith("ABA") ? "ABA"
-        : h.includes("pairs") ? "paired reps" : "unpaired medians"; o[k] = (o[k] || 0) + 1; return o; }, {}),
+        : h.startsWith("medians") ? "medians" : h.includes("pairs") ? "paired reps" : "unpaired medians";
+        o[k] = (o[k] || 0) + 1; return o; }, {}),
       diff: fa && fb ? fingerprintDiff(fa, fb, ["repository", "commit", "build_version", "build_binary_sha256"]) : null };
   }
   return JSON.stringify(out);

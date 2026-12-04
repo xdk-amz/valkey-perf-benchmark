@@ -2981,6 +2981,114 @@ def test_only_the_a_to_a_spread_makes_a_cell_noisy(tmp_path):
     assert one["spread"][3] == "noisy: A-to-A spread 6% (above 5%); B-to-B spread 0%"
 
 
+@node
+def test_cross_cell_matches_the_lineage_rule_on_its_own_cases():
+    """The medians rule the explorer ports, on the inputs the lineage tooling's own rule was run over: the two
+    read a cell alike. "noisy" is not among its outcomes -- only an A-to-A spread makes a cell noisy, and a
+    cell measured once a side has none, its reps' spread widening the bar instead (the "a spread 6%" cases).
+    """
+    cases = json.loads((FIX / "cross-cell-cases.json").read_text())["cases"]
+    q = {
+        str(i): f"crossCell({json.dumps(c['a'])}, {json.dumps(c['b'])}, {{ pct: 2 }})"
+        for i, c in enumerate(cases)
+    }
+    got = harness("eval:compare", q, CI1)
+    # the tooling's outcome words, for a metric a higher value is better on
+    was = {"better": "faster", "worse": "slower", "within bar": "tie", "invalid": "missing"}  # fmt: skip
+    for i, c in enumerate(cases):
+        g, want = got[str(i)], c["want"]
+        assert g["class"] == was[want["outcome"]], c["name"]
+        assert g["pairs"] == want["reps"], c["name"]
+        if want["outcome"] == "invalid":
+            continue
+        for mine, theirs in (("change_pct", "delta_pct"), ("bar_pct", "bar_pct"), ("gap", "abs_bar")):  # fmt: skip
+            assert abs(g[mine] - want[theirs]) < 1e-4, (c["name"], mine, g[mine], want[theirs])  # fmt: skip
+
+
+@node
+def test_a_cell_read_in_a_sitting_of_each_sides_own_is_judged_by_the_medians_rule(tmp_path):  # fmt: skip
+    """A stored baseline against a reading made another day: 3 reps a side, no sitting that read the cell on
+    both, so the medians rule judges it and the cell gets an outcome instead of reading Invalid.
+    """
+    ci = load(CI1)
+    s1, s2 = "s20261202t210133z-d13d", "s20261203t195230z-b1eb"
+    pairs = {}
+    # a build pair of its own per case, so each one is its own comparison
+    for n, (name, a_reps, b_reps) in enumerate(
+        (
+            ("better", [1e6, 1e6, 1e6], [1.1e6, 1.1e6, 1.1e6]),
+            ("worse", [1e6, 1e6, 1e6], [0.9e6, 0.9e6, 0.9e6]),
+            ("within", [1e6, 1e6, 1e6], [1.01e6, 1.01e6, 1.01e6]),
+            # A's own reps 6% apart: the bar widens to 6%, which B's +4% does not pass. Not noisy: the cell has no
+            # A-to-A spread, the two builds never having run interleaved.
+            ("spread", [0.97e6, 1e6, 1.03e6], [1.04e6, 1.04e6, 1.04e6]),
+            ("one rep", [1e6, 1e6, 1e6], [1.1e6]),
+        )
+    ):
+        tag = name.replace(" ", "")
+        pairs[name] = (
+            aba_pair(ci, f"{tag}-a", "A", [("", a_reps, 0)], sha=f"{n}a" * 20, sitting=s1),  # fmt: skip
+            aba_pair(ci, f"{tag}-b", "B", [("", b_reps, 30)], sha=f"{n}b" * 20, sitting=s2),  # fmt: skip
+        )
+    files = write(tmp_path, *[d for ab in pairs.values() for d in ab])
+    q = {n: f"#a={a['run']['id']}&b={b['run']['id']}" for n, (a, b) in pairs.items()}
+    got = harness("compare", q, *files)
+    for name, status in (("better", "better"), ("worse", "worse"), ("within", "within"), ("spread", "within"), ("one rep", "invalid")):  # fmt: skip
+        assert got[name]["counts"][status] == 12, (name, got[name]["counts"])
+        assert got[name]["counts"]["noisy"] == 0, name
+        assert got[name]["rules"] == {"medians": 12}, name
+    one = harness(
+        "eval:compare",
+        {
+            n: "(async () => { S = parseHash('%s'); const st = await compareState();"
+            " const j = comparison([...st.cells.values()][0], st.m);"
+            " return [j.status, j.how, j.why, j.cross && [j.cross.bar_pct, j.cross.change_pct]]; })()"
+            % h
+            for n, h in (("spread", q["spread"]), ("one rep", q["one rep"]))
+        },
+        *files,
+    )
+    assert one["spread"][0] == "within" and one["spread"][3] == [6, 4]
+    assert one["spread"][1] == "medians of 3 and 3 reps, A rep spread 6.0%, bar 6.0%"
+    assert one["spread"][2] is None
+    assert one["one rep"][0] == "invalid" and one["one rep"][3] is None
+    assert one["one rep"][2] == (
+        "too few reps to judge: 3 and 1 reps, the medians rule needs 2 a side"
+    )
+
+
+def cut(doc, keep):
+    """A copy of a run holding only its first `keep` cells, as a screen holds a pruned set of a matrix."""
+    d = copy.deepcopy(doc)
+    d["cells"] = d["cells"][:keep]
+    return schema.finish(d)
+
+
+@node
+def test_the_header_counts_the_nodes_own_benchmark_set(tmp_path):
+    """M is the node's benchmark set: the cells B measured in the data set it was first measured in, its own
+    screen, not the cells of the parent's 12-cell certification nor the ones B later read as another node's
+    stored baseline. Those extra cells are still compared, and counted in the totals.
+    """
+    ci = load(CI1)
+    repo, sha = ci["run"]["build"]["repo"], ci["run"]["build"]["sha"]
+    other, third = OTHER, "lineage-x-003-screen-2026-12-04"
+    docs = [
+        in_session(ci, "p-cert", CERTIFY_SET, "s20261202t210133z-d13d"),
+        cut(in_session(ci, "p-screen", SCREEN_SET, "s20261203t195230z-b1eb"), 4),
+        cut(in_session(ci, "n-screen", SCREEN_SET, "s20261203t195230z-b1eb", sha=other, factor=1.5), 4),  # fmt: skip
+        # B again, a day later, as the stored baseline of another node's screen: 12 cells, none of its own set
+        later(in_session(ci, "n-base", third, "s20261204t090000z-aa01", sha=other, factor=1.5), minutes=1440),  # fmt: skip
+    ]
+    q = {"pair": f"#a={repo}%40{sha}&af=continuous&b={repo}%40{other}&bf=continuous"}
+    got = harness("compare", q, *write(tmp_path, *docs))["pair"]
+    assert got["benchSets"] == [["b", SCREEN_SET, 4]]
+    assert got["counted"] == [4, 4] and got["countedText"] == "4 of 4 cells compared"
+    # every cell is still compared: the 4 of the set and the 8 B read only as a baseline
+    assert got["matched"] == 12 and got["counts"]["better"] == 12
+    assert got["rules"] == {"medians": 8, "unpaired medians": 4}
+
+
 # ---------- a build's runs folded, and the host shape that splits them ----------
 def on_shape(doc, run_id, instance_type, sha=None, factor=1.0):
     """A copy of a run made on another host shape: the server's and the client's instance type."""
@@ -3069,10 +3177,11 @@ def test_the_build_picker_lists_one_entry_for_a_build_of_three_runs(tmp_path):
 
 
 @node
-def test_a_cell_the_two_builds_were_never_measured_together_at_is_invalid(tmp_path):
-    """The two readings are compared only when one sitting of the harness read the cell on both sides. With
-    none, each side falls back to its own latest valid reading, and the medians rule judges those unpaired: a
-    pair id pairs reps within a sitting, since one sitting numbers its groups from 1 as the next one does.
+def test_a_cell_the_two_builds_were_never_measured_together_at_reads_the_medians(tmp_path):  # fmt: skip
+    """The ABA rule judges a cell only when one sitting of the harness read it on both sides. With none, each
+    side falls back to its own latest valid reading and the medians rule judges those unpaired, from 3 reps a
+    side: a pair id pairs reps within a sitting, since one sitting numbers its groups from 1 as the next one
+    does, so the cell is judged and not Invalid.
     """
     ci = load(CI1)
     s1, s2 = "s20261203t195230z-b1eb", "s20261204t031201z-f18f"
@@ -3082,9 +3191,10 @@ def test_a_cell_the_two_builds_were_never_measured_together_at_is_invalid(tmp_pa
     keys = "#a=valkey-io%2Fvalkey%40" + "1" * 40 + "&af=continuous"
     keys += "&b=valkey-io%2Fvalkey%40" + "2" * 40 + "&bf=continuous"
     g = harness("compare", {"x": keys}, *write(tmp_path, a, b))["x"]
-    assert g["rules"] == {"unpaired medians": 12}
-    # 12 cells in the benchmark set, read on both sides, and none of them judged
-    assert g["counted"] == [12, 12] and g["counts"]["invalid"] == 12
+    assert g["rules"] == {"medians": 12}
+    # 12 cells in the benchmark set, read on both sides, and every one of them judged
+    assert g["counted"] == [12, 12] and g["counts"]["better"] == 12
+    assert g["counts"]["invalid"] == 0 and g["counts"]["noisy"] == 0
     one = harness(
         "eval:compare",
         {
@@ -3094,8 +3204,8 @@ def test_a_cell_the_two_builds_were_never_measured_together_at_is_invalid(tmp_pa
         },
         *write(tmp_path, a, b),
     )["j"]
-    assert one[0] == "invalid" and "unpaired reps" in one[1]
-    assert "needs 5 pairs" in one[2] and one[3] == 30  # the change is still shown
+    assert one[0] == "better" and one[1] == "medians of 4 and 3 reps, A rep spread 0.0%, bar 2.0%"  # fmt: skip
+    assert one[2] is None and one[3] == 30
 
 
 # ---------- variants of a config (base) ----------

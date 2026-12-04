@@ -136,11 +136,27 @@ counts it once, however many runs read it.
 
 Which rule judges the two readings follows from that. Two readings of one
 sitting with the pair ids and times of `--order aba` are judged by the ABA rule
-as before. Any other pair is judged by the medians rule, and unpaired: a pair id
-pairs reps within a sitting, since one sitting numbers its groups from 1 just as
-the next one does, so two readings made days apart are never paired by them.
-A cell the two builds were never measured together at reads as `Invalid`, with
-its change still shown.
+as before. Two readings of a sitting of each side's own -- a stored baseline
+against a reading made another day -- are judged by **the medians rule**, the
+lineage tooling's cross-session rule ported here so the two read a cell alike:
+each side's median, the bar `max(the bar's %, A's rep spread, B's rep spread
+capped at twice A's)`, and the change must also pass the absolute part
+(throughput: `min(5,000 ops/s, 1% of A)`, else the bar's own absolute part in
+the metric's unit). It judges a cell from 2 reps a side, and a side with fewer
+than 2 has no spread to read, so that cell is `Invalid`; `Invalid` is now only
+that, a missing side or a side with no readable value. Nothing in it is noisy:
+only an A-to-A spread makes a cell noisy, and a cell measured once a side has
+none -- its reps' own spread widens the bar instead. A pair id pairs reps within
+a sitting, since one sitting numbers its groups from 1 just as the next one
+does, so two readings made days apart are never paired by them. Where the two
+tools still differ: the explorer reads each side's reps from the latest valid
+reading of one run file, the tooling from every rep its store holds for the
+side's sitting; a same-sitting pair without pair ids keeps the explorer's own
+rule (5 reps a side and non-overlapping ranges, judged `Invalid` under that),
+where the tooling would read its medians; a metric that is not throughput takes
+the explorer's absolute bar in the metric's unit, where the tooling has none
+unless a lineage gives it one; and the tooling splits a cell by the server boot
+it was measured in, which run files do not record.
 
 A comparison is split by one thing, the host shape: the server's and the
 client's `instance_type`. A build whose runs span two shapes gives one
@@ -153,10 +169,19 @@ the server config, the load generator) keep two readings of one cell on rows of
 their own; which machine of that shape a run landed on does not, so the shards
 of a sharded sitting are one reading of their cells.
 
-The header reads `71 of 94 cells compared`: the benchmark set, M, is every
-distinct cell across both builds' runs of that scenario and shape, and N the
-cells with a valid reading on both sides. With several shapes each comparison
-repeats its own count under its title.
+The header reads `71 of 94 cells compared`: M is **the node's benchmark set**
+and N the cells of it the page read on both sides and judged (an outcome other
+than `Invalid`). The node is the B side, the build being judged; where the two
+sides' sets differ, B's is the one counted, and in a shape B has no run of,
+A's. A run file declares no planned set, so a build's set is read from the data
+set it was **first measured in** -- its screen or its certification, the sitting
+that set was run for -- and the note under the header says which data set that
+is. A build measured again later as another node's stored baseline reads cells
+outside its own set: those are compared all the same, and the note says how
+many. The set is counted in cells, not in the rows the page draws, so a cell the
+other side holds a config and its variants of is one cell of the set and several
+rows of the totals; the note says so when the two differ. With several shapes
+each comparison repeats its own count under its title.
 
 `run.session_id` stays in the run files and in the writer, since it is what
 decides ABA pairing, and `scripts/set_session_ids.py` still fills it in.

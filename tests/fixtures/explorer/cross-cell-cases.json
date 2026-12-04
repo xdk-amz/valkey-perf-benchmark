@@ -1,0 +1,266 @@
+{
+ "note": "the lineage tooling's cross-session rule at 8b3371c, through its comparison module with the manager bar (2%, min(5,000 ops/s, 1% of A)) on a server_ops metric, over each case's A and B reps in ops/s; written by make_cross_cases.py",
+ "cases": [
+  {
+   "name": "medians equal",
+   "a": [
+    1000000.0,
+    1000000.0,
+    1000000.0
+   ],
+   "b": [
+    1000000.0,
+    1000000.0,
+    1000000.0
+   ],
+   "want": {
+    "outcome": "within bar",
+    "delta_pct": 0.0,
+    "bar_pct": 2.0,
+    "abs_bar": 5000.0,
+    "reps": 3
+   }
+  },
+  {
+   "name": "b faster 10%",
+   "a": [
+    1000000.0,
+    1000000.0,
+    1000000.0
+   ],
+   "b": [
+    1100000.0,
+    1100000.0,
+    1100000.0
+   ],
+   "want": {
+    "outcome": "better",
+    "delta_pct": 10.0,
+    "bar_pct": 2.0,
+    "abs_bar": 5000.0,
+    "reps": 3
+   }
+  },
+  {
+   "name": "b slower 10%",
+   "a": [
+    1000000.0,
+    1000000.0,
+    1000000.0
+   ],
+   "b": [
+    900000.0,
+    900000.0,
+    900000.0
+   ],
+   "want": {
+    "outcome": "worse",
+    "delta_pct": -10.0,
+    "bar_pct": 2.0,
+    "abs_bar": 5000.0,
+    "reps": 3
+   }
+  },
+  {
+   "name": "b faster 1%, inside the 2% bar",
+   "a": [
+    1000000.0,
+    1000000.0,
+    1000000.0
+   ],
+   "b": [
+    1010000.0,
+    1010000.0,
+    1010000.0
+   ],
+   "want": {
+    "outcome": "within bar",
+    "delta_pct": 1.0,
+    "bar_pct": 2.0,
+    "abs_bar": 5000.0,
+    "reps": 3
+   }
+  },
+  {
+   "name": "a spread 4% widens the bar past b's 3%",
+   "a": [
+    980000.0,
+    1000000.0,
+    1020000.0
+   ],
+   "b": [
+    1030000.0,
+    1030000.0,
+    1030000.0
+   ],
+   "want": {
+    "outcome": "within bar",
+    "delta_pct": 3.0,
+    "bar_pct": 4.0,
+    "abs_bar": 5000.0,
+    "reps": 3
+   }
+  },
+  {
+   "name": "a spread 6%, no outcome of its own",
+   "a": [
+    970000.0,
+    1000000.0,
+    1030000.0
+   ],
+   "b": [
+    1040000.0,
+    1040000.0,
+    1040000.0
+   ],
+   "want": {
+    "outcome": "within bar",
+    "delta_pct": 4.0,
+    "bar_pct": 6.0,
+    "abs_bar": 5000.0,
+    "reps": 3
+   }
+  },
+  {
+   "name": "a spread 6%, b far past it",
+   "a": [
+    970000.0,
+    1000000.0,
+    1030000.0
+   ],
+   "b": [
+    1400000.0,
+    1400000.0,
+    1400000.0
+   ],
+   "want": {
+    "outcome": "better",
+    "delta_pct": 40.0,
+    "bar_pct": 6.0,
+    "abs_bar": 5000.0,
+    "reps": 3
+   }
+  },
+  {
+   "name": "b spread capped at twice a's",
+   "a": [
+    1000000.0,
+    1000000.0,
+    1005000.0
+   ],
+   "b": [
+    800000.0,
+    1050000.0,
+    1300000.0
+   ],
+   "want": {
+    "outcome": "better",
+    "delta_pct": 5.0,
+    "bar_pct": 2.0,
+    "abs_bar": 5000.0,
+    "reps": 3
+   }
+  },
+  {
+   "name": "absolute part: 0.4% of a big rate",
+   "a": [
+    1000000.0,
+    1000000.0,
+    1000000.0
+   ],
+   "b": [
+    1004000.0,
+    1004000.0,
+    1004000.0
+   ],
+   "want": {
+    "outcome": "within bar",
+    "delta_pct": 0.4,
+    "bar_pct": 2.0,
+    "abs_bar": 5000.0,
+    "reps": 3
+   }
+  },
+  {
+   "name": "absolute part: 1% of a small rate",
+   "a": [
+    37700.0,
+    37700.0,
+    37700.0
+   ],
+   "b": [
+    38600.0,
+    38600.0,
+    38600.0
+   ],
+   "want": {
+    "outcome": "better",
+    "delta_pct": 2.3873,
+    "bar_pct": 2.0,
+    "abs_bar": 377.0,
+    "reps": 3
+   }
+  },
+  {
+   "name": "two reps a side",
+   "a": [
+    1000000.0,
+    1000000.0
+   ],
+   "b": [
+    1100000.0,
+    1100000.0
+   ],
+   "want": {
+    "outcome": "better",
+    "delta_pct": 10.0,
+    "bar_pct": 2.0,
+    "abs_bar": 5000.0,
+    "reps": 2
+   }
+  },
+  {
+   "name": "one rep on b",
+   "a": [
+    1000000.0,
+    1000000.0,
+    1000000.0
+   ],
+   "b": [
+    1100000.0
+   ],
+   "want": {
+    "outcome": "invalid",
+    "reps": 1
+   }
+  },
+  {
+   "name": "one rep on a",
+   "a": [
+    1000000.0
+   ],
+   "b": [
+    1100000.0,
+    1100000.0,
+    1100000.0
+   ],
+   "want": {
+    "outcome": "invalid",
+    "reps": 1
+   }
+  },
+  {
+   "name": "no rep on b",
+   "a": [
+    1000000.0,
+    1000000.0,
+    1000000.0
+   ],
+   "b": [],
+   "want": {
+    "outcome": "invalid",
+    "reps": 0
+   }
+  }
+ ]
+}
