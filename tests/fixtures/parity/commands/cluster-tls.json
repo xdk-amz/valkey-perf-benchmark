@@ -1,0 +1,227 @@
+{
+  "client_cpu_range": "3",
+  "clients": [
+    50
+  ],
+  "cluster_mode": true,
+  "commands": [
+    "SET",
+    "MSET",
+    "INCR",
+    "LPUSH",
+    "RPUSH",
+    "LPOP",
+    "RPOP",
+    "SADD",
+    "HSET",
+    "ZADD",
+    "XADD"
+  ],
+  "data_sizes": [
+    16
+  ],
+  "io-threads": [
+    2
+  ],
+  "keyspacelen": [
+    10000000
+  ],
+  "pipelines": [
+    10
+  ],
+  "requests": [
+    10000000
+  ],
+  "server_cpu_range": "0-1",
+  "test_groups": [
+    {
+      "group": 1,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "id": "SET",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "requests": 10000000,
+          "restart_before": true,
+          "test": "SET",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 2,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "id": "MSET",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "requests": 10000000,
+          "restart_before": true,
+          "test": "MSET",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 3,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "id": "INCR",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "requests": 10000000,
+          "restart_before": true,
+          "test": "INCR",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 4,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "id": "LPUSH",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "requests": 10000000,
+          "restart_before": true,
+          "test": "LPUSH",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 5,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "id": "RPUSH",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "requests": 10000000,
+          "restart_before": true,
+          "test": "RPUSH",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 6,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "id": "LPOP",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "requests": 10000000,
+          "restart_before": true,
+          "test": "LPOP",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 7,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "id": "RPOP",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "requests": 10000000,
+          "restart_before": true,
+          "test": "RPOP",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 8,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "id": "SADD",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "requests": 10000000,
+          "restart_before": true,
+          "test": "SADD",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 9,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "id": "HSET",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "requests": 10000000,
+          "restart_before": true,
+          "test": "HSET",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 10,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "id": "ZADD",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "requests": 10000000,
+          "restart_before": true,
+          "test": "ZADD",
+          "warmup_inline": 10
+        }
+      ]
+    },
+    {
+      "group": 11,
+      "scenarios": [
+        {
+          "_origin": "simple",
+          "clients": 50,
+          "data_size": 16,
+          "id": "XADD",
+          "keyspacelen": 10000000,
+          "pipeline": 10,
+          "requests": 10000000,
+          "restart_before": true,
+          "test": "XADD",
+          "warmup_inline": 10
+        }
+      ]
+    }
+  ],
+  "tls_mode": true,
+  "warmup": 10
+}

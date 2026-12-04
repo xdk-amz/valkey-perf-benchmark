@@ -126,7 +126,7 @@ jobs:
         run: |
           python benchmark.py \
             --valkey-path ../pr \
-            --config configs/benchmark-configs.json \
+            --scenarios commands/default \
             --mode both \
             --results-dir results/pr
       
@@ -136,7 +136,7 @@ jobs:
         run: |
           python benchmark.py \
             --valkey-path ../baseline \
-            --config configs/benchmark-configs.json \
+            --scenarios commands/default \
             --mode both \
             --results-dir results/baseline
       

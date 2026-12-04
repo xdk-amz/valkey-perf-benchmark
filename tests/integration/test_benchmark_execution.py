@@ -13,6 +13,7 @@ import pytest
 from .conftest import PROJECT_ROOT
 
 from benchmark import load_configs
+from scenarios.lib import one
 from valkey_benchmark import ClientRunner
 from process_metrics import MetricsProcessor
 
@@ -63,14 +64,14 @@ class TestBenchmarkConfigLoading:
     """Test benchmark configuration loading and validation."""
 
     def test_load_minimal_config(self, minimal_config_file):
-        configs = load_configs(str(minimal_config_file))
+        configs = load_configs(one(str(minimal_config_file)))
         assert len(configs) == 1
         assert configs[0]["commands"] == ["GET", "SET"]
 
     def test_config_validation_rejects_invalid(self, tmp_path):
         config_path = _write_config(tmp_path, [{"commands": ["GET"]}], "invalid.json")
         with pytest.raises(ValueError):
-            load_configs(str(config_path))
+            load_configs(one(str(config_path)))
 
     def test_config_with_duration_mode(self, tmp_path):
         config_path = _write_config(
@@ -91,7 +92,7 @@ class TestBenchmarkConfigLoading:
             "duration.json",
         )
 
-        assert load_configs(str(config_path))[0]["duration"] == 1
+        assert load_configs(one(str(config_path)))[0]["duration"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -424,7 +425,7 @@ class TestCompiledBasicFormatRun:
                 }
             ],
         )
-        cfg = load_configs(str(config_path))[0]
+        cfg = load_configs(one(str(config_path)))[0]
 
         runner = ClientRunner(
             commit_id="abc123",

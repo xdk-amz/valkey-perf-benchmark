@@ -1,4 +1,4 @@
-"""Tests for the Zipfian 80/20 scenario in configs/tiering.json."""
+"""Tests for the Zipfian 80/20 scenario of the read-write/tiering set."""
 
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -9,12 +9,12 @@ from benchmark import load_configs, validate_cpu_allocation
 from utils.cpu_utils import calculate_client_cpu_ranges, calculate_server_cpu_ranges
 from valkey_benchmark import ClientRunner
 
-CONFIG_PATH = "configs/tiering.json"
+SELECTION = [("sets", "read-write/tiering")]
 
 
 @pytest.fixture
 def config():
-    return load_configs(CONFIG_PATH)[0]
+    return load_configs(SELECTION)[0]
 
 
 @pytest.fixture

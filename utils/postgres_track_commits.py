@@ -2,7 +2,6 @@
 """PostgreSQL-based commit tracking for benchmarks."""
 
 import argparse
-import json
 import platform
 import re
 import subprocess
@@ -12,6 +11,9 @@ from typing import List, Dict, Optional
 
 import psycopg2
 from psycopg2.extras import Json
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from scenarios import lib as scenario_lib  # noqa: E402
 
 
 CORE_TABLE_NAME = "benchmark_commits"
@@ -102,8 +104,7 @@ def _load_config(
     if not config_file:
         return None
 
-    with open(config_file, "r") as f:
-        config = json.load(f)
+    config = scenario_lib.source_configs(scenario_lib.one(config_file))
 
     # Apply runtime overrides to config dicts (both core and module)
     if isinstance(config, dict):
@@ -680,7 +681,11 @@ def main():
         default=3,
         help="Max commits to return (for determine)",
     )
-    parser.add_argument("--config-file", type=str, help="Config file to load")
+    parser.add_argument(
+        "--config-file",
+        type=str,
+        help="Config to load: <scenario>/<config>, or a .json file",
+    )
     parser.add_argument(
         "--disable-subset-detection",
         action="store_true",

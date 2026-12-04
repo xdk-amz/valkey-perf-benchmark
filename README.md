@@ -74,11 +74,11 @@ valkey-perf-benchmark/
 │   │   └── sync-dashboards.yml       # Sync Grafana dashboards to the deployment
 │   └── workflow-templates/
 │       └── pr-benchmark-template.yml # Reusable PR-triggered benchmark template
-├── configs/                  # Benchmark configuration files
-│   ├── benchmark-configs.json           # Standard core benchmark configs
-│   ├── benchmark-config-arm.json        # Core configs tuned for arm hosts
-│   ├── benchmark-configs-cluster-tls.json # Cluster + TLS core configs
-│   ├── benchmark-config-tag-arm.json    # Tag-index benchmark configs (arm)
+├── scenarios/                # A benchmark as a runner and its configs: scenarios/<scenario>/run.py
+│   ├── lib.py                       # Loads configs and sets, compiles them into run configs
+│   ├── commands/                    # One valkey-benchmark test at a time (default, arm, tag-arm, cluster-tls)
+│   └── read-write/                  # Writes and reads over one keyspace, in turn or mixed (sampler-smoke, tiering-mixed-4m, tiering-value-sizes, tiering set)
+├── configs/                  # Run-config files, run with --config
 │   ├── set-commands.json                # Set command matrix (see Set command scenarios)
 │   ├── set-commands-smoke.json          # Small version of the set matrix
 │   ├── fts-benchmarks-arm.json          # Full search test suite (16 groups, arm)
@@ -142,8 +142,16 @@ python benchmark.py
 # Run only the client component against an existing server
 python benchmark.py --mode client --target-ip 192.168.1.100
 
-# Use a specific configuration file
-python benchmark.py --config ./configs/my-custom-config.json
+# Run a scenario config, or several in the order given
+python benchmark.py --scenarios commands/arm
+python benchmark.py --scenarios commands/arm,commands/default
+
+# Run a named set of a scenario's configs, on its own or with configs
+python benchmark.py --sets read-write/tiering
+python benchmark.py --scenarios read-write/sampler-smoke --sets read-write/tiering
+
+# Run a JSON file of run configs
+python benchmark.py --config ./my-custom-config.json
 
 # Benchmark specific commit(s) or ref(s)
 python benchmark.py --commits 1a2b3c4d
@@ -268,8 +276,8 @@ python benchmark.py --log-level DEBUG
 # Use a custom valkey-benchmark executable (useful for testing modified versions)
 python benchmark.py --valkey-benchmark-path /path/to/custom/valkey-benchmark
 
-# Run only a subset of test groups / scenarios (test_groups configs)
-python benchmark.py --config configs/fts-benchmarks-arm.json --module search --groups 1,2 --scenarios a,b
+# Run only a subset of test groups / steps (test_groups configs)
+python benchmark.py --config configs/fts-benchmarks-arm.json --module search --groups 1,2 --steps a,b
 
 # Run a single cluster mode from a config that lists both [false, true]
 python benchmark.py --config configs/fts-benchmarks-arm.json --cluster-mode-filter true
@@ -578,8 +586,9 @@ See `dashboards/README.md` for complete deployment guide and architecture detail
 
 ### Configuration Files
 
-- `configs/benchmark-configs.json`: Standard benchmark configurations
-- `configs/benchmark-configs-cluster-tls.json`: Specialized configurations for cluster and TLS testing
+- `scenarios/commands/configs/default.json`: Standard benchmark configurations
+- `scenarios/commands/configs/cluster-tls.json`: Specialized configurations for cluster and TLS testing
+- `configs/fts-benchmarks-arm.json`, `configs/set-commands.json`: run-config files, run with `--config`
 
 ## Development
 
@@ -628,7 +637,24 @@ The integration tests (`tests/integration/`) validate benchmark workflows end-to
 
 ### Adding New Configurations
 
-Create new JSON configuration files in the `configs/` directory following the existing format. Each configuration object represents a benchmark scenario.
+A config is `scenarios/<scenario>/configs/<config>.json`, run with `--scenarios <scenario>/<config>`. Its
+runner, `scenarios/<scenario>/run.py`, lists the fields it takes (`DEFAULTS`, `FIELDS`), checks them (`check`),
+compiles the config into the run config `benchmark.py` runs (test groups from `vpb_groups`, run-level fields from
+`vpb_settings`) and names the settings that make a cell (`IDENTITY`, `identity`). Every other setting,
+`server_configs` included, is how the server is set up: it is passed to the server and recorded, and it never
+changes which cell a run measures, so the same cell runs with tiering on and with tiering off. Unknown fields in
+a config are rejected, which catches typos.
+
+A set, `scenarios/<scenario>/sets/<set>.json`, names configs to run in order (`description` and `configs`, and
+nothing else), and `--sets <scenario>/<set>` runs them. `--scenarios` and `--sets` can be combined and run in
+the order given; neither can be combined with `--config`.
+
+`python -m scenarios.lib list` prints every scenario's configs and sets, and
+`python -m scenarios.lib cells --scenarios <scenario>/<config>` prints the cells a selection runs, with the
+values of every identity field and the group and step ids they run under.
+
+A new benchmark is a new config of a scenario, or a new scenario directory with its own `run.py`. A `.json` file
+of run configs (one object or a list) runs as it is with `--config <path>.json`.
 
 ### Adapting the Framework for a New Module
 
@@ -975,7 +1001,7 @@ python benchmark.py \
   --module search \
   --valkey-path /path/to/valkey \
   --config configs/fts-benchmarks-arm.json \
-  --scenarios a,b
+  --steps a,b
 
 # Filter by groups (works with any config using test_groups structure)
 python benchmark.py \
@@ -987,7 +1013,7 @@ python benchmark.py \
 
 Results saved to `results/search_tests/` with optional flamegraphs if profiling enabled in config.
 
-**Note:** `--groups` and `--scenarios` work with any configuration using the `test_groups` structure (core or module tests).
+**Note:** `--groups` and `--steps` work with any configuration using the `test_groups` structure (core or module tests).
 
 #### CPU Pinning Configuration
 
@@ -1118,7 +1144,7 @@ Supported query types:
 
 `configs/fts-benchmarks-arm.json` (the `FTS Performance Benchmarks` suite)
 defines the full search suite of **16 groups**. Groups are selected with
-`--groups` and individual scenarios within a group with `--scenarios`. Each group
+`--groups` and individual steps within a group with `--steps`. Each group
 begins with a `write` scenario that ingests its dataset, followed by the read (and
 occasionally mixed) scenarios that query it.
 
@@ -1190,8 +1216,9 @@ descriptions, and — when supplied — `module_commit` / `module_commit_timesta
 
 ## Data tiering benchmarks
 
-`configs/tiering.json` ports the Valkey data-tiering benchmarks as one group per
-test. Group 1 is Zipfian 80/20: 4M keys sequentially loaded under a 1gb DRAM cap
+The data tiering benchmarks are `read-write` configs (`--sets read-write/tiering`): mixed reads and writes,
+with tiering turned on by the configs' `server_configs` (`maxmemory` and the `ext-storage-*` settings). Each
+test is one group. Group 1 is Zipfian 80/20: 4M keys sequentially loaded under a 1gb DRAM cap
 with FlashCache tiering, then a 60 second mixed run of 40 SET clients and 160 GET
 clients over a zipfian alpha 1.0 key distribution, pinned to 8 server cores and
 two 24-core client ranges with per-second sampling on. The other groups change
@@ -1204,13 +1231,13 @@ one thing each:
 | 4 | Zipfian TTL 120 | Every write sets `EX 120`, including the load, and the run lasts 180 seconds so keys expire during it. The 100 byte keys are written out in the commands, since `--keysize` only applies to built-in tests |
 | 5 | Value sizes | One scenario each for 500 B and 5 KB values under a 512mb cap with a 10gb tiering file. Each keyspace is sized so about 10% of the values fit in memory |
 
-Group 5 needs different server settings, so it is a second entry in the file.
-One call runs every group, and `--groups` or `--scenarios` runs a subset.
+Group 5 needs different server settings, so it is a second config, `tiering-value-sizes`, after `tiering-mixed-4m`.
+One call runs every group, and `--groups` or `--steps` runs a subset.
 
 Requirements:
 
 - A valkey-data-tiering server build. The `ext-storage-*` settings in
-  `custom-server-configs` do not exist in upstream `valkey-server`.
+  `server_configs` do not exist in upstream `valkey-server`.
 - The patched `valkey-benchmark` from the same source, passed with
   `--valkey-benchmark-path`. `--zipfian` and `--keysize` are not upstream, so a
   stock binary rejects the client invocation.
@@ -1236,7 +1263,7 @@ python benchmark.py \
   --mode both \
   --valkey-path /path/to/valkey-data-tiering \
   --valkey-benchmark-path /path/to/valkey-data-tiering/src/valkey-benchmark \
-  --config configs/tiering.json \
+  --sets read-write/tiering \
   --commits HEAD
 ```
 
@@ -1275,7 +1302,7 @@ python benchmark.py --config results/set-config.json \
   --repository <owner>/valkey --runs 5
 ```
 
-`--groups` and `--scenarios` also work; scenario ids are
+`--groups` and `--steps` also work; step ids are
 `<shape>.<ttl mix>.<command>.P<pipeline>`, e.g. `listpack16.none.srem_sadd.P1`.
 The matrix runs at pipeline 1; to add depths, override `set_matrix.pipelines`,
 e.g. `{"set_matrix": {"pipelines": [1, 16]}}`.
