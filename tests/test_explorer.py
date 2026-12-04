@@ -1318,11 +1318,18 @@ SCREEN_SET = "lineage-x-002-screen-2026-12-03"
 
 
 def later(doc, minutes=60):
-    """The same run, started later, with its reps timed later: the later reading of its cells."""
+    """The same run, started later, with its reps timed later: the later reading of its cells. A trailing Z is
+    not an offset Python 3.10 reads, so it is normalised and put back."""
     d = copy.deepcopy(doc)
-    shift = lambda t: (  # noqa: E731
-        datetime.fromisoformat(t) + timedelta(minutes=minutes)
-    ).isoformat()
+
+    def shift(t):
+        z = t.endswith("Z")
+        at = datetime.fromisoformat(t[:-1] + "+00:00" if z else t) + timedelta(
+            minutes=minutes
+        )
+        out = at.isoformat()
+        return out.replace("+00:00", "Z") if z else out
+
     d["run"]["started"] = shift(d["run"]["started"])
     for c in d["cells"]:
         for r in c["reps"]:
