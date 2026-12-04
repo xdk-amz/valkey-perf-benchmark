@@ -67,6 +67,10 @@ def _playwright():
 
 
 # ---------- the runs the states need, derived from the fixtures ----------
+# a published data set, so one build's two runs are two sittings of the harness
+SCREEN_SET = "lineage-ui-setups-screen-2026-12-03"
+
+
 def _own_build(doc, run_id, sha, ref, scenario=None):
     """A copy of a run as its own build, and its own scenario family when one is given."""
     d = renamed(copy.deepcopy(doc), run_id)
@@ -131,7 +135,8 @@ def docs():
             if r.get("series"):
                 r["series_match"] = "rate"
     # a build measured on two setups whose cells are disjoint, against a build that ran only one of them: the
-    # other setup pairs with nothing, which is the state the Fingerprint section folds away
+    # other setup pairs with nothing, which is the state the Fingerprint section folds away. The two runs were
+    # published under two data sets, so a side holding both pools sittings, which Compare says and ad= scopes away
     set_cells = _own_build(ci, "ts-set", "1" * 40, "setups")
     one = split_run(set_cells, "ts-set", lambda c: c["command"] == "set")
     other = split_run(
@@ -140,6 +145,8 @@ def docs():
         lambda c: c["command"] != "set",
         instance_type="c7g.8xlarge",
     )
+    other["run"]["data_set"] = SCREEN_SET
+    schema.finish(other)
     return {
         "base": load(BASE),
         "pr": load(PR),
@@ -259,11 +266,20 @@ def states(d):
             "url": f"compare.html#a={BASE_ID}&b={PR_ID}",
             "do": ["opencell"],
         },
+        # A holds a run of each of two data sets, so the page says that side pools sittings
         {
             "name": "compare-setups",
             "page": "Compare",
             "url": f"compare.html#a={a_build}&b={b_build}",
             "do": ["only", "fields"],
+        },
+        # the same link scoped to one data set a side: one sitting each, and no pooled warning
+        {
+            "name": "compare-scoped",
+            "page": "Compare",
+            "url": f"compare.html#a={a_build}&af={cont}&ad=official-ci"
+            f"&b={b_build}&bf={cont}&bd=official-ci",
+            "do": [],
         },
         {
             "name": "compare-cell-series",

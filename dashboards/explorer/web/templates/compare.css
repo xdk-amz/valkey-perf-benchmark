@@ -28,3 +28,5 @@ table.coverage caption { text-align: left; font-weight: 600; margin: var(--s4) 0
 td.v-pass { color: var(--mute); }
 table.tally tr.total th, table.tally tr.total td { font-weight: 650; border-bottom: 1px solid var(--mute); }
 .control input[type=number] { border: 1px solid var(--ink-2); background: var(--paper); padding: 4px 8px; border-radius: 2px; width: 7rem; font-size: var(--step-0); }
+.notice.pooled { border-left-color: var(--worse); }
+.notice.pooled p { font-weight: 600; }

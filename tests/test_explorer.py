@@ -1291,6 +1291,65 @@ def test_compare_a_build_takes_every_run_file_and_pairs_each_setup(tmp_path):
     assert got["files"]["runs"] == [1, 1] and got["files"]["counts"]["exceed"] == 12
 
 
+CERTIFY_SET = "lineage-x-001-certify-2026-12-02"
+SCREEN_SET = "lineage-x-002-screen-2026-12-03"
+
+
+def in_data_set(doc, run_id, data_set, sha=None, factor=1.0):
+    """A copy of a run published under a data set, a sitting of the harness of its own."""
+    d = scaled(doc, run_id, {"ops": factor})
+    d["run"]["data_set"] = data_set
+    if sha:
+        d["run"]["build"].update(sha=sha, ref="9.2.0")
+    return schema.finish(d)
+
+
+@node
+def test_compare_scopes_a_build_side_to_one_data_set(tmp_path):
+    ci = load(CI1)
+    repo, sha, other = ci["run"]["build"]["repo"], ci["run"]["build"]["sha"], "e" * 40
+    # each build measured twice, in a certification and in a screen: two sittings a side, the screen slower
+    docs = [
+        in_data_set(ci, "a-certify", CERTIFY_SET),
+        in_data_set(ci, "a-screen", SCREEN_SET),
+        in_data_set(ci, "b-certify", CERTIFY_SET, sha=other, factor=1.5),
+        in_data_set(ci, "b-screen", SCREEN_SET, sha=other, factor=0.5),
+    ]
+    keys = f"a={repo}%40{sha}&af=continuous&b={repo}%40{other}&bf=continuous"
+    scoped = (
+        f"a={repo}%40{sha}&af=continuous&ad={CERTIFY_SET}"
+        f"&b={repo}%40{other}&bf=continuous&bd={CERTIFY_SET}"
+    )
+    q = {
+        "pooled": f"#{keys}",
+        "scoped": f"#{scoped}",
+        "files": "#a=a-certify&b=b-certify",
+        "unknown": f"#{keys}&ad=lineage-x-003-screen-2026-12-04",
+    }
+    got = harness("compare", q, *write(tmp_path, *docs))
+    # the scoped side holds the certification's run alone, and every cell is judged against it
+    s = got["scoped"]
+    assert s["runs"] == [1, 1] and s["setups"] == [["a-certify", "b-certify"]]
+    assert (s["a"]["d"], s["b"]["d"]) == (CERTIFY_SET, CERTIFY_SET)
+    assert s["matched"] == 12 and s["counts"]["exceed"] == 12 and s["pooled"] == []
+    # unscoped, each side pools its two sittings, and the page says so: twice the cells judged
+    p = got["pooled"]
+    assert p["runs"] == [2, 2] and p["matched"] == 24
+    assert p["pooled"] == [
+        "A: pooled across 2 sessions: not a same-session comparison",
+        "B: pooled across 2 sessions: not a same-session comparison",
+    ]
+    # one run file a side is one sitting already: it names its own data set and takes no scope
+    assert got["files"]["pooled"] == [] and "d" not in got["files"]["a"]
+    # a data set no run of the build carries is said, and the side keeps every run of it
+    assert got["unknown"]["runs"] == [2, 2] and got["unknown"]["notes"] == [
+        "A shows every run of its build: the link's data set"
+        " lineage-x-003-screen-2026-12-04 has no run of it."
+    ]
+    for k, x in got.items():
+        assert x["roundTrip"], k
+
+
 def with_suffix(doc, run_id, suffix):
     """A copy of a run whose cells carry a suffix in their id, as a matrix run names a cell by its io-threads:
     two runs of one build then hold no cell id in common. The cores and the server config follow the run's

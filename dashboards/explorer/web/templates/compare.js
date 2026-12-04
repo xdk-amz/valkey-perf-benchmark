@@ -12,8 +12,9 @@ let notes = []; // what the link named that the published data no longer has, sh
 // ---------- series ----------
 const buildKey = (b) => `${b.repo}@${b.sha}`;
 const BUILD_KEY = /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/;
-// a side is { r: a build key or a run id, f: its scenario, sl: its slice }
-const sideRuns = (side) => (entry(side.r) ? [entry(side.r)] : DATA.runs.filter((r) => buildKey(r.build) === side.r && r.families.includes(side.f)));
+// a side is { r: a build key or a run id, f: its scenario, d: the data set it is scoped to, sl: its slice }
+const sideRuns = (side) => (entry(side.r) ? [entry(side.r)]
+  : DATA.runs.filter((r) => buildKey(r.build) === side.r && r.families.includes(side.f) && (!side.d || r.data_set === side.d)));
 const slicesOf = (side) => {
   const sl = sliceOf(side.f);
   if (!sl) return [];
@@ -46,7 +47,8 @@ function defaults() {
 }
 // Every link the page has made still opens: a side is a build key (a shortened commit names the one it starts), a
 // run id (one no longer published opens its republished run, resolveRun), or, in the first format, a scenario (s),
-// a branch (ab, bb) and a short commit (ac, bc). What does not resolve shows the default and says so.
+// a branch (ab, bb) and a short commit (ac, bc). A build side takes the data set it is scoped to in ad or bd;
+// without one it holds every run of that build. What does not resolve shows the default and says so.
 function parseHash(hash) {
   const q = new URLSearchParams(hash.replace(/^#/, ""));
   const d = defaults();
@@ -82,6 +84,13 @@ function parseHash(hash) {
       if (!x) notes.push(`${K} shows the default: the link's ${q.get(`${k}b`)} ${q.get(`${k}c`) || ""} is not in the published data.`);
     }
     x = x || def;
+    // a build side scoped to one data set: only that data set's runs of the build. A run id carries its own data
+    // set, so it takes none; a name no run of the build was published under is said and left out
+    const ds = q.get(`${k}d`);
+    if (ds && !entry(x.r)) {
+      if (DATA.runs.some((e) => buildKey(e.build) === x.r && e.families.includes(x.f) && e.data_set === ds)) x = { ...x, d: ds };
+      else notes.push(`${K} shows every run of its build: the link's data set ${ds} has no run of it.`);
+    }
     const sls = slicesOf(x), lk = q.get(`${k}l`);
     const sl = !sls.length ? null : sls.includes(lk) ? lk : sls.includes(slDefault) ? slDefault : sls[0];
     return { ...x, sl };
@@ -102,6 +111,7 @@ function toHash(st) {
   for (const k of ["a", "b"].filter((x) => st[x])) {
     q.set(k, st[k].r);
     if (!entry(st[k].r)) q.set(`${k}f`, st[k].f); // a run file names its scenario itself
+    if (st[k].d) q.set(`${k}d`, st[k].d);
     if (st[k].sl) q.set(`${k}l`, st[k].sl);
   }
   q.set("m", st.m || "tps");
@@ -602,6 +612,19 @@ function notOnBoth(cells) {
   return h("section", { class: "block", id: "not-on-both", "data-ui": "Not On Both" }, h("h2", {}, "Not on both"), list("A", a), list("B", b));
 }
 
+// ---------- sides that pool sittings ----------
+// A side's sessions are the data sets its runs were published under: one data set is one sitting of the harness as
+// it was published (a lineage screen or certification, the shards of one matrix session included), which is the
+// grain the explorer groups runs of a build into. A build side holding more than one pools sittings, and a
+// comparison never crosses them, so the page says so; ad= and bd= scope a side to one data set (README.md).
+const sideSessions = (side) => [...new Set(sideRuns(side).map((r) => r.data_set))];
+const pooledSides = () => ["a", "b"].filter((k) => S[k]).map((k) => [k.toUpperCase(), sideSessions(S[k]).length])
+  .filter(([, n]) => n > 1).map(([K, n]) => `${K}: pooled across ${n} sessions: not a same-session comparison`);
+function pooledBlock() {
+  const ws = pooledSides();
+  return ws.length ? h("div", { class: "notice pooled", role: "status", "data-ui": "Pooled Warning" }, ws.map((w) => h("p", {}, w))) : null;
+}
+
 const buildName = (b) => `${b.repo === "valkey-io/valkey" ? "" : `${b.repo} `}${b.ref} · ${b.sha.slice(0, 9)}`;
 const seriesLabel = (side) => {
   const e = entry(side.r), rs = sideRuns(side);
@@ -841,7 +864,7 @@ async function render() {
   const out = document.getElementById("out");
   if (!S.b) { // nothing to compare A with: no published run shares a cell with it
     out.removeAttribute("aria-busy");
-    out.replaceChildren(h("section", { class: "block", id: "summary", "data-ui": "Compare Summary" }, noticeBlock(notes),
+    out.replaceChildren(h("section", { class: "block", id: "summary", "data-ui": "Compare Summary" }, noticeBlock(notes), pooledBlock(),
       h("p", { class: "empty", "data-ui": "Empty Note" }, "No published run shares a cell with A. Pick another A.")));
     return;
   }
@@ -870,11 +893,12 @@ async function render() {
     return;
   }
   shownCell = null;
-  // the top: the comparison's title, what the link named that is gone, and the metric tabs; both runs' identity
-  // and fingerprints close the page
+  // the top: the comparison's title, what the link named that is gone, which side pools sittings, and the metric
+  // tabs; both runs' identity and fingerprints close the page
   out.replaceChildren(...[h("section", { class: "block", id: "summary", "data-ui": "Compare Summary" },
     h("h2", { class: "run-title", "data-ui": "Compare Title" }, `${seriesLabel(S.a)} vs ${seriesLabel(S.b)}`),
     noticeBlock(notes),
+    pooledBlock(),
     buildLines(setups),
     tabBar(S.m, (tab) => { S.m = tab; S.bar = [null, null]; S.cell = ""; commit(); })),
     tally(cells, m), panels(cells, m), notOnBoth(cells),

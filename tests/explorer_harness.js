@@ -81,7 +81,7 @@ const COMPARE = `(async () => {
       setups: setups.map((x) => [x.a && x.a.run.id, x.b && x.b.run.id]),
       rows: [...new Set(both.map((c) => c.row))].sort(),
       verdicts: Object.fromEntries(both.map((c) => [c.ca.id + (c.row.includes("io-threads") ? " " + c.row : ""), verdict(c, m).status])),
-      notes: said, panelRows: [...new Set(both.map((c) => c.row + " | " + c.shape))].length, matched: both.length,
+      notes: said, pooled: pooledSides(), panelRows: [...new Set(both.map((c) => c.row + " | " + c.shape))].length, matched: both.length,
       diff: fa && fb ? fingerprintDiff(fa, fb, ["repository", "commit", "build_version", "build_binary_sha256"]) : null };
   }
   return JSON.stringify(out);

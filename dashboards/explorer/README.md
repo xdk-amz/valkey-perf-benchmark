@@ -110,11 +110,24 @@ The selection is in the URL, so a page opens where a link says:
 | `index.html#s=<scenario>&run=<run id>&m=tps` | one run in Single run |
 | `compare.html#a=<run id>&b=<run id>&m=tps` | run B against run A in Compare, any two run files, such as a node against its parent |
 | `compare.html#a=<repo>@<sha>&af=<scenario>&b=<repo>@<sha>&bf=<scenario>` | build B against build A, every run file of each |
+| `compare.html#a=<repo>@<sha>&af=<scenario>&ad=<data set>&b=...&bd=<data set>` | the same, each side scoped to one data set's runs of its build |
 | `history.html#b=<repo>:<ref>&s=<scenario>` | a branch over commits; `<repo>:*releases` for a repo's releases |
 | `cells.html#c=<run id>/<cell id>` | cells over time, one `c` per cell |
 | `scenarios.html#repo=<repo>&branch=<ref>&s=<scenario>&run=<run id>&f.<dimension>=<value>` | the cells of a scenario that take the ticked values, over time; one `f.<dimension>` per value ticked, such as `f.tiering=On&f.data-size=512 B` |
 
 `m` is `tps`, `p50`, `p99` or `mem`, and Compare also takes `rel` and `abs` for the bar.
+
+A build side holds every run file of its commit in the scenario, and those can
+come from several sittings of the harness: one commit is measured again in each
+screen it is a parent of, and pooling those runs with a certification's judges
+each cell on reps from more than one sitting. `ad` and `bd` scope a side to one
+data set, which is the sitting as it was published (the shards of one matrix
+session share it), so the link opens that run batch alone; a data set no run of
+the build carries is said above the comparison and the side keeps every run. A
+side left pooling more than one data set is named at the top of the page, as
+`B: pooled across 5 sessions: not a same-session comparison`; a side whose runs
+carry one data set shows nothing. A `#a=<run id>&b=<run id>` link needs no
+scope: one run file is one sitting.
 
 ## Publishing
 

@@ -128,6 +128,13 @@
    "hidden": "a link whose every name resolved shows none",
    "pages": ["Single run", "Compare"]
   },
+  "Pooled Warning": {
+   "purpose": "Says that a side holds runs of more than one sitting of the harness, so the comparison crosses sessions.",
+   "fields": "runs[].data_set",
+   "format": "a line per side: \"B: pooled across 5 sessions: not a same-session comparison\"",
+   "hidden": "a side whose runs carry one data set shows none; a link scoped with ad= or bd= shows none",
+   "pages": ["Compare"]
+  },
   "Empty Note": {
    "purpose": "Says that this part of the page has nothing to show, and what to pick instead.",
    "fields": "none",
