@@ -433,6 +433,16 @@ function judge(ra, rb, m) {
 // cell's config: its scenario config and its server settings. A cell whose two readings differ in any of them
 // reads "not comparable: different <field> <a> vs <b>" and no change, since there is no change to state.
 const SHAPE_FIELD = "host shape";
+// The config fields of one reading, read as the cell RAN them, not as its file happens to record them: its
+// scenario config, its whole server config (the run's settings with the cell's own over them) and its whole
+// setup (io-threads, pinning, cores, likewise). A run whose cells differ in io-threads records it per cell and
+// a run whose cells share it records it once: the same cell ran the same way either way, so the merged value
+// is what two readings are compared on, and the load generator and the network path with them.
+const comparableLeaves = (d, c) => [
+  ...leaves(cellConfig(d.run, c).inline || cellConfig(d.run, c).path, "config"),
+  ...leaves(serverConfig(d.run, c), "server_config"),
+  ...leaves(cellSetup(d.run, c), "setup"),
+  ...fingerprint(d.run).fields.filter((f) => f.group === "load generator").flatMap((f) => leaves(f.value, f.field))];
 // the first field the two readings differ in, with each side's value, or null when they are comparable
 function notComparable(c) {
   if (!c.da || !c.db || !c.ca || !c.cb) return null;
@@ -441,7 +451,7 @@ function notComparable(c) {
   // a key neither side records a value under is no difference: an empty object against nothing is the same
   // configuration written two ways
   const empty = (v) => v === undefined || v === null || v === "" || v === "{}" || v === "[]";
-  const ds = configDiffRows(cellLeaves(c.da, c.ca), cellLeaves(c.db, c.cb))
+  const ds = configDiffRows(comparableLeaves(c.da, c.ca), comparableLeaves(c.db, c.cb))
     .filter((r) => !r.same && !(empty(r.a) && empty(r.b)))
     // the clearest difference first: both sides recorded a value, then one side's value against nothing
     .sort((x, y) => (empty(x.a) || empty(x.b) ? 1 : 0) - (empty(y.a) || empty(y.b) ? 1 : 0));
