@@ -66,7 +66,7 @@ const COMPARE = `(async () => {
     S = parseHash(hash);
     const said = notes; // the round trip below parses again
     const { docs, m, cells } = await compareState();
-    const counts = { fail: 0, pass: 0, exceed: 0, invalid: 0, noisy: 0, notOnBoth: 0 };
+    const counts = { worse: 0, within: 0, better: 0, invalid: 0, noisy: 0, notOnBoth: 0 };
     for (const c of cells.values()) {
       if (!(c.a && c.b)) { counts.notOnBoth++; continue; }
       counts[verdict(c, m).status]++;

@@ -1,6 +1,6 @@
 /* Compare template: the #4959 report's rows (bar band, pair dots, median diamond, change at the right) */
 :root { --inside: oklch(62% 0.01 260); --cband: oklch(91% 0.004 260); --cband-edge: oklch(60% 0.01 260); --pairdot: oklch(55% 0.01 260);
-  /* Fail text at 4.5:1 on paper; the diamonds keep the brighter --worse */
+  /* Worse text at 4.5:1 on paper; the diamonds keep the brighter --worse */
   --worse-text: oklch(53% 0.15 45); }
 @media (prefers-color-scheme: dark) { :root { --inside: oklch(66% 0.01 260); --cband: oklch(30% 0.006 260); --cband-edge: oklch(55% 0.01 260);
   --pairdot: oklch(66% 0.01 260); --worse-text: var(--worse); } }
@@ -11,7 +11,7 @@
 svg.dots .cband { fill: var(--cband); stroke: var(--cband-edge); stroke-width: 0.75; }
 svg.dots .pair { fill: var(--pairdot); fill-opacity: 0.65; }
 svg.dots .med { stroke: var(--paper); stroke-width: 1; }
-svg.dots .med.fail { fill: var(--worse); } svg.dots .med.exceed { fill: var(--better); } svg.dots .med.pass { fill: var(--inside); }
+svg.dots .med.worse { fill: var(--worse); } svg.dots .med.better { fill: var(--better); } svg.dots .med.within { fill: var(--inside); }
 svg.dots .med.invalid, svg.dots .med.noisy { fill: var(--paper); stroke: var(--ink-2); stroke-width: 1.2; }
 svg.dots .val.noisy { fill: var(--ink-2); font-style: italic; }
 td.v-noisy { color: var(--ink-2); font-style: italic; }
@@ -19,13 +19,13 @@ svg.dots .val.invalid { fill: var(--ink-2); font-style: italic; }
 td.v-invalid { color: var(--ink-2); font-style: italic; }
 .legend .sw.invalid { width: 9px; height: 9px; transform: rotate(45deg); border: 1.2px solid var(--ink-2); background: var(--paper); }
 svg.dots .val { font-size: 10.5px; }
-svg.dots .val.fail { fill: var(--worse-text); font-weight: 600; } svg.dots .val.exceed { fill: var(--better); font-weight: 600; }
-svg.dots .val.pass { fill: var(--mute); }
-td.v-fail { color: var(--worse-text); font-weight: 600; } td.v-exceed { color: var(--better); font-weight: 600; }
+svg.dots .val.worse { fill: var(--worse-text); font-weight: 600; } svg.dots .val.better { fill: var(--better); font-weight: 600; }
+svg.dots .val.within { fill: var(--mute); }
+td.v-worse { color: var(--worse-text); font-weight: 600; } td.v-better { color: var(--better); font-weight: 600; }
 table.coverage caption { text-align: left; font-weight: 600; margin: var(--s4) 0 var(--s1); }
 .sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr)); gap: var(--s5); margin-top: var(--s4); }
 .side { min-width: 0; }
-td.v-pass { color: var(--mute); }
+td.v-within { color: var(--mute); }
 table.tally tr.total th, table.tally tr.total td { font-weight: 650; border-bottom: 1px solid var(--mute); }
 .control input[type=number] { border: 1px solid var(--ink-2); background: var(--paper); padding: 4px 8px; border-radius: 2px; width: 7rem; font-size: var(--step-0); }
 .notice.pooled { border-left-color: var(--worse); }

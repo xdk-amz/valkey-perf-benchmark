@@ -386,7 +386,7 @@ function judgeAba(ra, rb, m, bothA) {
   const worse = higherBetter(m) ? down : up;
   const ref = median(c.refs), b = c.values;
   const bandRel = Math.max(c.bar, c.gap / ref);
-  return { status: c.class === "noisy" ? "noisy" : up || down ? (worse ? "fail" : "exceed") : "pass",
+  return { status: c.class === "noisy" ? "noisy" : up || down ? (worse ? "worse" : "better") : "within",
     pct: c.change * 100, dabs: perCall ? median(b.map((v, i) => 1e9 / v - 1e9 / c.refs[i])) : c.diff,
     pairs: b.map((v, i) => ({ p: `B ${i + 1}`, a: c.refs[i], b: v })), ratios: c.deltas.map((d) => 1 + d),
     band: [Math.max(0.01, 1 - bandRel), 1 + bandRel], how, a: ra.value, b: rb.value, na: ra.n, nb: rb.n, aba: c,
@@ -406,7 +406,7 @@ function judge(ra, rb, m, bothA = false) {
   const am = new Map(ra.reps.filter(ok).filter((x) => x.p).map((x) => [x.p, x.v]));
   const pairs = rb.reps.filter(ok).filter((x) => x.p && am.has(x.p)).map((x) => ({ p: x.p, a: am.get(x.p), b: x.v }));
   // a verdict needs MIN_REPS pairs, or without pairs MIN_REPS valid reps a side; with fewer the change is shown
-  // but the cell is "invalid", never Pass
+  // but the cell is "invalid", never "within bar"
   let pct, dabs, ref, agree, how, ratios, enough;
   if (pairs.length) {
     ratios = pairs.map((x) => x.b / x.a);
@@ -436,12 +436,12 @@ function judge(ra, rb, m, bothA = false) {
   } else {
     band = [Math.max(0.01, Math.min(1 - relBar / 100, 1 - absBar / ref)), Math.max(1 + relBar / 100, 1 + absBar / ref)];
   }
-  return { status: !enough ? "invalid" : flag ? (worse ? "fail" : "exceed") : "pass", pct, dabs, pairs, ratios, band, how, a: ra.value, b: rb.value, na: ra.n, nb: rb.n,
+  return { status: !enough ? "invalid" : flag ? (worse ? "worse" : "better") : "within", pct, dabs, pairs, ratios, band, how, a: ra.value, b: rb.value, na: ra.n, nb: rb.n,
     why: enough ? null : `too few reps to judge: ${how}, a verdict needs ${MIN_REPS} pairs or ${MIN_REPS} reps a side` };
 }
 const MIN_REPS = 5;
 // a judged cell, or an invalid one with too few reps to judge: both have a change to draw
-const compared = (j) => ["pass", "fail", "exceed", "invalid", "noisy"].includes(j.status) && j.pct != null;
+const compared = (j) => ["within", "worse", "better", "invalid", "noisy"].includes(j.status) && j.pct != null;
 // The metric a cell is judged on: the tab's, except that TPS takes both sides' client rate where the two do not
 // both have the server-side one (a cell the server rate was not sampled for), so such a cell is still judged.
 const cellMetric = (c, m) => (m === "server_ops" && !(c.a.server_ops && c.b.server_ops) && c.a.ops && c.b.ops ? "ops" : m);
@@ -467,7 +467,7 @@ function absText(m, v) {
   return `${sign(v)}${+a.toPrecision(3)} ${u}`;
 }
 // a cell with no measurement of the metric, or too few reps to judge, is "invalid" (its own why says which)
-const STATUS_TEXT = { fail: "Fail", exceed: "Exceed", pass: "Pass", invalid: "Invalid", noisy: "Noisy" };
+const STATUS_TEXT = { worse: "Worse", within: "Within bar", better: "Better", invalid: "Invalid", noisy: "Noisy" };
 
 // ---------- panels (the #4959 report's per-command panels) ----------
 const TICKS = [-75, -50, -25, -10, -5, -2, 0, 2, 5, 10, 25, 50, 100, 200, 300];
@@ -574,9 +574,9 @@ function panels(cells, m) {
   const [rel, abs] = S.bar, unit = metricBar(m)[2];
   return h("section", { class: "block", id: "panels", "data-ui": "Compare Panels" },
     h("p", { class: "legend", "data-ui": "Compare Legend" },
-      h("span", { class: "sw worse" }), "Fail",
-      h("span", { class: "sw inside" }), "Pass",
-      h("span", { class: "sw better" }), "Exceed",
+      h("span", { class: "sw worse" }), "Worse",
+      h("span", { class: "sw inside" }), "Within bar",
+      h("span", { class: "sw better" }), "Better",
       [...cells.values()].some((c) => onBoth(c) && verdict(c, m).status === "invalid") ? [h("span", { class: "sw invalid" }), `Invalid (no measurement, or under ${MIN_REPS} pairs)`] : null,
       h("span", { class: "sw cband" }), `bar: ${rel}% and ${abs} ${unit}`,
       h("span", { class: "sw whisker" }), "min to max",
@@ -585,7 +585,7 @@ function panels(cells, m) {
     h("div", { class: "panels" }, figs));
 }
 
-// Fail / Pass / Exceed over the cells on both series, one total row
+// Worse / Within bar / Better over the cells on both series, one total row
 // (and Invalid, when a cell on both lacks the metric on a side or has too few reps to judge)
 function tally(cells, m) {
   const both = [...cells.values()].filter(onBoth);
@@ -593,7 +593,7 @@ function tally(cells, m) {
     h("p", { class: "empty", "data-ui": "Empty Note" }, "A and B have no cell in common, so there is nothing to judge. The cells each one has are listed below."));
   const js = both.map((c) => verdict(c, m));
   const t = Object.fromEntries(Object.keys(STATUS_TEXT).map((s) => [s, js.filter((j) => j.status === s).length]));
-  const cols = [["fail", "Fail"], ["pass", "Pass"], ["exceed", "Exceed"], ...(t.invalid ? [["invalid", "Invalid"]] : []), ...(t.noisy ? [["noisy", "Noisy"]] : [])];
+  const cols = [["worse", "Worse"], ["within", "Within bar"], ["better", "Better"], ...(t.invalid ? [["invalid", "Invalid"]] : []), ...(t.noisy ? [["noisy", "Noisy"]] : [])];
   return h("section", { class: "block", id: "tally", "data-ui": "Verdict Totals" },
     h("table", { class: "coverage tally", "data-ui": "Verdict Totals Table" },
       h("thead", {}, h("tr", {}, h("td", {}), cols.map(([, x]) => h("th", { scope: "col", class: "num" }, x)))),

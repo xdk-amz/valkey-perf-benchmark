@@ -563,9 +563,9 @@
    "pages": ["Compare"]
   },
   "Verdict Totals Table": {
-   "purpose": "Fail, Pass and Exceed over every cell both series have.",
+   "purpose": "Worse, Within bar and Better over every cell both series have.",
    "fields": "cells[].metrics.<metric>, cells[].reps[]",
-   "format": "a column per verdict, Fail | Pass | Exceed, with Invalid and Noisy only when some cell is one of them; one Total row",
+   "format": "a column per verdict, Worse | Within bar | Better, with Invalid and Noisy only when some cell is one of them; one Total row",
    "hidden": "a comparison with no shared cell shows the note instead",
    "pages": ["Compare"]
   },
@@ -579,7 +579,7 @@
   "Compare Legend": {
    "purpose": "What a row's colour, its band and its dots mean, and what bar is in force.",
    "fields": "bars.json <metric>, metrics.json <metric>.operator",
-   "format": "swatches: Fail, Pass, Exceed, Invalid (no measurement, or under 5 pairs) when any cell is, \"bar: 5% and 50 ns per call\", min to max, \u00b11 std dev, pairs, B against A (hover)",
+   "format": "swatches: Worse, Within bar, Better, Invalid (no measurement, or under 5 pairs) when any cell is, \"bar: 5% and 50 ns per call\", min to max, \u00b11 std dev, pairs, B against A (hover)",
    "hidden": "with Compare Panels",
    "pages": ["Compare"]
   },

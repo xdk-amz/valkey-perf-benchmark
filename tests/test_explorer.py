@@ -726,8 +726,8 @@ def test_compare_reproduces_the_4959_verdicts():
         q[m] = series(PR_ID, "none", PR_ID, m)
     got = harness("compare", q, BASE, PR)
     plain = got["plain"]["counts"]
-    # PR vs unstable, no TTLs: 69 of 71 cells pass (Fail / Pass / Exceed 2 / 60 / 9)
-    assert (plain["fail"], plain["pass"], plain["exceed"]) == (2, 60, 9)
+    # PR vs unstable, no TTLs: 69 of 71 cells within bar or better (Worse / Within bar / Better 2 / 60 / 9)
+    assert (plain["worse"], plain["within"], plain["better"]) == (2, 60, 9)
     # by default the series are builds: the PR's head against its unstable merge-base, one run file each
     assert got["default"]["counts"] == plain and got["default"]["bar"] == [2, 20]
     base, pr = load(BASE)["run"]["build"], load(PR)["run"]["build"]
@@ -752,8 +752,8 @@ def test_compare_reproduces_the_4959_verdicts():
 
     def summed(mixes):
         cs = [got[m]["counts"] for m in mixes]
-        return sum(c["fail"] for c in cs), sum(
-            c["fail"] + c["pass"] + c["exceed"] for c in cs
+        return sum(c["worse"] for c in cs), sum(
+            c["worse"] + c["within"] + c["better"] for c in cs
         )
 
     # within the PR run, each mix against no TTLs: 76 of 344 and 37 of 204 cells slower
@@ -767,7 +767,7 @@ def test_compare_bar_is_part_of_the_verdict():
         "compare", {"wide": series(BASE_ID, "none", PR_ID, "none", (5, 50))}, BASE, PR
     )["wide"]
     assert c["bar"] == [5, 50] and c["hash"].endswith("&rel=5&abs=50")
-    assert (c["counts"]["fail"], c["counts"]["pass"], c["counts"]["exceed"]) == (
+    assert (c["counts"]["worse"], c["counts"]["within"], c["counts"]["better"]) == (
         0,
         64,
         7,
@@ -786,16 +786,19 @@ def test_compare_works_between_any_two_run_files():
     iot = got["iot"]
     assert (
         iot["m"],
-        sum(iot["counts"][k] for k in ("fail", "pass", "exceed")),
+        sum(iot["counts"][k] for k in ("worse", "within", "better")),
         iot["counts"]["notOnBoth"],
     ) == ("ops", 12, 0)
     assert iot["diff"] == ["io_threads"] and iot["fa"] != iot["fb"]
     b = got["back"]["counts"]
-    assert (b["fail"], b["exceed"]) == (iot["counts"]["exceed"], iot["counts"]["fail"])
+    assert (b["worse"], b["better"]) == (
+        iot["counts"]["better"],
+        iot["counts"]["worse"],
+    )
     s = got["same"]["counts"]
-    assert (s["fail"], s["pass"], s["exceed"]) == (0, 12, 0)
+    assert (s["worse"], s["within"], s["better"]) == (0, 12, 0)
     a = got["apart"]["counts"]
-    assert a["fail"] + a["pass"] + a["exceed"] == 0 and a["notOnBoth"] == 12 + 115
+    assert a["worse"] + a["within"] + a["better"] == 0 and a["notOnBoth"] == 12 + 115
 
 
 SESSION = re.compile(r"^(.*?)(?:r\d+|\.\d+)(\.a\d+)?$")
@@ -927,18 +930,18 @@ def test_each_metric_judges_in_its_own_direction(tmp_path):
         {t: f"#a=a-run&b=b-run&m={t}" for t in ("tps", "p50", "p99", "mem")},
         *files,
     )
-    want = {"tps": "exceed", "p50": "fail", "p99": "exceed", "mem": "fail"}
+    want = {"tps": "better", "p50": "worse", "p99": "better", "mem": "worse"}
     for t, status in want.items():
         c = got[t]["counts"]
         assert (
             c[status] == 12
-            and sum(c[k] for k in ("fail", "pass", "exceed", "invalid")) == 12
+            and sum(c[k] for k in ("worse", "within", "better", "invalid")) == 12
         ), (t, c)
 
 
 @node
 def test_the_definitions_operator_sets_which_way_is_better(tmp_path):
-    """The verdict follows the metric's operator: flip `ops` to "<" and B's higher throughput reads as a Fail."""
+    """The verdict follows the metric's operator: flip `ops` to "<" and B's higher throughput reads as Worse."""
     a = scaled(load(CI1), "a-run", {})
     b = scaled(load(CI1), "b-run", {"ops": 2})
     files = write(tmp_path, a, b)
@@ -959,7 +962,7 @@ def test_the_definitions_operator_sets_which_way_is_better(tmp_path):
         },
         *files,
     )
-    assert got["higher"] == ["exceed"] and got["lower"] == ["fail"]
+    assert got["higher"] == ["better"] and got["lower"] == ["worse"]
     defs, bars = got["v1"]
     assert defs["ops"]["operator"] == ">" and defs["p99_ms"]["operator"] == "<"
     assert "bar" not in defs["ops"] and "better" not in defs["ops"]
@@ -978,7 +981,7 @@ def test_a_cell_no_rep_measured_is_invalid(tmp_path):
                 r.pop(m)
     files = write(tmp_path, a, schema.finish(b))
     got = harness("compare", {"x": "#a=a-run&b=b-run&m=tps"}, *files)["x"]
-    assert got["counts"]["invalid"] == 3 and got["counts"]["pass"] == 9
+    assert got["counts"]["invalid"] == 3 and got["counts"]["within"] == 9
     why = harness(
         "eval:compare",
         {
@@ -1012,9 +1015,9 @@ def test_a_metric_missing_on_either_side_is_invalid(tmp_path):
         "compare", {"p50": series(BASE_ID, "none", PR_ID, "none") + "&m=p50"}, BASE, PR
     )["p50"]
     assert sets["counts"] == {
-        "fail": 0,
-        "pass": 0,
-        "exceed": 0,
+        "worse": 0,
+        "within": 0,
+        "better": 0,
         "invalid": 72,
         "noisy": 0,
         "notOnBoth": 43,
@@ -1237,9 +1240,9 @@ def test_compare_pairs_every_cell_of_a_matrix_session_and_says_its_io_threads(tm
     ]
     assert got["matched"] == len(ci["cells"])  # every cell, not one io-threads value's
     assert got["counts"] == {
-        "fail": 0,
-        "pass": 0,
-        "exceed": len(ci["cells"]),
+        "worse": 0,
+        "within": 0,
+        "better": len(ci["cells"]),
         "invalid": 0,
         "noisy": 0,
         "notOnBoth": 0,
@@ -1279,16 +1282,16 @@ def test_compare_a_build_takes_every_run_file_and_pairs_each_setup(tmp_path):
     g = got["builds"]
     assert g["runs"] == [2, 2] and g["roundTrip"]
     assert sorted(g["setups"]) == [[CI1_ID, "b-iot1"], [CI9_ID, "b-iot9"]]
-    assert (g["counts"]["exceed"], g["counts"]["fail"], g["counts"]["notOnBoth"]) == (
+    assert (g["counts"]["better"], g["counts"]["worse"], g["counts"]["notOnBoth"]) == (
         12,
         12,
         0,
     )
     # a cell is one row per setup, never averaged across io-threads
-    assert {v for k, v in g["verdicts"].items() if "io-threads 1" in k} == {"exceed"}
-    assert {v for k, v in g["verdicts"].items() if "io-threads 9" in k} == {"fail"}
+    assert {v for k, v in g["verdicts"].items() if "io-threads 1" in k} == {"better"}
+    assert {v for k, v in g["verdicts"].items() if "io-threads 9" in k} == {"worse"}
     assert "get · pipeline 1 · io-threads 9" in g["rows"]
-    assert got["files"]["runs"] == [1, 1] and got["files"]["counts"]["exceed"] == 12
+    assert got["files"]["runs"] == [1, 1] and got["files"]["counts"]["better"] == 12
 
 
 CERTIFY_SET = "lineage-x-001-certify-2026-12-02"
@@ -1331,7 +1334,7 @@ def test_compare_scopes_a_build_side_to_one_data_set(tmp_path):
     s = got["scoped"]
     assert s["runs"] == [1, 1] and s["setups"] == [["a-certify", "b-certify"]]
     assert (s["a"]["d"], s["b"]["d"]) == (CERTIFY_SET, CERTIFY_SET)
-    assert s["matched"] == 12 and s["counts"]["exceed"] == 12 and s["pooled"] == []
+    assert s["matched"] == 12 and s["counts"]["better"] == 12 and s["pooled"] == []
     # unscoped, each side pools its two sittings, and the page says so: twice the cells judged
     p = got["pooled"]
     assert p["runs"] == [2, 2] and p["matched"] == 24
@@ -1415,7 +1418,7 @@ def test_compare_a_build_split_over_clients_covers_every_cell(tmp_path):
     assert g["diff"] == ["server_config"]
     assert sorted(g["setups"]) == [["a-c8g", "b-c8g"], ["a-m8g", "b-m8g"]]
     c = g["counts"]
-    assert (c["fail"], c["exceed"], c["notOnBoth"]) == (
+    assert (c["worse"], c["better"], c["notOnBoth"]) == (
         8,
         4,
         0,
@@ -1785,7 +1788,7 @@ def test_every_sent_compare_link_still_opens(tmp_path):
     for k in ("hot20", "785c"):
         a, b = (dict(x.split("=", 1) for x in SENT[k][1:].split("&"))[s] for s in "ab")
         assert (got[k]["a"]["r"], got[k]["b"]["r"], got[k]["notes"]) == (a, b, [])
-        assert got[k]["counts"]["pass"] == 12
+        assert got[k]["counts"]["within"] == 12
     r = got["renamed"]
     assert (r["a"]["r"], r["b"]["r"]) == (PUBLISHED[5], PUBLISHED[7])
     assert len(r["notes"]) == 2 and PUBLISHED[5] in r["notes"][0]
@@ -1801,7 +1804,7 @@ def test_every_sent_compare_link_still_opens(tmp_path):
         "sl": "none",
     }
     c = f["counts"]
-    assert (c["fail"], c["pass"], c["exceed"]) == (2, 60, 9) and f["notes"] == []
+    assert (c["worse"], c["within"], c["better"]) == (2, 60, 9) and f["notes"] == []
     s = got["short"]
     assert (
         s["a"]["r"] == f"valkey-io/valkey@{ci['run']['build']['sha']}"
@@ -2414,7 +2417,7 @@ def test_rows_name_a_cells_config_by_its_short_key(tmp_path):
     assert sorted(g["setups"]) == [["a-plain", "b-plain"], ["a-tier", "b-tier"]]
     assert all("{" not in r and len(r) < 60 for r in g["rows"]), g["rows"]
     assert {r.split(" · ")[-1] for r in g["rows"]} == {"config plain", "config tier"}
-    assert g["matched"] == 24 and g["panelRows"] == 24 and g["counts"]["pass"] == 24
+    assert g["matched"] == 24 and g["panelRows"] == 24 and g["counts"]["within"] == 24
 
 
 @node
@@ -2433,7 +2436,7 @@ def test_tps_judges_the_client_rate_where_the_server_rate_is_missing(tmp_path):
     assert (
         got["m"] == "server_ops"
         and got["counts"]["invalid"] == 0
-        and got["counts"]["exceed"] == 12
+        and got["counts"]["better"] == 12
     )
 
 
@@ -2602,10 +2605,10 @@ def test_a_change_on_too_few_reps_is_never_a_pass(tmp_path):
     }
     got = harness("compare", q, *files)
     c = got["three"]["counts"]
-    assert (c["invalid"], c["pass"], c["fail"]) == (12, 0, 0)
-    assert got["five"]["counts"]["fail"] == 12
+    assert (c["invalid"], c["within"], c["worse"]) == (12, 0, 0)
+    assert got["five"]["counts"]["worse"] == 12
     assert got["unpaired"]["counts"]["invalid"] == 12
-    assert got["unpaired5"]["counts"]["fail"] == 12
+    assert got["unpaired5"]["counts"]["worse"] == 12
     one = harness(
         "eval:compare",
         {
@@ -2795,9 +2798,9 @@ def test_aba_reps_are_judged_by_the_lineage_rule(tmp_path):
         },
         *files,
     )
-    assert got["aba"]["m"] == "ops" and got["aba"]["counts"]["fail"] == 12
+    assert got["aba"]["m"] == "ops" and got["aba"]["counts"]["worse"] == 12
     assert (
-        got["rerun"]["counts"]["fail"] == 12
+        got["rerun"]["counts"]["worse"] == 12
     )  # the rerun's -20%, not the first pass's +4%
     assert got["noisy"]["counts"]["noisy"] == 12
     # A reps at the odd slots here: B at 0 and 2 has an A after it only, so in a certification only the second counts
@@ -2814,8 +2817,8 @@ def test_aba_reps_are_judged_by_the_lineage_rule(tmp_path):
         },
         *files,
     )
-    assert one["j"][:2] == ["exceed", 1] and one["j"][2].startswith("ABA, 1 B rep")
-    assert one["g"][:2] == ["exceed", 2] and one["g"][2].startswith("ABA, 2 B reps")
+    assert one["j"][:2] == ["better", 1] and one["j"][2].startswith("ABA, 1 B rep")
+    assert one["g"][:2] == ["better", 2] and one["g"][2].startswith("ABA, 2 B reps")
     assert one["k"] == ["g1.a2", 3, -20]
 
 
@@ -2841,11 +2844,11 @@ def test_only_the_a_to_a_spread_makes_a_cell_noisy(tmp_path):
         },
         *files,
     )
-    assert (got["jumps"]["counts"]["exceed"], got["jumps"]["counts"]["noisy"]) == (
+    assert (got["jumps"]["counts"]["better"], got["jumps"]["counts"]["noisy"]) == (
         12,
         0,
     )
-    assert (got["inside"]["counts"]["pass"], got["inside"]["counts"]["noisy"]) == (
+    assert (got["inside"]["counts"]["within"], got["inside"]["counts"]["noisy"]) == (
         12,
         0,
     )
@@ -2864,7 +2867,7 @@ def test_only_the_a_to_a_spread_makes_a_cell_noisy(tmp_path):
         *files,
     )
     # B's own spread is reported with the cell, and names itself only in a noisy cell's reason
-    assert one["jumps"][:3] == ["exceed", 10, 11.1111] and one["jumps"][3] is None
+    assert one["jumps"][:3] == ["better", 10, 11.1111] and one["jumps"][3] is None
     assert one["spread"][:2] == ["noisy", -3] and one["spread"][2] == 0
     assert one["spread"][3] == "noisy: A-to-A spread 6% (above 5%); B-to-B spread 0%"
 
@@ -2903,10 +2906,10 @@ def test_a_variant_cell_pairs_with_the_base_cell_of_another_build(tmp_path):
     # the unstable run pairs with the tiering-off run and, its variant, the tiering-on run: every cell on both
     assert sorted(g["g"]["setups"]) == [[CI1_ID, "b-off"], [CI1_ID, "b-on"]]
     c = g["g"]["counts"]
-    assert (c["notOnBoth"], c["fail"], c["pass"]) == (0, 12, 12)
+    assert (c["notOnBoth"], c["worse"], c["within"]) == (0, 12, 12)
     assert any(r.split(" · ")[0].endswith("-tier") for r in g["g"]["rows"])
     # a link to the two run files pairs them by the base too
-    assert g["run"]["counts"]["fail"] == 12 and g["run"]["counts"]["notOnBoth"] == 0
+    assert g["run"]["counts"]["worse"] == 12 and g["run"]["counts"]["notOnBoth"] == 0
     # each side's server settings are rows of the config table, the one place that states them
     s = harness(
         "eval:compare",
