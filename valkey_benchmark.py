@@ -666,6 +666,7 @@ class ClientRunner:
             rerun=" ".join(rerun),
             reproduce=info.get("reproduce"),
             session=info.get("session"),
+            session_id_=info.get("session_id"),
         )
         # the writes of one session go to one folder (runs_dir), where they join into one run per build
         vpb_result.write_run(Path(info.get("runs_dir") or self.results_dir), doc)

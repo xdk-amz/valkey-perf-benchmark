@@ -56,6 +56,8 @@ def manifest_entry(
         # where that file is, when it is not on the site: the results repo at the commit this was built from
         "series_url": series_url,
         "data_set": run["data_set"],
+        # the sitting the run was made in, when its file names one: null in a run written before session ids
+        "session_id": run.get("session_id"),
         "families": sorted({c["family"] for c in doc["cells"]}),
         "mixes": sorted({c["mix"] for c in doc["cells"]}),
         "build": {k: run["build"][k] for k in ("repo", "ref", "sha", "time")},

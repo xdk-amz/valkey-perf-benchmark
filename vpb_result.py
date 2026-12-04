@@ -784,6 +784,14 @@ def add_arguments(p, benchmark: bool = True) -> None:
         "(default community)",
     )
     p.add_argument(
+        "--session-id",
+        default=None,
+        type=_session_id,
+        help="id of the session these runs belong to, for the run files: a driver that shards one session "
+        "over several hosts gives every shard the same id, so a reader knows their runs are one sitting "
+        "(default: one derived from this invocation's session start). No host name or id in it",
+    )
+    p.add_argument(
         "--ref",
         default=None,
         help="branch or tag the builds come from, for the run file, used only when neither the build's "
@@ -822,6 +830,12 @@ def add_arguments(p, benchmark: bool = True) -> None:
 def _data_set(value: str) -> str:
     if not schema.DATA_SET.match(value):
         raise ValueError(f"not a data set: {value!r}")
+    return value
+
+
+def _session_id(value: str) -> str:
+    if not schema.SESSION_ID.match(value):
+        raise ValueError(f"not a session id: {value!r}")
     return value
 
 
@@ -994,6 +1008,23 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def session_id(session: Optional[str]) -> Optional[str]:
+    """The id of the session a run was made in, from when that session started: ``s<start, compact UTC>-<4 hex
+    of the start>``, such as ``s20261202t210133z-9b41``. Derived, so every run and both builds of one
+    invocation take the same id without being told it; the shards of one driver session run as invocations of
+    their own and take the driver's id from --session-id. Holds no host name or id. None for a run with no
+    session.
+    """
+    if not session:
+        return None
+    try:
+        t = datetime.fromisoformat(str(session).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    stamp = t.astimezone(timezone.utc).strftime("%Y%m%dt%H%M%Sz")
+    return f"s{stamp}-{hashlib.sha256(str(session).encode('utf-8')).hexdigest()[:4]}"
+
+
 def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9.]+", "-", str(text).lower()).strip("-.") or "x"
 
@@ -1065,18 +1096,23 @@ def run_doc(
     key_names: Optional[Dict[str, Any]] = None,
     order: Optional[Dict[str, Any]] = None,
     sampling: Optional[Dict[str, Any]] = None,
+    session_id_: Optional[str] = None,
 ) -> Dict[str, Any]:
     """A vpb-result run file. facts["server_config"] is the settings every cell shares; each cell carries its
     config's id in configs and its own other settings. run_id None: new_run_id(id_parts). key_names: the config's
     declaration of the key names it writes itself (keynames.declaration). order: the run's ABA order
     (matrix_order), on the run of a run that ran ABA so a reader judges its reps by the order they ran in.
     sampling: the per-second sampling of a run that was sampled, its sources and the CPU the sampler thread took.
+    session_id_: the session's id, the driver's own when it named one (--session-id), else session_id(session).
     """
+    sid = session_id_ or session_id(session)
     run = {
         "id": run_id,
         "data_set": data_set,
         "scenario": scenario,
         "session": session,
+        # absent in files written before it, and in a run whose session is not known
+        **({"session_id": sid} if sid else {}),
         "started": started,
         "finished": finished,
         "build": {
@@ -1141,13 +1177,19 @@ PER_CELL_FIELDS = ("server_config", "io_threads", "cores", "cpu_pinning")
 
 
 def group_key(run: Dict[str, Any]) -> str:
-    """What makes two writes one run: the data set, the session and every fingerprint field but the ones that
-    split between the run and its cells (PER_CELL_FIELDS)."""
+    """What makes two writes one run: the data set, the session (when it started and its id) and every
+    fingerprint field but the ones that split between the run and its cells (PER_CELL_FIELDS).
+    """
     f = fingerprint.fields(run)
     for k in PER_CELL_FIELDS:
         f.pop(k, None)
     return fingerprint.canonical(
-        {"fields": f, "session": run["session"], "data_set": run["data_set"]}
+        {
+            "fields": f,
+            "session": run["session"],
+            "session_id": run.get("session_id"),
+            "data_set": run["data_set"],
+        }
     )
 
 
@@ -1284,6 +1326,7 @@ def rewrite(
         data_set=r["data_set"],
         scenario=r["scenario"],
         session=r["session"],
+        session_id_=r.get("session_id"),
         build=build,
         harness_=r["harness"],
         configs=r["configs"],
@@ -1531,9 +1574,11 @@ def benchmark_run(
     run_id: Optional[str] = None,
     reproduce: Optional[str] = None,
     session: Optional[str] = None,
+    session_id_: Optional[str] = None,
 ) -> Dict[str, Any]:
     """The run file of benchmark.py invocations of one build on one setup in one session (session: when the
-    harness sitting started; write_run joins the writes of one session). facts: ``server_host``,
+    harness sitting started; write_run joins the writes of one session; session_id_: the session's id, the
+    driver's own when it named one, else one derived from its start). facts: ``server_host``,
     ``client_host``, ``server_cpus``, ``client_cpus``, ``build_info``, ``server_config``, ``load_generator``,
     ``network_path``, ``io_threads``. reproduce replaces the benchmark.py command line (scenario.py runs give
     their own)."""
@@ -1545,6 +1590,7 @@ def benchmark_run(
         data_set=data_set,
         scenario=family(cfg),
         session=session,
+        session_id_=session_id_,
         build=build,
         harness_=h,
         configs={cid: entry},
@@ -1638,6 +1684,7 @@ def matrix_runs(
     client_cpus: Optional[str],
     network: str,
     sampling: Optional[Dict[str, Any]] = None,
+    session_id_: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """The run files of a matrix run, one session: one per build, holding every cell that build ran. The server
     settings and the setup facts (io-threads, pinning, cores) a run's cells do not all share are each cell's own;
@@ -1648,7 +1695,9 @@ def matrix_runs(
     ABA run (manifest["order"] "aba") the reps of a cell take the ABA pair ids of their run order instead
     (sequence_pairs over window_order_slot, the anchor manifest["builds"][0]), and the run records its order.
     server_cpus: cell id -> the server's CPUs; network: network_path() of the run; sampling: the run's per-second
-    sampling (sources and the sampler thread's CPU), None when it was not sampled.
+    sampling (sources and the sampler thread's CPU), None when it was not sampled. session_id_: the session's
+    id, the driver's own when it named one (--session-id), so every shard of one driver session shares it; else
+    one derived from this invocation's session start, which both builds' runs here take.
     """
     h = harness()
     fam = family(cfg)
@@ -1789,6 +1838,7 @@ def matrix_runs(
                 data_set=data_set,
                 scenario=fam,
                 session=session,
+                session_id_=session_id_,
                 build={
                     "repo": g["repo"],
                     "ref": g["ref"],

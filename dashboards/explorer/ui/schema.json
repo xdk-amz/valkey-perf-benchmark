@@ -130,9 +130,9 @@
   },
   "Pooled Warning": {
    "purpose": "Says that a side holds runs of more than one sitting of the harness, so the comparison crosses sessions.",
-   "fields": "runs[].data_set",
+   "fields": "runs[].session_id, runs[].data_set for a run written before session ids",
    "format": "a line per side: \"B: pooled across 5 sessions: not a same-session comparison\"",
-   "hidden": "a side whose runs carry one data set shows none; a link scoped with ad= or bd= shows none",
+   "hidden": "a side whose runs are of one session shows none; a run-id side is one run file, so it shows none",
    "pages": ["Compare"]
   },
   "Empty Note": {

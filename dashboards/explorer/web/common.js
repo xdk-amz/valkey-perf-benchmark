@@ -192,7 +192,8 @@ async function fetchJson(url, name) {
 
 function manifestEntry(doc) {
   const run = doc.run, fp = run.fingerprint;
-  return { id: run.id, file: `${run.id}.json`, series_file: run.series_file || null, series_url: null, data_set: run.data_set, families: [...new Set(doc.cells.map((c) => c.family))].sort(),
+  return { id: run.id, file: `${run.id}.json`, series_file: run.series_file || null, series_url: null, data_set: run.data_set,
+    session_id: run.session_id || null, families: [...new Set(doc.cells.map((c) => c.family))].sort(),
     mixes: [...new Set(doc.cells.map((c) => c.mix))].sort(), build: run.build, started: run.started, cells: doc.cells.length,
     cell_ids: doc.cells.reduce((o, c) => { ((o[c.family] ||= {})[c.mix] ||= []).push(c.id); return o; }, {}),
     fingerprint: { hash: fp.hash, io_threads: fp.io_threads, cores: fp.cores, server: fp.server.instance_type,

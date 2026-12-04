@@ -121,13 +121,17 @@ A build side holds every run file of its commit in the scenario, and those can
 come from several sittings of the harness: one commit is measured again in each
 screen it is a parent of, and pooling those runs with a certification's judges
 each cell on reps from more than one sitting. `ad` and `bd` scope a side to one
-data set, which is the sitting as it was published (the shards of one matrix
-session share it), so the link opens that run batch alone; a data set no run of
-the build carries is said above the comparison and the side keeps every run. A
-side left pooling more than one data set is named at the top of the page, as
-`B: pooled across 5 sessions: not a same-session comparison`; a side whose runs
-carry one data set shows nothing. A `#a=<run id>&b=<run id>` link needs no
-scope: one run file is one sitting.
+data set, so the link opens that batch alone; a data set no run of the build
+carries is said above the comparison and the side keeps every run. A data set
+is not a session, though: a screen and the reruns that fill its noisy cells are
+published under one name, and a certification sharded over hosts is one session
+under one name. A side left holding more than one session is named at the top of
+the page, as `B: pooled across 5 sessions: not a same-session comparison`; the
+sessions counted are the `run.session_id` of the side's runs, and for a run
+written before those ids its data set, read as the sitting it was published as.
+A `#a=<run id>&b=<run id>` link needs no scope and never warns: one run file is
+one sitting, which is why a run-id link is the same-session comparison to give a
+reader.
 
 ## Publishing
 

@@ -5,7 +5,7 @@
 | rep | One measurement of a cell. |
 | cell | One config of a scenario (`mixed-rw` `zipf80-v5120-tiering`) on given hardware, branch and commit, with its reps. |
 | run | The cells run for a scenario on the same host pair, branch, commit and session. One file. |
-| session | One sitting of the harness: a `scenario.py` or `benchmark.py` invocation, or a matrix run. |
+| session | One sitting of the harness: a `scenario.py` or `benchmark.py` invocation, or a matrix run. A sitting sharded over several hosts is one session, and every shard's runs carry its id. |
 
 One file per run. What every cell of the run shares is the run's: the build, the
 hosts, the load generator, network path, the harness commit, the scenario, the
@@ -22,7 +22,8 @@ session joins the run file of its build there.
 {
   "schema": "vpb-result",
   "run": {
-    "id": "...", "data_set": "...", "scenario": "mixed-rw", "session": "...", "started": "...", "finished": "...",
+    "id": "...", "data_set": "...", "scenario": "mixed-rw", "session": "...", "session_id": "...",
+    "started": "...", "finished": "...",
     "build": {"repo": "...", "ref": "...", "sha": "...", "time": "...", "version": "...", "source_date_epoch": 0},
     "harness": {"repo": "...", "sha": "..."},
     "configs": {"<config id>": {"path": "scenarios/mixed-rw/configs/zipf80.json", "inline": null}},
@@ -51,7 +52,8 @@ A field the run could not read is null.
 |---|---|
 | `id` | Lowercase id, unique in a results repository; the file is `<id>.json`. Written as `<started date>-<scenario>-<ref>-<commit, 9 hex>-<8 hex of the fingerprint hash and the session>`. |
 | `scenario` | The scenario every cell ran (each cell's `family`). |
-| `session` | When the session that ran the run started (ISO 8601), or null. |
+| `session` | When the session that ran the run started (ISO 8601), or null. One invocation of the harness, so the shards of one sharded session each have their own. |
+| `session_id` | The session the run was made in, the same in every run file of that one sitting: both builds of an A/B, every scenario leg, and every shard of a sitting a driver sharded over hosts, which names it with `--session-id`. Without one, `s<the session's start, compact UTC>-<4 hex of that start>` (`vpb_result.session_id`), so one invocation's runs share it on their own. Lowercase, at most 64 characters, and never a host name or id. Absent in files written before it, and in a run whose session is not known; a reader with no id to go on reads a run's data set as its sitting. Not a fingerprint field, and not part of the run id. |
 | `data_set` | `official-ci`, `curated:<owner>`, `community`, `fork:<owner>/<repo>` (`--data-set`), or a published data set: `lineage-<lineage>-<node>-<screen\|certify>-<date>`, `pr-<repo>-<number>-<date>`, `version-matrix-<span>-<date>` or `baseline-<scenario>-<label>-<date>` (`publish --dataset`). |
 | `started`, `finished` | ISO 8601 times of the first and last rep. |
 | `build.repo`, `build.ref`, `build.sha` | `owner/name`, the branch or tag, the 40-hex commit. The repository and branch the build itself names, never a lookup by commit: GitHub answers a fork's commit through its parent repository. Per field, the first source that answers: the build's own checkout (its origin remote, and the branch HEAD was on or a branch at the commit), then a `build-info.json` beside the binary for a build shipped as a bare file, then `--repository` / `--ref` (`dashboards/explorer/README.md`). A run whose build has no repository or branch is not written. |

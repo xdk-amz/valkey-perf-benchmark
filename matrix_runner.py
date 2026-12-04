@@ -1120,6 +1120,8 @@ class Runner:
                 any(c["point"].get("tls") for c in cells),
             ),
             sampling=self.sampling_record(),
+            # the shards of one driver session are told its id; without one this invocation takes its own
+            session_id_=getattr(self.args, "session_id", None),
         )
         paths = {vpb_result.write_run(self.out, d, merge=False) for d in docs}
         for stale in self.run_files - paths:

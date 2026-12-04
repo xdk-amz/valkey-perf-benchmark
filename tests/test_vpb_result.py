@@ -287,11 +287,13 @@ def matrix_docs(
     cpus_per_io_thread=False,
     per_io_thread_runs=False,
     slots=None,
+    session_id=None,
 ):
     """The run files of one matrix session. cpus_per_io_thread: the server takes a CPU per io thread, as a
     matrix run does, so the pinning and cores follow a cell's io-threads. per_io_thread_runs: write the
     session's cells in one call per io-threads value, the files published data was split into. slots: keep only
     the first N run-order slots of every cell, what an incremental save part way through a run holds.
+    session_id: the id a driver gives the session its shards are part of (--session-id).
     """
     cfg = matrix_runner.load("command-throughput", "@iot4-p1")
     cells_ = [c for g in cfg["test_groups"] for c in g["scenarios"]]
@@ -342,7 +344,7 @@ def matrix_docs(
         cfg, cs, [r for r in rows if r["scenario_id"] in {c["id"] for c in cs}],
         manifest, data_set="community", repository=repository, ref=ref,
         server_cpus=server_cpus, client_cpus="16-31",
-        network="network, separate hosts")  # fmt: skip
+        network="network, separate hosts", session_id_=session_id)  # fmt: skip
     if not per_io_thread_runs:
         return write(cells_), cells_
     docs = []
@@ -478,6 +480,39 @@ def test_regroup_refuses_one_cell_measured_on_two_setups():
     assert vpb_result.group_key(a["run"]) == vpb_result.group_key(b["run"])
     with pytest.raises(ValueError, match="two setups"):
         vpb_result.regroup([a, b])
+
+
+def test_every_build_of_a_matrix_session_carries_the_session_it_was_made_in():
+    docs, _ = matrix_docs()
+    session = docs[0]["run"]["session"]
+    # one id for both builds, derived from when the session started, so a reader sees one sitting
+    assert len(docs) == 2 and {d["run"]["session"] for d in docs} == {session}
+    assert {d["run"]["session_id"] for d in docs} == {"s20261119t100100z-5440"}
+    assert vpb_result.session_id(session) == "s20261119t100100z-5440"
+
+
+def test_every_shard_of_one_driver_session_carries_the_id_it_was_given():
+    """A sitting sharded over hosts is invocations of its own, each with its own start: the driver names the
+    session, and every shard's run files carry that id."""
+    driven = "s20261119t095500z-0a1c"
+    first, _ = matrix_docs(session_id=driven)
+    second, _ = matrix_docs(
+        session_id=driven, io_threads=[8] * 23, cpus_per_io_thread=True
+    )
+    assert len(first + second) == 4
+    assert {d["run"]["session_id"] for d in first + second} == {driven}
+    # the shards ran on different setups, so they are their own runs under one session
+    assert len({d["run"]["fingerprint"]["hash"] for d in first + second}) == 4
+    for d in first + second:
+        assert schema.check_doc(d, d["run"]["id"]) == []
+
+
+def test_a_run_whose_session_is_not_known_carries_no_session_id():
+    assert vpb_result.session_id(None) is None and vpb_result.session_id("") is None
+    docs, _ = matrix_docs(rows_extra={"timestamp": None})
+    for d in docs:
+        assert d["run"]["session"] is None and "session_id" not in d["run"]
+        assert schema.check_doc(d, d["run"]["id"]) == []
 
 
 def test_matrix_rotation_reps_keep_the_rotation_pair_ids():
@@ -1496,6 +1531,87 @@ def test_regroup_runs_leaves_a_run_that_is_one_file_alone(tmp_path):
     assert (before["community"], after["community"]) == (2, 2)
     assert sorted(f.name for f in (data / "community").glob("*.json")) == was
     assert not (data / schema.REDIRECTS_FILE).exists()
+
+
+def session_ids_module():
+    """scripts/set_session_ids.py as a module."""
+    path = Path(__file__).resolve().parent.parent / "scripts" / "set_session_ids.py"
+    spec = importlib.util.spec_from_file_location("set_session_ids", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+GATE_SET = "lineage-superset-main-v2-faa60ac72-certify-2026-12-02"
+SCREEN_SET = "lineage-superset-main-v2-001-xadd-screen-2026-12-03"
+
+
+def published_in(doc, data_set, run_id, session):
+    """A copy of a run published under a data set, made in a session that started then."""
+    d = copy.deepcopy(doc)
+    d["run"].update(data_set=data_set, id=run_id, session=session)
+    d["run"].pop("session_id", None)
+    return schema.finish(d)
+
+
+def test_set_session_ids_maps_the_gate_shards_to_one_certification_session(tmp_path):
+    """The published certification is 7 shards x 2 builds, started as each host pair came up over 80 minutes:
+    the data set is named in the script, so all 14 run files read as one session.
+    """
+    mod = session_ids_module()
+    one, _ = matrix_docs()
+    starts = ["21:01:33", "21:03:46", "21:06:00", "21:10:11", "21:14:30", "21:16:48", "22:23:11"]  # fmt: skip
+    docs = [
+        published_in(one[i], GATE_SET, f"gate-{n}-{i}", f"2026-12-02T{t}.642952+00:00")
+        for n, t in enumerate(starts)
+        for i in (0, 1)
+    ]
+    data = published(tmp_path / "data", docs)
+    applied = mod.set_session_ids(data)
+    assert list(applied) == [GATE_SET]
+    sessions = applied[GATE_SET]
+    assert list(sessions) == ["s20261202t210133z-d13d"]
+    assert len(sessions["s20261202t210133z-d13d"]) == 14
+    # the ids and file names they are published under never change
+    assert sorted(f.name for f in (data / schema.data_set_dir(GATE_SET)).glob("*.json")) == sorted(f"{d['run']['id']}.json" for d in docs)  # fmt: skip
+    for f in (data / schema.data_set_dir(GATE_SET)).glob("*.json"):
+        got = json.loads(f.read_text())
+        assert got["run"]["session_id"] == "s20261202t210133z-d13d"
+        assert schema.check_doc(got, got["run"]["id"]) == []
+
+
+def test_set_session_ids_splits_a_screen_from_the_reruns_published_with_it(tmp_path):
+    mod = session_ids_module()
+    one, _ = matrix_docs()
+    docs = [
+        published_in(one[0], SCREEN_SET, "screen-a", "2026-12-03T19:52:30+00:00"),
+        published_in(one[1], SCREEN_SET, "screen-b", "2026-12-03T19:52:30+00:00"),
+        published_in(one[0], SCREEN_SET, "rerun-a", "2026-12-03T21:38:06+00:00"),
+        published_in(one[1], SCREEN_SET, "rerun-b", "2026-12-03T21:38:06+00:00"),
+    ]
+    data = published(tmp_path / "data", docs)
+    was = {f.name: f.read_text() for f in (data / schema.data_set_dir(SCREEN_SET)).glob("*.json")}  # fmt: skip
+    # the dry run writes nothing and reports the grouping it would apply
+    assert mod.set_session_ids(data, dry_run=True) == {
+        SCREEN_SET: {
+            "s20261203t195230z-b1eb": ["screen-a", "screen-b"],
+            "s20261203t213806z-2f05": ["rerun-a", "rerun-b"],
+        }
+    }
+    assert {f.name: f.read_text() for f in (data / schema.data_set_dir(SCREEN_SET)).glob("*.json")} == was  # fmt: skip
+    mod.set_session_ids(data)
+    ids = {
+        f.stem: json.loads(f.read_text())["run"]["session_id"]
+        for f in (data / schema.data_set_dir(SCREEN_SET)).glob("*.json")
+    }
+    assert ids["screen-a"] == ids["screen-b"] and ids["rerun-a"] == ids["rerun-b"]
+    assert ids["screen-a"] != ids["rerun-a"]
+    # run again and nothing moves: the ids come from the runs' own session starts
+    mod.set_session_ids(data)
+    assert {
+        f.stem: json.loads(f.read_text())["run"]["session_id"]
+        for f in (data / schema.data_set_dir(SCREEN_SET)).glob("*.json")
+    } == ids
 
 
 def convert_module(data_dir):

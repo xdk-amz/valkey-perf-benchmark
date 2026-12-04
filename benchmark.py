@@ -1208,6 +1208,7 @@ def _execute_benchmark_run(
                 "reproduce": getattr(args, "reproduce", None),
                 # one benchmark.py invocation is one session, unless its caller names its own
                 "session": getattr(args, "session", None) or SESSION,
+                "session_id": getattr(args, "session_id", None),
                 "runs_dir": getattr(args, "runs_dir", None),
                 "kind": getattr(args, "kind", None),
                 "order_slot": getattr(args, "order_slot", None),

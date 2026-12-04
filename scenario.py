@@ -89,6 +89,13 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="leave out legs a build cannot run",
     )
     p.add_argument("--data-set", default="community", type=vpb_result._data_set)
+    p.add_argument(
+        "--session-id",
+        default=None,
+        type=vpb_result._session_id,
+        help="id of the session these runs belong to, the same for every shard of one driver session "
+        "(default: one derived from this sitting's start)",
+    )
     p.add_argument("--server-instance-type", type=vpb_result._instance_type)
     p.add_argument(
         "--shard",
@@ -335,6 +342,8 @@ def run_leg(args, leg, pair: str) -> None:
         reproduce=reproduce(args, b, point),
         # every leg of this sitting on one build writes into the build's folder, one run per build
         session=SESSION,
+        # the shards of one driver session are told its id; without one each sitting takes its own
+        session_id=args.session_id,
         runs_dir=args.results_dir / b["label"],
     )
     exec_config = {

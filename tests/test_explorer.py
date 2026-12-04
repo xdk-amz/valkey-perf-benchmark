@@ -93,6 +93,7 @@ def broken():
         ("short sha", lambda d: d["run"]["build"].update(sha="abc")),
         ("unknown data set", lambda d: d["run"].update(data_set="official")),
         ("uppercase run id", lambda d: d["run"].update(id="Run 1")),
+        ("session id with a space", lambda d: d["run"].update(session_id="s1 s2")),
         (
             "fingerprint fact changed",
             lambda d: d["run"]["fingerprint"]["server"].update(kernel="7.0"),
@@ -1349,6 +1350,61 @@ def test_compare_scopes_a_build_side_to_one_data_set(tmp_path):
         "A shows every run of its build: the link's data set"
         " lineage-x-003-screen-2026-12-04 has no run of it."
     ]
+    for k, x in got.items():
+        assert x["roundTrip"], k
+
+
+def in_session(doc, run_id, data_set, session_id, sha=None, factor=1.0, host=None):
+    """A copy of a run published under a data set, made in the session of that id. host: a server CPU model of
+    its own, as a run made on another host of a sharded session has."""
+    d = in_data_set(doc, run_id, data_set, sha=sha, factor=factor)
+    d["run"]["session_id"] = session_id
+    if host:
+        d["run"]["fingerprint"]["server"]["cpu_model"] = host
+    return schema.finish(d)
+
+
+@node
+def test_compare_counts_the_sessions_a_side_holds(tmp_path):
+    """A data set is not a session: a screen and the reruns that fill its noisy cells are published under one
+    name, and a certification sharded over host pairs is one session under one name.
+    """
+    ci = load(CI1)
+    repo, sha, other = ci["run"]["build"]["repo"], ci["run"]["build"]["sha"], "e" * 40
+    # the screen and its reruns: one data set, two sessions a side
+    docs = [
+        in_session(ci, "a-screen", SCREEN_SET, "s20261203t195230z-b1eb"),
+        in_session(ci, "b-screen", SCREEN_SET, "s20261203t195230z-b1eb", sha=other, factor=1.5),  # fmt: skip
+        in_session(ci, "a-rerun", SCREEN_SET, "s20261203t213806z-2f05"),
+        in_session(ci, "b-rerun", SCREEN_SET, "s20261203t213806z-2f05", sha=other, factor=1.5),  # fmt: skip
+    ]
+    # the certification: 7 shards a build, every one of them the same session
+    gate = "s20261202t210133z-d13d"
+    for n in range(7):
+        host = f"Neoverse-V{n}"
+        docs += [
+            in_session(ci, f"a-gate-{n}", CERTIFY_SET, gate, host=host),
+            in_session(ci, f"b-gate-{n}", CERTIFY_SET, gate, sha=other, factor=1.5, host=host),  # fmt: skip
+        ]
+    scoped = lambda ds: (  # noqa: E731
+        f"#a={repo}%40{sha}&af=continuous&ad={ds}"
+        f"&b={repo}%40{other}&bf=continuous&bd={ds}"
+    )
+    q = {
+        "screen": scoped(SCREEN_SET),
+        "gate": scoped(CERTIFY_SET),
+        "run": "#a=a-gate-0&b=b-gate-0",
+    }
+    got = harness("compare", q, *write(tmp_path, *docs))
+    # two sittings published under one name: the page says the comparison crosses sessions
+    assert got["screen"]["runs"] == [2, 2] and got["screen"]["pooled"] == [
+        "A: pooled across 2 sessions: not a same-session comparison",
+        "B: pooled across 2 sessions: not a same-session comparison",
+    ]
+    # the certification's shards are one session, however many run files it took
+    assert got["gate"]["runs"] == [7, 7] and got["gate"]["pooled"] == []
+    # one run file a side is one sitting, which is why a run-id link is the same-session comparison to give
+    assert got["run"]["runs"] == [1, 1] and got["run"]["pooled"] == []
     for k, x in got.items():
         assert x["roundTrip"], k
 

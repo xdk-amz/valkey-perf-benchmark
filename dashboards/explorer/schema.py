@@ -72,6 +72,9 @@ DATA_SET = re.compile(
     + NAMED_DATA_SET.pattern
 )
 RUN_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
+# A session's id, the same in every run file of one sitting of the harness, the shards of a driver session
+# included (vpb_result.session_id). Lowercase, and never a host name or id.
+SESSION_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 # keys that would hold a host identifier: a file carrying one is rejected, whatever its value
 HOST_ID_KEY = re.compile(
@@ -144,11 +147,12 @@ def _check_sampling(sampling: Any, name: str) -> List[str]:
 
 
 def _check_run(run: Dict[str, Any], name: str) -> List[str]:
-    # order and sampling came after the other fields, and only a run that ran ABA or was sampled has one;
-    # series_file is there only in a written file whose reps' series sit beside it (series_file.py)
+    # session_id, order and sampling came after the other fields, and only a run that knows its session, ran
+    # ABA or was sampled has one; series_file is there only in a written file whose reps' series sit beside it
+    # (series_file.py)
     want = RUN_KEYS | {
         k
-        for k in ("order", "sampling", "series_file")
+        for k in ("session_id", "order", "sampling", "series_file")
         if isinstance(run, dict) and k in run
     }
     errors = _keys(run, want, f"{name} run")
@@ -177,6 +181,13 @@ def _check_run(run: Dict[str, Any], name: str) -> List[str]:
         errors.append(f"{name}: run.scenario is not a scenario name")
     if run["session"] is not None and not isinstance(run["session"], str):
         errors.append(f"{name}: run.session is not a string")
+    # a run written before session ids carries none, and is read as its own session
+    if "session_id" in run and not (
+        isinstance(run["session_id"], str) and SESSION_ID.match(run["session_id"])
+    ):
+        errors.append(
+            f"{name}: run.session_id {run['session_id']!r} is not a session id"
+        )
     if not isinstance(run["configs"], dict):
         errors.append(f"{name}: run.configs is not config id -> config")
     else:
