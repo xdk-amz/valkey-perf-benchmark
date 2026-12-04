@@ -125,6 +125,16 @@ def on_shape(doc, run_id, sha):
     return schema.finish(d)
 
 
+def other_shape(doc, run_id, sha, instance="r7gd.4xlarge"):
+    """A build whose only run is on another host shape: nothing of it is comparable with a build that never ran
+    there, so Compare names its cells under Not comparable. It takes an existing branch, so the Scenarios page
+    has no new source to offer."""
+    d = _own_build(doc, run_id, sha, "setups")
+    for side in ("server", "client"):
+        d["run"]["fingerprint"][side]["instance_type"] = instance
+    return schema.finish(d)
+
+
 def docs():
     ci = load(CI1)
     sa = every_cell_sampled(
@@ -172,6 +182,8 @@ def docs():
             lambda c: c["command"] == "set",
         ),
         "solo": _own_build(ci, "ts-solo", "b" * 40, "solo", "solo"),
+        # a build measured only on another host shape: its cells are read on both sides and comparable on none
+        "r7gd": other_shape(ci, "ts-r7gd", "7" * 40),
         "flat": flat_cells(ci, "ts-flat"),
         "sessions": two_sessions(load(BASE), "ts-sessions"),
         # its data file is taken off the site below: the run the pages cannot load
@@ -282,6 +294,14 @@ def states(d):
             "page": "Compare",
             "url": f"compare.html#a={a_build}&b={b_build}",
             "do": ["only", "fields"],
+        },
+        # two builds with no host shape in common: every cell both read says which shapes, and no change
+        {
+            "name": "compare-not-comparable",
+            "page": "Compare",
+            "url": f"compare.html#a={a_build}&af={cont}"
+            f"&b={quote('valkey-io/valkey@' + '7' * 40, safe='')}&bf={cont}",
+            "do": [],
         },
         # the same link scoped to one data set a side: the scope is read and ignored, and the page says so
         {

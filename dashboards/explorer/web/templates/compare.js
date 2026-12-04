@@ -290,14 +290,16 @@ function cellsOf(docs, setups = setupsOf(docs), shapeTag = "") {
   // of their cells.
   const split = rowSplit([...new Set([...splitFields(docs.a, S.a.f), ...splitFields(docs.b, S.b.f)])]);
   const cs = setups.flatMap((p) => {
-    const own = p.a ? p.a.run : p.b.run;
     // a cell matched by its base carries its own id as the variant; the base cell meets its own id on the other
     // side and, apart, each variant of it there (a run holds a config and its variants: zipf80, zipf80-tiering)
     const m = p.a && p.b ? matchIds(p.a, p.b) : { a: (c) => c.id, b: (c) => c.id };
     const out = [];
     for (const k of ["a", "b"].filter((x) => p[x])) {
       const o = k === "a" ? "b" : "a", others = p[o] ? seriesCells(p[o], S[o]) : [];
-      const at = (c, mid, variant) => out.push({ c, side: k, doc: p[k], own, mid, variant, setup: setupLabel(own, split) });
+      // the reading's own run and its own setup: a cell read in two runs of one build is one reading of one
+      // cell, whichever run of the other side that pairing happened to put it beside
+      const at = (c, mid, variant) => out.push({ c, side: k, doc: p[k], own: p[k].run, mid, variant,
+        setup: cellSetupLabel(p[k].run, c, split) });
       for (const c of seriesCells(p[k], S[k])) {
         const mid = m[k](c);
         if (mid !== c.id) { at(c, mid, c.id); continue; }
@@ -313,18 +315,21 @@ function cellsOf(docs, setups = setupsOf(docs), shapeTag = "") {
   const base = (x) => [x.variant || x.c.command, ...varying.map(([, name, get]) => `${name} ${get(x.c)}`)].join(" · ");
   const cells = new Map();
   for (const x of cs) {
-    // A cell id is one cell per setup (the full setup text, so cell links keep opening), and the run it was read
-    // from is no part of it: every run of the build that holds the cell is a reading of the same cell. Cells of
-    // one id compare only when their configs match; a variant is meant to differ from its base.
+    // A cell id is ONE ROW per setup the cell itself ran under, and the run it was read from is no part of it:
+    // every run of the build that holds the cell is a reading of the same cell, and the side shows the latest
+    // valid one of them. Cells of one id compare only when their configs match; a variant differs from its base.
     const id = `${x.c.family}\u0001${unslice(x.mid, S[x.side].sl)}`, tail = x.setup ? `\u0001${x.setup}` : "";
-    // before a run held every config's cells, the key named no config: that key still opens the cell (cellAt)
-    const was = `${id}${x.variant ? `\u0001${x.variant}` : ""}${tail}`;
+    // the key as it was before a cell carried its setup, and before a run held every config's cells: both still
+    // open the cell (cellAt), so the links the page has made keep working
+    const plain = `${id}${x.variant ? `\u0001${x.variant}` : ""}`;
+    const was = `${plain}${tail}`;
     const key = x.variant ? was : `${id}\u0002${x.c.config}${tail}`;
     let y = cells.get(key);
     // With one host shape a cell's hash is its key's, the hash every link the page has made carries. With
     // several, the shape joins the hash so each shape's cell has its own, and the plain key stays a hash the
     // cell still opens by (cellAt), so those links keep working too.
-    if (!y) { y = { key, hash: fnv(shapeTag ? `${key}\u0001${shapeTag}` : key), was: [fnv(key), fnv(was)],
+    if (!y) { y = { key, hash: fnv(shapeTag ? `${key}\u0001${shapeTag}` : key),
+      was: [fnv(key), fnv(was), fnv(plain), fnv(x.variant ? plain : `${id}\u0002${x.c.config}`)],
       row: base(x), own: x.own, shape: shapeKey(x.c), a: null, b: null, ca: null, cb: null, da: null, db: null, as: [], bs: [] };
       cells.set(key, y); }
     y[`${x.side}s`].push(x);
@@ -443,6 +448,17 @@ const comparableLeaves = (d, c) => [
   ...leaves(serverConfig(d.run, c), "server_config"),
   ...leaves(cellSetup(d.run, c), "setup"),
   ...fingerprint(d.run).fields.filter((f) => f.group === "load generator").flatMap((f) => leaves(f.value, f.field))];
+// The SETUP a cell itself ran under, among the fields that vary across the runs in view: io-threads, the
+// pinning and the cores, each the cell's own value over its run's. It is what tells two readings of one cell id
+// apart (a matrix sweep reads a cell at io-threads 1 and at 9, and they are two cells of the set), and it is
+// read from the cell and not from its run because a run whose cells sweep io-threads records null for the run
+// and each cell's own value in its setup, while a run whose cells share it records it once. Any other
+// difference between two readings is not a row of its own: it makes the cell not comparable, below.
+const cellSetupLabel = (run, cell, split) => {
+  const own = cellSetup(run, cell);
+  return split.filter((k) => own[k] !== undefined).map((k) => fieldLabel(k, own[k])).join(", ");
+};
+
 // the first field the two readings differ in, with each side's value, or null when they are comparable
 function notComparable(c) {
   if (!c.da || !c.db || !c.ca || !c.cb) return null;
@@ -775,10 +791,8 @@ function benchSetOf(g) {
     .flatMap((d) => seriesCells(d, S[side]).map((c) => unslice(c.id, S[side].sl))));
   return { side, set, ids };
 }
-// The node-set cells one comparison read on both sides and judged (an outcome other than Invalid, so a cell
-// with too few reps to judge is not one the page compared), the judged cells outside the set, and how many
-// rows those cells are drawn as: a cell read against the other side on two setups is a row each, and the
-// totals count rows while the header counts cells.
+// The node-set cells one comparison read on both sides and read a change for (an outcome other than Invalid
+// and Not comparable), and the ones outside the set. A cell is one row, so these are the rows the totals count.
 function judgedOf(g, b, m) {
   const inSet = new Set(), out = new Set();
   let rows = 0;
@@ -819,12 +833,10 @@ function setNote(groups, m) {
   for (const g of groups) {
     const b = benchSetOf(g);
     if (!b) continue;
-    const { inSet, out, rows } = judgedOf(g, b, m);
-    const extra = out.size, cells = inSet.size + extra;
+    const extra = judgedOf(g, b, m).out.size;
     const name = `${b.side === "b" ? "B" : "A"}'s ${b.ids.size} ${b.ids.size === 1 ? "cell" : "cells"} of the data set ${b.set}`;
     parts.push(`${groups.length > 1 ? `On ${g.label}, the` : "The"} benchmark set is ${name}, the one it was first measured in`
-      + (extra ? `; ${extra} more ${extra === 1 ? "cell" : "cells"} read on both sides ${extra === 1 ? "falls" : "fall"} outside it and ${extra === 1 ? "is" : "are"} compared below` : "")
-      + (rows > cells ? `; the totals below count ${rows} rows, since a cell read against the other side on two setups is a row of each` : ""));
+      + (extra ? `; ${extra} more ${extra === 1 ? "cell" : "cells"} read on both sides ${extra === 1 ? "falls" : "fall"} outside it and ${extra === 1 ? "is" : "are"} compared below` : ""));
   }
   return parts.length ? h("p", { class: "note", "data-ui": "Benchmark Set" }, `${parts.join(". ")}.`) : null;
 }

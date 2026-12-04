@@ -3102,6 +3102,55 @@ def test_a_cell_the_two_builds_were_never_measured_together_at_reads_the_medians
 
 
 @node
+def test_a_cell_read_in_a_screen_and_a_certification_is_one_row(tmp_path):
+    """A build's runs read the same cell more than once: the parent's certification is sharded over io-threads,
+    so each shard records the run's io-threads as its own, and the screen records one value for the whole run.
+    The cell ran the same way in both, so it is ONE row with each side's latest valid reading, and the totals
+    add up to the header's N.
+    """
+    ci = load(CI1)
+    other = OTHER
+    # the parent: a screen run whose fingerprint records the io-threads of all its cells, then a certification
+    # that swept io-threads, so its run records none and each of its cells carries its own setup -- half of them
+    # at the screen's io-threads, half at another
+    screen = in_session(ci, "p-screen", SCREEN_SET, "s20261203t195230z-b1eb")
+    fp = screen["run"]["fingerprint"]
+    cert = later(
+        in_session(ci, "p-cert", CERTIFY_SET, "s20261202t210133z-d13d"), minutes=60
+    )
+    # the facts its cells do not agree on are null in the run and each cell's own (the writer's rule)
+    for k in ("io_threads", "cores"):
+        cert["run"]["fingerprint"][k] = None
+    for i, c in enumerate(cert["cells"]):
+        c["setup"] = {
+            "io_threads": fp["io_threads"] if i < 6 else 9,
+            "cores": fp["cores"] if i < 6 else 22,
+        }
+    docs = [screen, schema.finish(cert)]
+    # the node: one screen run of its own
+    docs.append(in_session(ci, "n-screen", SCREEN_SET, "s20261203t195230z-b1eb", sha=other, factor=1.5))  # fmt: skip
+    repo, sha = ci["run"]["build"]["repo"], ci["run"]["build"]["sha"]
+    q = {"pair": f"#a={repo}%40{sha}&af=continuous&b={repo}%40{other}&bf=continuous"}
+    got = harness("compare", q, *write(tmp_path, *docs))["pair"]
+    n = len(ci["cells"])
+    # 2 runs on A and 1 on B; the 6 cells A read twice at one setup are ONE row each, so B's 12 cells are 12
+    # rows, and the totals add up to the header's N
+    assert got["runs"] == [2, 1] and got["matched"] == n
+    assert (
+        got["counted"] == [n, n] and got["countedText"] == f"{n} of {n} cells compared"
+    )
+    c = got["counts"]
+    assert sum(c[k] for k in ("worse", "within", "better", "noisy", "invalid", "not comparable")) == n  # fmt: skip
+    assert c["better"] == n
+    # the 6 cells the certification read at io-threads 9 are a row of their own, which B never ran
+    assert c["notOnBoth"] == 6
+    # the 6 cells A read twice at one setup took the certification, its later reading; the other 6 have only
+    # the screen's reading at B's io-threads
+    reads = [a for a, _ in got["readings"].values()]
+    assert (reads.count("p-cert"), reads.count("p-screen")) == (6, 6)
+
+
+@node
 def test_a_cell_read_on_two_host_shapes_is_not_comparable(tmp_path):
     """Comparable groups are compared; a cell whose two readings were made on different hardware is not
     comparable, so the page says which shapes and shows no change for it.
