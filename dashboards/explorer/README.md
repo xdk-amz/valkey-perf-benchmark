@@ -145,7 +145,8 @@ lowercase, with the date as `YYYY-MM-DD`, for example
 | `publish.py` | the publish to a results repo |
 | `schema.py` | the `vpb-result` checks |
 | `cells.py` | the metric definitions, the summary of a cell's reps, the merge of two writes of one run |
-| `metrics.json` | the metric definitions and bars |
+| `metrics.json` | the metric definitions: each metric's name, unit and comparison operator |
+| `bars.json` | the Compare page's default bars |
 | `fingerprint.py`, `fingerprint-fields.json` | the Benchmark Fingerprint and its field spec |
 | `site.py` | writes the site, or the inlined pages |
 | `idscan.py` | the identifier scan |

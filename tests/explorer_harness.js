@@ -24,12 +24,14 @@ run(fs.readFileSync(path.join(WEB, "templates", `${template}.js`), "utf8"), `${t
 ctx.__docs = files.map(read);
 ctx.__spec = read(path.join(EXPLORER, "fingerprint-fields.json"));
 ctx.__metrics = read(path.join(EXPLORER, "metrics.json"));
+ctx.__bars = read(path.join(EXPLORER, "bars.json"));
 ctx.__query = JSON.parse(queryJson);
 // A run file is given to the page as loaded; a series file (vpb-series) is served to getSeries instead, the way
 // the site serves it, so a page that charts series fetches it itself.
 run(`
   FP.fields = __spec.fields;
-  DATA.metrics = __metrics.metrics;
+  DATA.metrics = metricDefs(__metrics.metrics);
+  DATA.bars = defaultBars(__bars.bars, __metrics.metrics);
   const served = new Map();
   for (const d of __docs) {
     if (d.schema === "vpb-redirects") { DATA.redirects = d.runs; continue; }
@@ -47,7 +49,7 @@ const COMPARE = `(async () => {
     S = parseHash(hash);
     const said = notes; // the round trip below parses again
     const { docs, m, cells } = await compareState();
-    const counts = { fail: 0, pass: 0, exceed: 0, few: 0, noisy: 0, nodata: 0, notOnBoth: 0 };
+    const counts = { fail: 0, pass: 0, exceed: 0, invalid: 0, noisy: 0, notOnBoth: 0 };
     for (const c of cells.values()) {
       if (!(c.a && c.b)) { counts.notOnBoth++; continue; }
       counts[verdict(c, m).status]++;

@@ -1,0 +1,156 @@
+{
+ "schema": "vpb-explorer-bars",
+ "version": 1,
+ "bars": {
+  "ops": [
+   2,
+   20,
+   "ns per call"
+  ],
+  "server_ops": [
+   2,
+   20,
+   "ns per call"
+  ],
+  "avg_ms": [
+   2,
+   0.01,
+   "ms"
+  ],
+  "p50_ms": [
+   2,
+   0.01,
+   "ms"
+  ],
+  "p95_ms": [
+   2,
+   0.01,
+   "ms"
+  ],
+  "p99_ms": [
+   2,
+   0.01,
+   "ms"
+  ],
+  "p999_ms": [
+   2,
+   0.01,
+   "ms"
+  ],
+  "bytes_per_key": [
+   1,
+   16,
+   "B"
+  ],
+  "mem_values_pct": [
+   0,
+   3,
+   "%"
+  ],
+  "mem_values_pct_end": [
+   0,
+   3,
+   "%"
+  ],
+  "phase_restart_s": [
+   10,
+   5,
+   "s"
+  ],
+  "phase_populate_s": [
+   10,
+   5,
+   "s"
+  ],
+  "phase_after_populate_s": [
+   10,
+   5,
+   "s"
+  ],
+  "phase_run_s": [
+   10,
+   5,
+   "s"
+  ],
+  "phase_after_run_s": [
+   10,
+   5,
+   "s"
+  ],
+  "phase_teardown_s": [
+   10,
+   5,
+   "s"
+  ],
+  "mem_values_pct_lo": [
+   0,
+   3,
+   "%"
+  ],
+  "mem_values_pct_hi": [
+   0,
+   3,
+   "%"
+  ],
+  "mem_values_pct_end_lo": [
+   0,
+   3,
+   "%"
+  ],
+  "mem_values_pct_end_hi": [
+   0,
+   3,
+   "%"
+  ],
+  "mem_load_used_memory": [
+   1,
+   1048576,
+   "B"
+  ],
+  "mem_load_used_memory_rss": [
+   1,
+   1048576,
+   "B"
+  ],
+  "mem_load_allocator_allocated": [
+   1,
+   1048576,
+   "B"
+  ],
+  "mem_load_allocator_resident": [
+   1,
+   1048576,
+   "B"
+  ],
+  "mem_load_mem_fragmentation_ratio": [
+   2,
+   0.01,
+   "ratio"
+  ],
+  "mem_run_used_memory": [
+   1,
+   1048576,
+   "B"
+  ],
+  "mem_run_used_memory_rss": [
+   1,
+   1048576,
+   "B"
+  ],
+  "mem_run_allocator_allocated": [
+   1,
+   1048576,
+   "B"
+  ],
+  "mem_run_allocator_resident": [
+   1,
+   1048576,
+   "B"
+  ],
+  "mem_run_mem_fragmentation_ratio": [
+   2,
+   0.01,
+   "ratio"
+  ]
+ }
+}

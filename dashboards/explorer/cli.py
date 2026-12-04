@@ -83,6 +83,11 @@ def redirects_in(inputs: List[Path]) -> List[Tuple[str, Dict[str, Any]]]:
     return out
 
 
+def bars_for(metrics_path: Path) -> Dict[str, Any]:
+    """Compare's default bars: the ones a version 1 metrics.json carries itself, else the explorer's bars.json."""
+    return cells.load_bars(metrics_path) or cells.load_bars()
+
+
 def cmd_build(a) -> int:
     metrics = cells.load_metrics(a.metrics)
     docs = collect(a.inputs)
@@ -96,7 +101,12 @@ def cmd_build(a) -> int:
         print("\n".join(errors[:50]), file=sys.stderr)
         return 1
     written = site.write_site(
-        [d for _, d in docs], a.out, metrics, inline=a.inline, redirects=redirects
+        [d for _, d in docs],
+        a.out,
+        metrics,
+        bars_for(a.metrics),
+        inline=a.inline,
+        redirects=redirects,
     )
     hits = site.scan(written, [d for _, d in docs])
     for h in hits[:50]:

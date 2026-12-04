@@ -332,11 +332,21 @@ def test_build_writes_one_data_file_per_run(tmp_path):
         "templates/history.js",
         "fingerprint-fields.json",
         "metrics.json",
+        "bars.json",
     ):
         assert (out / f).exists(), f
-    assert json.loads((out / "metrics.json").read_text())["metrics"]["server_ops"][
-        "bar"
-    ] == [2, 20, "ns per call"]
+    mdoc = json.loads((out / "metrics.json").read_text())
+    assert mdoc["version"] == 2
+    assert mdoc["metrics"]["server_ops"] == {
+        "name": "Throughput, as the server counts it",
+        "unit": "ops/s",
+        "operator": ">",
+    }
+    assert json.loads((out / "bars.json").read_text())["bars"]["server_ops"] == [
+        2,
+        20,
+        "ns per call",
+    ]
 
 
 def test_build_inline_writes_self_contained_pages(tmp_path):
@@ -397,6 +407,59 @@ def test_check_needs_every_metric_defined(tmp_path):
     )
     assert cli.main(["check", str(f), "--metrics", str(m)]) == 1
     assert cli.main(["check", str(f)]) == 0
+
+
+def test_check_needs_an_operator_on_every_metric(tmp_path, capsys):
+    f = unzip(CI1, tmp_path)
+    defs = {
+        k: {"name": v["name"], "unit": v["unit"]} for k, v in cells.METRICS.items()
+    }  # every metric defined, none with a direction
+    m = tmp_path / "metrics.json"
+    m.write_text(json.dumps({"schema": "vpb-metrics", "version": 2, "metrics": defs}))
+    assert cli.main(["check", str(f), "--metrics", str(m)]) == 1
+    assert "has no operator in metrics.json" in capsys.readouterr().out
+
+
+def test_a_version_1_metrics_file_reads_as_the_same_operators_and_bars(tmp_path):
+    one = tmp_path / "v1.json"
+    one.write_text(
+        json.dumps(
+            {
+                "schema": "vpb-metrics",
+                "metrics": {
+                    m: {
+                        "name": d["name"],
+                        "unit": d["unit"],
+                        "better": "higher" if d["operator"] == ">" else "lower",
+                        "bar": cells.BARS[m],
+                    }
+                    for m, d in cells.METRICS.items()
+                },
+            }
+        )
+    )
+    assert cells.load_metrics(one) == cells.METRICS
+    assert cells.load_bars(one) == cells.BARS
+    # the operators are the file's own, not a guess from the unit
+    assert cells.METRICS["ops"]["operator"] == ">"
+    assert cells.METRICS["p99_ms"]["operator"] == "<"
+    # a version 2 file carries no bars, so the explorer's bars.json is the only source of them
+    assert cells.load_bars(cells.METRICS_PATH) == {}
+
+
+def test_a_metrics_file_rejects_an_operator_that_is_not_one_of_two(tmp_path):
+    bad = tmp_path / "bad.json"
+    bad.write_text(
+        json.dumps(
+            {
+                "schema": "vpb-metrics",
+                "version": 2,
+                "metrics": {"ops": {"name": "x", "unit": "ops/s", "operator": ">="}},
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="is not > or <"):
+        cells.load_metrics(bad)
 
 
 def test_check_fails_on_an_identifier(tmp_path):
@@ -842,7 +905,7 @@ def test_tabs_switch_the_metric_bar_and_url():
         or got["p50"]["counts"] != got["p99"]["counts"]
     )
     assert (
-        got["mem"]["counts"]["nodata"] == 12
+        got["mem"]["counts"]["invalid"] == 12
     )  # the continuous benchmark measures no memory per key
 
 
@@ -862,12 +925,68 @@ def test_each_metric_judges_in_its_own_direction(tmp_path):
         c = got[t]["counts"]
         assert (
             c[status] == 12
-            and sum(c[k] for k in ("fail", "pass", "exceed", "nodata")) == 12
+            and sum(c[k] for k in ("fail", "pass", "exceed", "invalid")) == 12
         ), (t, c)
 
 
 @node
-def test_a_metric_missing_on_either_side_is_no_data(tmp_path):
+def test_the_definitions_operator_sets_which_way_is_better(tmp_path):
+    """The verdict follows the metric's operator: flip `ops` to "<" and B's higher throughput reads as a Fail."""
+    a = scaled(load(CI1), "a-run", {})
+    b = scaled(load(CI1), "b-run", {"ops": 2})
+    files = write(tmp_path, a, b)
+    statuses = (
+        "(async () => { S = parseHash('#a=a-run&b=b-run&m=tps');"
+        " const st = await compareState();"
+        " return [...new Set([...st.cells.values()].filter((c) => c.a && c.b).map((c) => verdict(c, st.m).status))]; })()"
+    )
+    got = harness(
+        "eval:compare",
+        {
+            "higher": f"(DATA.metrics.ops.operator = '>', {statuses})",
+            "lower": f"(DATA.metrics.ops.operator = '<', {statuses})",
+            # a version 1 definition reads as the same operator, and its bar as the same default bar
+            "v1": "[metricDefs({ops: {name: 'x', unit: 'ops/s', better: 'higher', bar: [2, 20, 'ns per call']},"
+            " p99_ms: {name: 'y', unit: 'ms', better: 'lower', bar: [2, 0.01, 'ms']}}),"
+            " defaultBars(null, {ops: {bar: [2, 20, 'ns per call']}})]",
+        },
+        *files,
+    )
+    assert got["higher"] == ["exceed"] and got["lower"] == ["fail"]
+    defs, bars = got["v1"]
+    assert defs["ops"]["operator"] == ">" and defs["p99_ms"]["operator"] == "<"
+    assert "bar" not in defs["ops"] and "better" not in defs["ops"]
+    assert bars == {"ops": [2, 20, "ns per call"]}
+
+
+@node
+def test_a_cell_no_rep_measured_is_invalid(tmp_path):
+    a = scaled(load(CI1), "a-run", {})
+    b = scaled(load(CI1), "b-run", {})
+    for c in b["cells"][:3]:  # the cell ran, every rep failed: it measures nothing
+        for r in c["reps"]:
+            r["ok"] = False
+            r["why"] = "connection reset"
+            for m in list(cells.rep_metrics(r)):
+                r.pop(m)
+    files = write(tmp_path, a, schema.finish(b))
+    got = harness("compare", {"x": "#a=a-run&b=b-run&m=tps"}, *files)["x"]
+    assert got["counts"]["invalid"] == 3 and got["counts"]["pass"] == 9
+    why = harness(
+        "eval:compare",
+        {
+            "j": "(async () => { S = parseHash('#a=a-run&b=b-run&m=tps');"
+            " const st = await compareState();"
+            " const c = [...st.cells.values()].find((x) => verdict(x, st.m).status === 'invalid');"
+            " const j = verdict(c, st.m); return [STATUS_TEXT[j.status], j.why, j.pct == null]; })()"
+        },
+        *files,
+    )["j"]
+    assert why == ["Invalid", "no data on B", True]
+
+
+@node
+def test_a_metric_missing_on_either_side_is_invalid(tmp_path):
     a = scaled(load(CI1), "a-run", {})
     b = scaled(load(CI1), "b-run", {"p99_ms": None})
     files = write(tmp_path, a, b)
@@ -880,8 +999,8 @@ def test_a_metric_missing_on_either_side_is_no_data(tmp_path):
         },
         *files,
     )
-    assert got["ab"]["counts"]["nodata"] == 12 and got["ba"]["counts"]["nodata"] == 12
-    assert got["p50"]["counts"]["nodata"] == 0
+    assert got["ab"]["counts"]["invalid"] == 12 and got["ba"]["counts"]["invalid"] == 12
+    assert got["p50"]["counts"]["invalid"] == 0
     sets = harness(
         "compare", {"p50": series(BASE_ID, "none", PR_ID, "none") + "&m=p50"}, BASE, PR
     )["p50"]
@@ -889,9 +1008,8 @@ def test_a_metric_missing_on_either_side_is_no_data(tmp_path):
         "fail": 0,
         "pass": 0,
         "exceed": 0,
-        "few": 0,
+        "invalid": 72,
         "noisy": 0,
-        "nodata": 72,
         "notOnBoth": 43,
     }
 
@@ -1115,9 +1233,8 @@ def test_compare_pairs_every_cell_of_a_matrix_session_and_says_its_io_threads(tm
         "fail": 0,
         "pass": 0,
         "exceed": len(ci["cells"]),
-        "few": 0,
+        "invalid": 0,
         "noisy": 0,
-        "nodata": 0,
         "notOnBoth": 0,
     }
     # each row says the io-threads its cell ran at, which the run can no longer say for all of them
@@ -2249,7 +2366,7 @@ def test_tps_judges_the_client_rate_where_the_server_rate_is_missing(tmp_path):
     # the server rate where both have it, the client rate on the other 8 cells: none is left as no data
     assert (
         got["m"] == "server_ops"
-        and got["counts"]["nodata"] == 0
+        and got["counts"]["invalid"] == 0
         and got["counts"]["exceed"] == 12
     )
 
@@ -2419,9 +2536,9 @@ def test_a_change_on_too_few_reps_is_never_a_pass(tmp_path):
     }
     got = harness("compare", q, *files)
     c = got["three"]["counts"]
-    assert (c["few"], c["pass"], c["fail"]) == (12, 0, 0)
+    assert (c["invalid"], c["pass"], c["fail"]) == (12, 0, 0)
     assert got["five"]["counts"]["fail"] == 12
-    assert got["unpaired"]["counts"]["few"] == 12
+    assert got["unpaired"]["counts"]["invalid"] == 12
     assert got["unpaired5"]["counts"]["fail"] == 12
     one = harness(
         "eval:compare",
@@ -2432,8 +2549,8 @@ def test_a_change_on_too_few_reps_is_never_a_pass(tmp_path):
         },
         *files,
     )["j"]
-    assert one[:2] == ["few", -30] and "needs 5 pairs" in one[2]
-    assert one[3] == "Too few reps" and one[4] is True
+    assert one[:2] == ["invalid", -30] and "needs 5 pairs" in one[2]
+    assert one[3] == "Invalid" and one[4] is True
 
 
 @node
@@ -2485,8 +2602,7 @@ def test_the_cell_view_lists_every_metric_in_groups(tmp_path):
         k: {
             "name": "Fragmentation ratio, after the load" if "ratio" in k else k,
             "unit": next(u for pre, u in unit.items() if k.startswith(pre)),
-            "better": "lower",
-            "bar": [1, 1, "x"],
+            "operator": "<",
         }
         # defined in another order than the reps hold them: the view follows the definitions
         for k in ["phase_populate_s", *[x for x in extra if x != "phase_populate_s"]]
@@ -2599,7 +2715,7 @@ def test_aba_reps_are_judged_by_the_lineage_rule(tmp_path):
     # B A B A, the run recording one group of B: a B rep without an A rep on both sides does not count
     ac = aba_pair(ci, "abc-a", "B", [("", [5e5, 5e5], 0)], rounds=1)
     bc = aba_pair(ci, "abc-b", "A", [("", [4e5, 4e5], 0)], sha="e" * 40, rounds=1)
-    # the same reps from a run of three groups: every B rep against its neighbouring A reps, as the gate scores
+    # the same reps from a run of three groups: every B rep against its neighbouring A reps, as the gate compares
     ag = aba_pair(ci, "abg-a", "B", [("", [5e5, 5e5], 0)], rounds=3)
     bg = aba_pair(ci, "abg-b", "A", [("", [4e5, 4e5], 0)], sha="e" * 40, rounds=3)
     files = write(tmp_path, a, b, a2, b2, an, bn, ac, bc, ag, bg)

@@ -295,15 +295,21 @@ fingerprint are two runs; their ids differ in the 8 hex the session adds.
 |---|---|
 | `data/<data set directory>/<run id>.json` | One run. `official-ci/`, `curated/<owner>/`, `community/`, `fork/<owner>/<repo>/`, or the published data set's name. |
 | `data/<data set directory>/<run id>.series.json` | That run's per-second series, when its reps have any (`vpb-series`, above). |
-| `metrics.json` | `{"schema": "vpb-metrics", "metrics": {<id>: {"name", "unit", "better", "bar"}}}`, every metric the runs use. |
+| `metrics.json` | `{"schema": "vpb-metrics", "version": 2, "metrics": {<id>: {"name", "unit", "operator"}}}`, every metric the runs use. `operator` is `">"` or `"<"`: B is better than A in the metric when B `<operator>` A. A version 1 file says `"better"` `higher` or `lower` instead, and carries each metric's `bar`; it reads as the same operators and bars. |
 | `data/redirects.json` | `{"schema": "vpb-redirects", "runs": {<old run id>: {"run": <run id>, "cell": <cell id or null>}}}`: where each run id no longer published went when its files joined into one run (`scripts/convert_runs.py`, `scripts/regroup_runs.py`), and for a one-cell file its cell. The pages open the run, and its cell. |
 
-| Metric | Name | Unit | Worse | Bar |
-|---|---|---|---|---|
-| `ops` | Throughput, as the client counts it | ops/s | lower | 2% and 20 ns per call |
-| `server_ops` | Throughput, as the server counts it | ops/s | lower | 2% and 20 ns per call |
-| `avg_ms`, `p50_ms`, `p95_ms`, `p99_ms`, `p999_ms` | Client latency | ms | higher | 2% and 0.01 ms |
-| `bytes_per_key` | Memory per key after the preload | B | higher | 1% and 16 B |
+| Metric | Name | Unit | Operator |
+|---|---|---|---|
+| `ops` | Throughput, as the client counts it | ops/s | `>` |
+| `server_ops` | Throughput, as the server counts it | ops/s | `>` |
+| `avg_ms`, `p50_ms`, `p95_ms`, `p99_ms`, `p999_ms` | Client latency | ms | `<` |
+| `bytes_per_key` | Memory per key after the preload | B | `<` |
+
+The bar a change has to clear is the comparing tool's own, not the metric's:
+the explorer's defaults are `dashboards/explorer/bars.json`,
+`{"schema": "vpb-explorer-bars", "version": 1, "bars": {<id>: [<relative %>,
+<absolute part>, <the absolute part's unit>]}}` (`ops` `[2, 20, "ns per call"]`),
+and the Compare page's bar inputs start from them.
 
 ## Rules a file must pass (`python -m dashboards.explorer check`)
 
@@ -319,7 +325,8 @@ fingerprint are two runs; their ids differ in the 8 hex the session adds.
   checked as above.
 - `run.id` is a lowercase id, `run.data_set` a data set, `run.build.sha` 40 hex.
 - `run.fingerprint.hash` equals the hash of the run's fields.
-- Every metric is defined in `metrics.json` (`--metrics`); each cell's
+- Every metric is defined in `metrics.json` (`--metrics`) and has an
+  operator there; each cell's
   `metrics` summarize its valid reps; `missing` is set exactly when no metric
   was measured; rep numbers and cell ids do not repeat.
 - Every cell's `family` is `run.scenario` and its `config` an id in

@@ -362,18 +362,18 @@ function abaSession(ra, rb) {
 }
 // B against A on an ABA session by abaCell, in the metric's direction: throughput with the lineage bar (the bar's
 // % and min(5,000 ops/s, 1% of A)), any other metric with the bar's % and its absolute part in the metric's unit.
-// Every B rep against its neighbouring A reps, as the lineage gate scores a session; bothA (one group of B, so
+// Every B rep against its neighbouring A reps, as the lineage gate compares a session; bothA (one group of B, so
 // every cell ran A B A) drops a B rep without an A rep on both sides.
 function judgeAba(ra, rb, m, bothA) {
-  const md = DATA.metrics[m], [relBar, absBar] = S.bar, perCall = md.unit === "ops/s";
+  const [relBar, absBar] = S.bar, perCall = DATA.metrics[m].unit === "ops/s";
   const reps = [...ra.reps.map((x) => ["A", x, x.t]), ...rb.reps.map((x) => ["B", x, x.t])].sort((p, q) => when(p[2]) - when(q[2]))
     .map(([r, x]) => [r, ok(x) && x.v ? x.v : null]);
   const c = abaCell(reps, perCall ? { pct: relBar, bothA } : { pct: relBar, gap: absBar, gapKind: "unit", bothA });
   const how = `ABA, ${c.pairs || 0} B ${c.pairs === 1 ? "rep" : "reps"} against their neighbouring A reps` +
     (c.spread_pct != null ? `, A-to-A spread ${c.spread_pct.toFixed(1)}%` : "");
-  if (c.class === "missing") return { status: "few", pairs: [], ratios: [], how, why: "ABA: no B rep with an A rep beside it", aba: c };
+  if (c.class === "missing") return { status: "invalid", pairs: [], ratios: [], how, why: "ABA: no B rep with an A rep beside it", aba: c };
   const up = c.class === "faster", down = c.class === "slower";
-  const worse = md.better === "higher" ? down : up;
+  const worse = higherBetter(m) ? down : up;
   const ref = median(c.refs), b = c.values;
   const bandRel = Math.max(c.bar, c.gap / ref);
   return { status: c.class === "noisy" ? "noisy" : up || down ? (worse ? "fail" : "exceed") : "pass",
@@ -388,16 +388,15 @@ function judge(ra, rb, m, bothA = false) {
   if (!ra || !rb || ra.value == null || rb.value == null) {
     const side = !ra || ra.value == null ? "A" : "B";
     const r = side === "A" ? ra : rb;
-    return { status: "nodata", why: `no data on ${side}${r && r.missing ? `: ${r.missing}` : ""}` };
+    return { status: "invalid", why: `no data on ${side}${r && r.missing ? `: ${r.missing}` : ""}` };
   }
-  const md = DATA.metrics[m];
   const [relBar, absBar] = S.bar;
-  const perCall = md.unit === "ops/s";
+  const perCall = DATA.metrics[m].unit === "ops/s";
   const delta = perCall ? (a, b) => 1e9 / b - 1e9 / a : (a, b) => b - a;
   const am = new Map(ra.reps.filter(ok).filter((x) => x.p).map((x) => [x.p, x.v]));
   const pairs = rb.reps.filter(ok).filter((x) => x.p && am.has(x.p)).map((x) => ({ p: x.p, a: am.get(x.p), b: x.v }));
-  // a verdict needs MIN_REPS pairs, or without pairs MIN_REPS valid reps a side; with fewer the change is shown but
-  // judged "too few reps", never Pass
+  // a verdict needs MIN_REPS pairs, or without pairs MIN_REPS valid reps a side; with fewer the change is shown
+  // but the cell is "invalid", never Pass
   let pct, dabs, ref, agree, how, ratios, enough;
   if (pairs.length) {
     ratios = pairs.map((x) => x.b / x.a);
@@ -419,7 +418,7 @@ function judge(ra, rb, m, bothA = false) {
     how = `${va.length} and ${vb.length} unpaired reps`;
   }
   const flag = agree && Math.abs(pct) > relBar && Math.abs(dabs) > absBar;
-  const worse = md.better === "higher" ? pct < 0 : pct > 0;
+  const worse = higherBetter(m) ? pct < 0 : pct > 0;
   let band;
   if (perCall) {
     const t = 1e9 / ref;
@@ -427,12 +426,12 @@ function judge(ra, rb, m, bothA = false) {
   } else {
     band = [Math.max(0.01, Math.min(1 - relBar / 100, 1 - absBar / ref)), Math.max(1 + relBar / 100, 1 + absBar / ref)];
   }
-  return { status: !enough ? "few" : flag ? (worse ? "fail" : "exceed") : "pass", pct, dabs, pairs, ratios, band, how, a: ra.value, b: rb.value, na: ra.n, nb: rb.n,
+  return { status: !enough ? "invalid" : flag ? (worse ? "fail" : "exceed") : "pass", pct, dabs, pairs, ratios, band, how, a: ra.value, b: rb.value, na: ra.n, nb: rb.n,
     why: enough ? null : `too few reps to judge: ${how}, a verdict needs ${MIN_REPS} pairs or ${MIN_REPS} reps a side` };
 }
 const MIN_REPS = 5;
-// a judged cell, or one with a change but too few reps to judge: both have a change to draw
-const compared = (j) => ["pass", "fail", "exceed", "few", "noisy"].includes(j.status) && j.pct != null;
+// a judged cell, or an invalid one with too few reps to judge: both have a change to draw
+const compared = (j) => ["pass", "fail", "exceed", "invalid", "noisy"].includes(j.status) && j.pct != null;
 // The metric a cell is judged on: the tab's, except that TPS takes both sides' client rate where the two do not
 // both have the server-side one (a cell the server rate was not sampled for), so such a cell is still judged.
 const cellMetric = (c, m) => (m === "server_ops" && !(c.a.server_ops && c.b.server_ops) && c.a.ops && c.b.ops ? "ops" : m);
@@ -457,7 +456,8 @@ function absText(m, v) {
   if (u === "ms") return `${sign(v)}${a < 1 ? `${+(a * 1000).toPrecision(3)} µs` : `${+a.toPrecision(3)} ms`}`;
   return `${sign(v)}${+a.toPrecision(3)} ${u}`;
 }
-const STATUS_TEXT = { fail: "Fail", exceed: "Exceed", pass: "Pass", few: "Too few reps", noisy: "Noisy", nodata: "no data" };
+// a cell with no measurement of the metric, or too few reps to judge, is "invalid" (its own why says which)
+const STATUS_TEXT = { fail: "Fail", exceed: "Exceed", pass: "Pass", invalid: "Invalid", noisy: "Noisy" };
 
 // ---------- panels (the #4959 report's per-command panels) ----------
 const TICKS = [-75, -50, -25, -10, -5, -2, 0, 2, 5, 10, 25, 50, 100, 200, 300];
@@ -561,13 +561,13 @@ function panels(cells, m) {
     return rows.length ? cmpPanel(rows, panelName(name), m, panelConfig(rows)) : null;
   }).filter(Boolean);
   if (!figs.length) return null;
-  const [rel, abs] = S.bar, unit = DATA.metrics[m].bar[2];
+  const [rel, abs] = S.bar, unit = metricBar(m)[2];
   return h("section", { class: "block", id: "panels", "data-ui": "Compare Panels" },
     h("p", { class: "legend", "data-ui": "Compare Legend" },
       h("span", { class: "sw worse" }), "Fail",
       h("span", { class: "sw inside" }), "Pass",
       h("span", { class: "sw better" }), "Exceed",
-      [...cells.values()].some((c) => onBoth(c) && verdict(c, m).status === "few") ? [h("span", { class: "sw few" }), `Too few reps (under ${MIN_REPS} pairs)`] : null,
+      [...cells.values()].some((c) => onBoth(c) && verdict(c, m).status === "invalid") ? [h("span", { class: "sw invalid" }), `Invalid (no measurement, or under ${MIN_REPS} pairs)`] : null,
       h("span", { class: "sw cband" }), `bar: ${rel}% and ${abs} ${unit}`,
       h("span", { class: "sw whisker" }), "min to max",
       h("span", { class: "sw sdband" }), "\u00b11 std dev",
@@ -576,14 +576,14 @@ function panels(cells, m) {
 }
 
 // Fail / Pass / Exceed over the cells on both series, one total row
-// (and No data, when a cell on both lacks the metric on a side)
+// (and Invalid, when a cell on both lacks the metric on a side or has too few reps to judge)
 function tally(cells, m) {
   const both = [...cells.values()].filter(onBoth);
   if (!both.length) return h("section", { class: "block", id: "tally", "data-ui": "Verdict Totals" },
     h("p", { class: "empty", "data-ui": "Empty Note" }, "A and B have no cell in common, so there is nothing to judge. The cells each one has are listed below."));
   const js = both.map((c) => verdict(c, m));
   const t = Object.fromEntries(Object.keys(STATUS_TEXT).map((s) => [s, js.filter((j) => j.status === s).length]));
-  const cols = [["fail", "Fail"], ["pass", "Pass"], ["exceed", "Exceed"], ...(t.few ? [["few", "Too few reps"]] : []), ...(t.noisy ? [["noisy", "Noisy"]] : []), ...(t.nodata ? [["nodata", "No data"]] : [])];
+  const cols = [["fail", "Fail"], ["pass", "Pass"], ["exceed", "Exceed"], ...(t.invalid ? [["invalid", "Invalid"]] : []), ...(t.noisy ? [["noisy", "Noisy"]] : [])];
   return h("section", { class: "block", id: "tally", "data-ui": "Verdict Totals" },
     h("table", { class: "coverage tally", "data-ui": "Verdict Totals Table" },
       h("thead", {}, h("tr", {}, h("td", {}), cols.map(([, x]) => h("th", { scope: "col", class: "num" }, x)))),
@@ -805,7 +805,7 @@ function renderBar(m) {
   if (document.activeElement !== ir) ir.value = S.bar[0];
   if (document.activeElement !== ia) ia.value = S.bar[1];
   // the bar's absolute part is in its metric's unit: ns per call for throughput, ms for latency, B for memory
-  const unit = DATA.metrics[m].bar[2];
+  const unit = metricBar(m)[2];
   ia.previousElementSibling.textContent = `Bar (${unit})`;
   ia.step = unit === "ms" ? "0.01" : unit === "B" ? "1" : "5";
 }
@@ -824,7 +824,7 @@ async function compareState() {
   if (JSON.stringify([S.a, S.b]) !== want) return null;
   const docs = { a, b };
   const m = tabMetric(S.m, [...a, ...b]);
-  if (S.bar[0] == null) S.bar = DATA.metrics[m].bar.slice(0, 2);
+  if (S.bar[0] == null) S.bar = metricBar(m).slice(0, 2);
   if (memo.key !== want) {
     const setups = setupsOf(docs);
     memo.key = want;

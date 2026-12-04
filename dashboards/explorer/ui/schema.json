@@ -403,7 +403,7 @@
   },
   "Panel Legend": {
    "purpose": "What a bar's direction, its reference and its spread marks mean.",
-   "fields": "metrics.json <metric>.unit, <metric>.better",
+   "fields": "metrics.json <metric>.unit, <metric>.operator",
    "format": "swatches: faster, slower, the reference shape, min to max, \u00b11 std dev, reps (hover), then \"CV: coefficient of variation = std dev / mean \u00d7 100\"",
    "hidden": "with its Metric Section",
    "pages": ["Single run"]
@@ -501,14 +501,14 @@
   },
   "Bar Controls": {
    "purpose": "The bar a change has to clear to count: a relative and an absolute part.",
-   "fields": "metrics.json <metric>.bar",
+   "fields": "bars.json <metric>",
    "format": "two number inputs, \"Bar (%)\" and \"Bar (<the metric's bar unit>)\"; the metric's own bar by default",
    "hidden": "never",
    "pages": ["Compare"]
   },
   "Bar Input": {
    "purpose": "One part of the bar.",
-   "fields": "metrics.json <metric>.bar",
+   "fields": "bars.json <metric>",
    "format": "a number, stepping by 0.5 for the relative part and by the metric's unit for the absolute one (data-ui-of=\"relative|absolute\")",
    "hidden": "with Bar Controls",
    "pages": ["Compare"]
@@ -558,7 +558,7 @@
   "Verdict Totals Table": {
    "purpose": "Fail, Pass and Exceed over every cell both series have.",
    "fields": "cells[].metrics.<metric>, cells[].reps[]",
-   "format": "a column per verdict, Fail | Pass | Exceed, with Too few reps, Noisy and No data only when some cell is one of them; one Total row",
+   "format": "a column per verdict, Fail | Pass | Exceed, with Invalid and Noisy only when some cell is one of them; one Total row",
    "hidden": "a comparison with no shared cell shows the note instead",
    "pages": ["Compare"]
   },
@@ -571,8 +571,8 @@
   },
   "Compare Legend": {
    "purpose": "What a row's colour, its band and its dots mean, and what bar is in force.",
-   "fields": "metrics.json <metric>.bar, <metric>.better",
-   "format": "swatches: Fail, Pass, Exceed, Too few reps (under 5 pairs) when any cell is, \"bar: 5% and 50 ns per call\", min to max, \u00b11 std dev, pairs, B against A (hover)",
+   "fields": "bars.json <metric>, metrics.json <metric>.operator",
+   "format": "swatches: Fail, Pass, Exceed, Invalid (no measurement, or under 5 pairs) when any cell is, \"bar: 5% and 50 ns per call\", min to max, \u00b11 std dev, pairs, B against A (hover)",
    "hidden": "with Compare Panels",
    "pages": ["Compare"]
   },

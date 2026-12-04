@@ -11,6 +11,14 @@ from typing import Any, Dict, List, Optional, Tuple
 
 METRICS_PATH = Path(__file__).resolve().parent / "metrics.json"
 METRICS_SCHEMA = "vpb-metrics"
+# 2: each metric's comparison operator, ">" or "<" (B is better than A when B <operator> A). 1, which a site
+# published before it still carries: "better" higher or lower, and the metric's bar, which is the explorer's own
+# default now (BARS_PATH).
+METRICS_VERSION = 2
+OPERATORS = (">", "<")
+BETTER_OPERATOR = {"higher": ">", "lower": "<"}
+BARS_PATH = Path(__file__).resolve().parent / "bars.json"
+BARS_SCHEMA = "vpb-explorer-bars"
 REP_KEYS = {"rep", "pair", "t", "ok", "why", "series", "series_match"}
 # How a rep's series were matched to the readings they were taken from (SCHEMA.md, series_match): recorded with
 # the rep, or inferred from its rate, from the order the readings were sampled in, or not matched at all. Absent
@@ -155,15 +163,58 @@ def split_setup(
     return shared, [{k: e.get(k) for k in SETUP_KEYS if k not in shared} for e in es]
 
 
+def _operator(mid: str, d: Dict[str, Any], where: str) -> Optional[str]:
+    """A metric definition's operator, from its own field or from version 1's "better"; None when it has
+    neither, which check reports against the run files that use the metric."""
+    if "operator" in d:
+        if d["operator"] not in OPERATORS:
+            raise ValueError(f"{where}: {mid} operator {d['operator']!r} is not > or <")
+        return d["operator"]
+    if "better" in d:
+        if d["better"] not in BETTER_OPERATOR:
+            raise ValueError(
+                f"{where}: {mid} better {d['better']!r} is not higher or lower"
+            )
+        return BETTER_OPERATOR[d["better"]]
+    return None
+
+
 def load_metrics(path: Path = METRICS_PATH) -> Dict[str, Dict[str, Any]]:
-    """Metric definitions (name, unit, better, bar) from a metrics.json."""
+    """Metric definitions (name, unit, operator) from a metrics.json, either version: a version 1 file's
+    "better" is read as the same operator and its bars are read by load_bars."""
     doc = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(doc, dict) or doc.get("schema") != METRICS_SCHEMA:
         raise ValueError(f"{path}: not a {METRICS_SCHEMA} file")
-    return doc["metrics"]
+    version = doc.get("version", 1)
+    if version not in (1, METRICS_VERSION):
+        raise ValueError(
+            f"{path}: {METRICS_SCHEMA} version {version} is not 1 or {METRICS_VERSION}"
+        )
+    out = {}
+    for mid, d in doc["metrics"].items():
+        kept = {k: v for k, v in d.items() if k not in ("better", "bar", "operator")}
+        op = _operator(mid, d, str(path))
+        if op is not None:
+            kept["operator"] = op
+        out[mid] = kept
+    return out
+
+
+def load_bars(path: Path = BARS_PATH) -> Dict[str, List[Any]]:
+    """Compare's default bars, {metric: [relative %, absolute part, the absolute part's unit]}, from a bars.json
+    or from a metrics.json, which carried each metric's bar in version 1."""
+    doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(doc, dict):
+        raise ValueError(f"{path}: not a {BARS_SCHEMA} file")
+    if doc.get("schema") == BARS_SCHEMA:
+        return doc["bars"]
+    if doc.get("schema") == METRICS_SCHEMA:
+        return {m: d["bar"] for m, d in doc["metrics"].items() if d.get("bar")}
+    raise ValueError(f"{path}: not a {BARS_SCHEMA} file")
 
 
 METRICS = load_metrics()
+BARS = load_bars()
 
 
 def num(v: Optional[float]) -> Optional[float]:

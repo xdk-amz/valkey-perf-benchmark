@@ -1,305 +1,156 @@
 {
  "schema": "vpb-metrics",
+ "version": 2,
  "metrics": {
   "ops": {
    "name": "Throughput, as the client counts it",
    "unit": "ops/s",
-   "better": "higher",
-   "bar": [
-    2,
-    20,
-    "ns per call"
-   ]
+   "operator": ">"
   },
   "server_ops": {
    "name": "Throughput, as the server counts it",
    "unit": "ops/s",
-   "better": "higher",
-   "bar": [
-    2,
-    20,
-    "ns per call"
-   ]
+   "operator": ">"
   },
   "avg_ms": {
    "name": "Average latency",
    "unit": "ms",
-   "better": "lower",
-   "bar": [
-    2,
-    0.01,
-    "ms"
-   ]
+   "operator": "<"
   },
   "p50_ms": {
    "name": "p50 latency",
    "unit": "ms",
-   "better": "lower",
-   "bar": [
-    2,
-    0.01,
-    "ms"
-   ]
+   "operator": "<"
   },
   "p95_ms": {
    "name": "p95 latency",
    "unit": "ms",
-   "better": "lower",
-   "bar": [
-    2,
-    0.01,
-    "ms"
-   ]
+   "operator": "<"
   },
   "p99_ms": {
    "name": "p99 latency",
    "unit": "ms",
-   "better": "lower",
-   "bar": [
-    2,
-    0.01,
-    "ms"
-   ]
+   "operator": "<"
   },
   "p999_ms": {
    "name": "p99.9 latency",
    "unit": "ms",
-   "better": "lower",
-   "bar": [
-    2,
-    0.01,
-    "ms"
-   ]
+   "operator": "<"
   },
   "bytes_per_key": {
    "name": "Memory per key after the preload",
    "unit": "B",
-   "better": "lower",
-   "bar": [
-    1,
-    16,
-    "B"
-   ]
+   "operator": "<"
   },
   "mem_values_pct": {
    "name": "Values in memory after the load, the rest in external storage",
    "unit": "%",
-   "better": "higher",
-   "bar": [
-    0,
-    3,
-    "%"
-   ]
+   "operator": ">"
   },
   "mem_values_pct_end": {
    "name": "Values in memory after the run, the rest in external storage",
    "unit": "%",
-   "better": "higher",
-   "bar": [
-    0,
-    3,
-    "%"
-   ]
+   "operator": ">"
   },
   "phase_restart_s": {
    "name": "Restarting the server before the rep, wall time",
    "unit": "s",
-   "better": "lower",
-   "bar": [
-    10,
-    5,
-    "s"
-   ]
+   "operator": "<"
   },
   "phase_populate_s": {
    "name": "Setup commands and the populate load, wall time",
    "unit": "s",
-   "better": "lower",
-   "bar": [
-    10,
-    5,
-    "s"
-   ]
+   "operator": "<"
   },
   "phase_after_populate_s": {
    "name": "Steps after the load, wall time",
    "unit": "s",
-   "better": "lower",
-   "bar": [
-    10,
-    5,
-    "s"
-   ]
+   "operator": "<"
   },
   "phase_run_s": {
    "name": "Warm-up and the measured run, wall time",
    "unit": "s",
-   "better": "lower",
-   "bar": [
-    10,
-    5,
-    "s"
-   ]
+   "operator": "<"
   },
   "phase_after_run_s": {
    "name": "Steps after the run, wall time",
    "unit": "s",
-   "better": "lower",
-   "bar": [
-    10,
-    5,
-    "s"
-   ]
+   "operator": "<"
   },
   "phase_teardown_s": {
    "name": "Post commands after the run, wall time",
    "unit": "s",
-   "better": "lower",
-   "bar": [
-    10,
-    5,
-    "s"
-   ]
+   "operator": "<"
   },
   "mem_values_pct_lo": {
    "name": "Values in memory after the load, the rest in external storage, lower end of the 95% interval",
    "unit": "%",
-   "better": "higher",
-   "bar": [
-    0,
-    3,
-    "%"
-   ]
+   "operator": ">"
   },
   "mem_values_pct_hi": {
    "name": "Values in memory after the load, the rest in external storage, upper end of the 95% interval",
    "unit": "%",
-   "better": "higher",
-   "bar": [
-    0,
-    3,
-    "%"
-   ]
+   "operator": ">"
   },
   "mem_values_pct_end_lo": {
    "name": "Values in memory after the run, the rest in external storage, lower end of the 95% interval",
    "unit": "%",
-   "better": "higher",
-   "bar": [
-    0,
-    3,
-    "%"
-   ]
+   "operator": ">"
   },
   "mem_values_pct_end_hi": {
    "name": "Values in memory after the run, the rest in external storage, upper end of the 95% interval",
    "unit": "%",
-   "better": "higher",
-   "bar": [
-    0,
-    3,
-    "%"
-   ]
+   "operator": ">"
   },
   "mem_load_used_memory": {
    "name": "Used memory, after the load",
    "unit": "B",
-   "better": "lower",
-   "bar": [
-    1,
-    1048576,
-    "B"
-   ]
+   "operator": "<"
   },
   "mem_load_used_memory_rss": {
    "name": "Resident memory (RSS), after the load",
    "unit": "B",
-   "better": "lower",
-   "bar": [
-    1,
-    1048576,
-    "B"
-   ]
+   "operator": "<"
   },
   "mem_load_allocator_allocated": {
    "name": "Allocator allocated, after the load",
    "unit": "B",
-   "better": "lower",
-   "bar": [
-    1,
-    1048576,
-    "B"
-   ]
+   "operator": "<"
   },
   "mem_load_allocator_resident": {
    "name": "Allocator resident, after the load",
    "unit": "B",
-   "better": "lower",
-   "bar": [
-    1,
-    1048576,
-    "B"
-   ]
+   "operator": "<"
   },
   "mem_load_mem_fragmentation_ratio": {
    "name": "Fragmentation ratio, after the load",
    "unit": "ratio",
-   "better": "lower",
-   "bar": [
-    2,
-    0.01,
-    "ratio"
-   ]
+   "operator": "<"
   },
   "mem_run_used_memory": {
    "name": "Used memory, after the measured run",
    "unit": "B",
-   "better": "lower",
-   "bar": [
-    1,
-    1048576,
-    "B"
-   ]
+   "operator": "<"
   },
   "mem_run_used_memory_rss": {
    "name": "Resident memory (RSS), after the measured run",
    "unit": "B",
-   "better": "lower",
-   "bar": [
-    1,
-    1048576,
-    "B"
-   ]
+   "operator": "<"
   },
   "mem_run_allocator_allocated": {
    "name": "Allocator allocated, after the measured run",
    "unit": "B",
-   "better": "lower",
-   "bar": [
-    1,
-    1048576,
-    "B"
-   ]
+   "operator": "<"
   },
   "mem_run_allocator_resident": {
    "name": "Allocator resident, after the measured run",
    "unit": "B",
-   "better": "lower",
-   "bar": [
-    1,
-    1048576,
-    "B"
-   ]
+   "operator": "<"
   },
   "mem_run_mem_fragmentation_ratio": {
    "name": "Fragmentation ratio, after the measured run",
    "unit": "ratio",
-   "better": "lower",
-   "bar": [
-    2,
-    0.01,
-    "ratio"
-   ]
+   "operator": "<"
   }
  }
 }

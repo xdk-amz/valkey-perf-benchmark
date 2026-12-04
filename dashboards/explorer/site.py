@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import idscan, keynames, series_file
+from . import cells, idscan, keynames, series_file
 from .fingerprint import SPEC_PATH
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -110,6 +110,7 @@ def _inline_page(
     page: str,
     docs: List[Dict[str, Any]],
     metrics: Dict[str, Any],
+    bars: Dict[str, Any],
     redirects: Dict[str, Any],
 ) -> str:
     """One page with its stylesheets, scripts and data inlined; the view switch goes, it links other files."""
@@ -124,6 +125,7 @@ def _inline_page(
     blobs.append(
         tag.format('id="vpb-metrics"', _inline_text(_json({"metrics": metrics})))
     )
+    blobs.append(tag.format('id="vpb-bars"', _inline_text(_json({"bars": bars}))))
     spec = SPEC_PATH.read_text(encoding="utf-8").strip()
     blobs.append(tag.format('id="vpb-fingerprint-fields"', _inline_text(spec)))
     blobs.append(tag.format('id="vpb-redirects"', _inline_text(_json(redirects))))
@@ -143,12 +145,15 @@ def write_site(
     docs: List[Dict[str, Any]],
     out: Path,
     metrics: Dict[str, Any],
+    bars: Optional[Dict[str, Any]] = None,
     inline: bool = False,
     redirects: Optional[Dict[str, Any]] = None,
 ) -> List[Path]:
-    """docs: vpb-result run files; metrics: the metric definitions; redirects: old run id -> {run, cell}, which
-    the manifest carries so old links open. Returns the files written."""
+    """docs: vpb-result run files; metrics: the metric definitions; bars: Compare's default bars (the explorer's
+    own bars.json by default); redirects: old run id -> {run, cell}, which the manifest carries so old links
+    open. Returns the files written."""
     redirects = redirects or {}
+    bars = cells.load_bars() if bars is None else bars
     out.mkdir(parents=True, exist_ok=True)
     written = []
     if inline:
@@ -157,7 +162,11 @@ def write_site(
             dst.write_text(
                 _with_footer(
                     _inline_page(
-                        (WEB / p).read_text(encoding="utf-8"), docs, metrics, redirects
+                        (WEB / p).read_text(encoding="utf-8"),
+                        docs,
+                        metrics,
+                        bars,
+                        redirects,
                     )
                 ),
                 encoding="utf-8",
@@ -178,9 +187,22 @@ def write_site(
     shutil.copyfile(SPEC_PATH, out / SPEC_PATH.name)
     written.append(out / SPEC_PATH.name)
     (out / "metrics.json").write_text(
-        json.dumps({"schema": "vpb-metrics", "metrics": metrics}, indent=1) + "\n"
+        json.dumps(
+            {
+                "schema": cells.METRICS_SCHEMA,
+                "version": cells.METRICS_VERSION,
+                "metrics": metrics,
+            },
+            indent=1,
+        )
+        + "\n"
     )
     written.append(out / "metrics.json")
+    (out / "bars.json").write_text(
+        json.dumps({"schema": cells.BARS_SCHEMA, "version": 1, "bars": bars}, indent=1)
+        + "\n"
+    )
+    written.append(out / "bars.json")
     data = out / "data"
     data.mkdir(exist_ok=True)
     for d in docs:

@@ -101,6 +101,11 @@ const METRIC_LABEL = { ops: "Throughput (ops/s)", server_ops: "Throughput (ops/s
   p50_ms: "p50 latency (ms)", p95_ms: "p95 latency (ms)", p99_ms: "p99 latency (ms)", p999_ms: "p99.9 latency (ms)",
   bytes_per_key: "Memory per key (B)" };
 const mlabel = (m) => METRIC_LABEL[m] || `${DATA.metrics[m].name} (${DATA.metrics[m].unit})`;
+// a metric's direction: metrics.json gives it the operator ">" or "<", B being better than A when B <op> A
+const higherBetter = (m) => DATA.metrics[m].operator === ">";
+// a metric's default bar: [relative %, absolute part, the absolute part's unit] from bars.json; a metric with no
+// bar of its own is judged on the relative part alone
+const metricBar = (m) => DATA.bars[m] || [2, 0, DATA.metrics[m].unit];
 // absolute values for rows and ticks: latency in µs below 1 ms, everything else 3 significant digits
 function fmtv(v, unit) {
   if (unit === "ms") return v < 1 ? `${+(v * 1000).toPrecision(3)} µs` : `${+v.toPrecision(3)} ms`;
@@ -142,7 +147,23 @@ function tabBar(cur, pick) {
 // ---------- data ----------
 // The site holds one vpb-result file per run (SCHEMA.md) and data/manifest.json listing them; a page loads only
 // the runs it shows. With --inline every run is in the page.
-const DATA = { metrics: {}, runs: [], files: new Map(), series: new Map(), redirects: {} };
+const DATA = { metrics: {}, bars: {}, runs: [], files: new Map(), series: new Map(), redirects: {} };
+
+// Metric definitions as the pages read them: every metric with an operator. A site published from a version 1
+// metrics.json says "better" higher or lower instead, and carries each metric's bar in the definition.
+function metricDefs(metrics) {
+  const out = {};
+  for (const [m, d] of Object.entries(metrics)) {
+    const { better, bar, ...kept } = d;
+    out[m] = { ...kept, operator: d.operator || (better === "higher" ? ">" : "<") };
+  }
+  return out;
+}
+// Compare's default bars: bars.json, or the bars a version 1 metrics.json carries itself.
+function defaultBars(bars, metrics) {
+  if (bars) return bars;
+  return Object.fromEntries(Object.entries(metrics).filter(([, d]) => d.bar).map(([m, d]) => [m, d.bar]));
+}
 
 function manifestEntry(doc) {
   const run = doc.run, fp = run.fingerprint;
@@ -162,15 +183,21 @@ async function load() {
       DATA.files.set(d.run.id, Promise.resolve(d));
       DATA.runs.push(manifestEntry(d));
     }
-    DATA.metrics = JSON.parse(document.getElementById("vpb-metrics").textContent).metrics;
+    const defs = JSON.parse(document.getElementById("vpb-metrics").textContent).metrics;
+    const barsTag = document.getElementById("vpb-bars");
+    DATA.metrics = metricDefs(defs);
+    DATA.bars = defaultBars(barsTag ? JSON.parse(barsTag.textContent).bars : null, defs);
     spec = JSON.parse(document.getElementById("vpb-fingerprint-fields").textContent);
     const moved = document.getElementById("vpb-redirects");
     DATA.redirects = moved ? JSON.parse(moved.textContent) : {};
   } else {
     const [manifest, metrics] = await Promise.all([fetch("data/manifest.json"), fetch("metrics.json")].map(async (p) => (await p).json()));
+    // a site published before the bars moved out of metrics.json has no bars.json
+    const bars = await fetch("bars.json").then((r) => (r.ok ? r.json() : null), () => null);
     DATA.runs = manifest.runs;
     DATA.redirects = manifest.redirects || {};
-    DATA.metrics = metrics.metrics;
+    DATA.metrics = metricDefs(metrics.metrics);
+    DATA.bars = defaultBars(bars && bars.bars, metrics.metrics);
     spec = await (await fetch("fingerprint-fields.json")).json();
   }
   if (spec.schema !== "vpb-fingerprint-fields/4") throw new Error(`unknown fingerprint spec ${spec.schema}`);

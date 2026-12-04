@@ -329,6 +329,9 @@ def _check_cell(
         for m, v in cells.rep_metrics(r).items():
             if m not in metrics:
                 errors.append(f"{rw}: metric {m} is not defined in metrics.json")
+            elif not metrics[m].get("operator"):
+                # without an operator nothing can say which way is better, so no comparison can read the metric
+                errors.append(f"{rw}: metric {m} has no operator in metrics.json")
             elif v is not None and not isinstance(v, (int, float)):
                 errors.append(f"{rw}: {m} is not a number")
     if errors:
