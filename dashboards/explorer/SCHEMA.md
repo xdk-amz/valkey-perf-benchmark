@@ -317,7 +317,7 @@ and the Compare page's bar inputs start from them.
 |---|---|
 | `data/manifest.json.gz` | `{"runs": [<manifest entry>], "redirects": {...}}`: what the pages need to list and pick a run without loading it, and the redirect map. |
 | `data/<run id>.json.gz` | One run, as the repo holds it. |
-| `data/<run id>.series.json.gz` | That run's per-second series, when its reps have any. |
+| `data/<run id>.series.json.gz` | That run's per-second series, only when `--series-source site` or the data is not a GitHub checkout. |
 | `metrics.json`, `bars.json`, `fingerprint-fields.json` | The metric definitions, Compare's default bars and the fingerprint field spec, plain. |
 
 Every file under `data/` is written gzipped (`gzip -9`, no timestamp, so the
@@ -328,6 +328,13 @@ a `.gz` with `Content-Encoding: gzip` has the browser inflate it on the way in;
 either way the pages read the same file. The repo itself keeps plain JSON. A
 site published before this holds plain `data/*.json` and the scripts that read
 them, so it keeps loading.
+
+A manifest entry's `series_url` says where a page reads that run's per-second
+series when they are not on the site: with `--series-source raw`, the default,
+the series file stays in the results repo and the entry names it on
+`raw.githubusercontent.com` at the commit the data was checked out at, which
+keeps the largest files out of the Pages artifact. `--series-source site` writes
+them beside the run files instead, and is the whole of the way back.
 
 ## Rules a file must pass (`python -m dashboards.explorer check`)
 

@@ -32,20 +32,31 @@ ctx.__metrics = read(path.join(EXPLORER, "metrics.json"));
 ctx.__bars = read(path.join(EXPLORER, "bars.json"));
 ctx.__query = JSON.parse(queryJson);
 ctx.__gzip = (s) => new Uint8Array(zlib.gzipSync(Buffer.from(s, "utf8"), { level: 9 }));
+// HARNESS_SERIES_URL: the manifest names each series file there instead of on the site, the way a site built
+// with --series-source raw does, and the harness serves that URL as the plain file it is.
+ctx.__seriesUrl = process.env.HARNESS_SERIES_URL || "";
 // A run file is given to the page as loaded; a series file (vpb-series) is served to getSeries instead, the way
-// the site serves it, gzipped under data/, so a page that charts series fetches it itself.
+// the site serves it -- gzipped under data/, or plain at its own URL -- so a page that charts series fetches it.
 run(`
   FP.fields = __spec.fields;
   DATA.metrics = metricDefs(__metrics.metrics);
   DATA.bars = defaultBars(__bars.bars, __metrics.metrics);
-  const gz = new Map();
+  const gz = new Map(), plain = new Map();
   for (const d of __docs) {
     if (d.schema === "vpb-redirects") { DATA.redirects = d.runs; continue; }
-    if (d.schema === "vpb-series") { gz.set("data/" + d.run + ".series.json.gz", d); continue; }
+    if (d.schema === "vpb-series") {
+      if (__seriesUrl) plain.set(__seriesUrl + "/" + d.run + ".series.json", d);
+      else gz.set("data/" + d.run + ".series.json.gz", d);
+      continue;
+    }
     withReps(d);
-    DATA.files.set(d.run.id, Promise.resolve(d)); DATA.runs.push(manifestEntry(d));
+    DATA.files.set(d.run.id, Promise.resolve(d));
+    const e = manifestEntry(d);
+    if (__seriesUrl && e.series_file) e.series_url = __seriesUrl + "/" + e.series_file;
+    DATA.runs.push(e);
   }
-  fetch = (url) => Promise.resolve({ ok: gz.has(url), status: gz.has(url) ? 200 : 404,
+  fetch = (url) => Promise.resolve({ ok: gz.has(url) || plain.has(url), status: gz.has(url) || plain.has(url) ? 200 : 404,
+    json: () => Promise.resolve(plain.get(url)),
     arrayBuffer: () => Promise.resolve(__gzip(JSON.stringify(gz.get(url)))) });
 `, "load");
 

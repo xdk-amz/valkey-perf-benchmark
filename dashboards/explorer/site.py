@@ -5,6 +5,12 @@ network).
 The data files under data/ are written gzipped, as `<name>.json.gz`, and the pages inflate them in the browser
 (common.js, inflate.js): they are all but a few kB of the site, and the Pages artifact and the repo have a size
 limit. The metric definitions and the fingerprint field spec stay plain, being a few kB that other tools read.
+
+A run's per-second series are the largest files of all, and `series_source` says where a page reads them:
+`raw` (the default) leaves them out of the site and the manifest names each one on
+raw.githubusercontent.com, in the results repo at the commit the site was built from; `site` writes them beside
+the run files as everything else. A run whose series file is not in a GitHub checkout of that data falls back to
+`site`, so a build from a plain directory still serves them.
 """
 
 import gzip
@@ -22,6 +28,8 @@ from .fingerprint import SPEC_PATH
 WEB = Path(__file__).resolve().parent / "web"
 ROOT = WEB.parents[2]
 GITHUB_REMOTE = re.compile(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
+RAW = "https://raw.githubusercontent.com"
+SERIES_SOURCES = ("raw", "site")
 GZ = ".gz"
 PAGES = (
     "index.html",
@@ -33,7 +41,9 @@ PAGES = (
 NAV = re.compile(r'\s*<nav class="views"[^>]*>.*?</nav>', re.S)
 
 
-def manifest_entry(doc: Dict[str, Any]) -> Dict[str, Any]:
+def manifest_entry(
+    doc: Dict[str, Any], series_url: Optional[str] = None
+) -> Dict[str, Any]:
     """What the pages need to list and pick a run without loading its file."""
     run, fp = doc["run"], doc["run"]["fingerprint"]
     return {
@@ -43,6 +53,8 @@ def manifest_entry(doc: Dict[str, Any]) -> Dict[str, Any]:
         "series_file": (
             series_file.file_name(run["id"]) if series_file.has_series(doc) else None
         ),
+        # where that file is, when it is not on the site: the results repo at the commit this was built from
+        "series_url": series_url,
         "data_set": run["data_set"],
         "families": sorted({c["family"] for c in doc["cells"]}),
         "mixes": sorted({c["mix"] for c in doc["cells"]}),
@@ -98,6 +110,24 @@ def pin() -> Optional[Tuple[str, str]]:
         return None
     repo, sha = c
     return (repo or "valkey-io/valkey-perf-benchmark"), sha
+
+
+def series_url(run_path: Path, run_id: str) -> Optional[str]:
+    """The raw.githubusercontent.com URL of a run's series file, in the results repo at the commit the file is
+    checked out at; None when the file is not there, or not in a GitHub checkout."""
+    side = series_file.beside(Path(run_path), run_id)
+    if not side.is_file():
+        return None
+    c = checkout(side.parent)
+    if not c or not c[0]:
+        return None
+    repo, sha = c
+    top = _git(side.parent, "rev-parse", "--show-toplevel")
+    try:
+        rel = side.resolve().relative_to(Path(top).resolve())
+    except (OSError, ValueError):
+        return None
+    return f"{RAW}/{repo}/{sha}/{rel.as_posix()}"
 
 
 def _with_footer(page: str) -> str:
@@ -169,12 +199,20 @@ def write_site(
     bars: Optional[Dict[str, Any]] = None,
     inline: bool = False,
     redirects: Optional[Dict[str, Any]] = None,
+    series_source: str = "raw",
+    sources: Optional[Dict[str, Path]] = None,
 ) -> List[Path]:
     """docs: vpb-result run files; metrics: the metric definitions; bars: Compare's default bars (the explorer's
     own bars.json by default); redirects: old run id -> {run, cell}, which the manifest carries so old links
-    open. Returns the files written."""
+    open; series_source: `raw` or `site` (above); sources: run id -> the file the run was read from, which `raw`
+    needs to name its series file in the results repo. Returns the files written."""
     redirects = redirects or {}
     bars = cells.load_bars() if bars is None else bars
+    if series_source not in SERIES_SOURCES:
+        raise ValueError(
+            f"series_source {series_source!r} is not one of {SERIES_SOURCES}"
+        )
+    sources = sources or {}
     out.mkdir(parents=True, exist_ok=True)
     written = []
     if inline:
@@ -226,16 +264,22 @@ def write_site(
     written.append(out / "bars.json")
     data = out / "data"
     data.mkdir(exist_ok=True)
+    urls: Dict[str, Optional[str]] = {}
     for d in docs:
         rid = d["run"]["id"]
         # the reps' series go to their own file, which only the pages' time charts fetch (series_file.py)
         run_doc, series = series_file.split(d)
         written.append(_write_gz(data / f"{rid}.json", _json(run_doc) + "\n"))
-        if series is not None:
+        if series_source == "raw" and rid in sources:
+            urls[rid] = series_url(sources[rid], rid)
+        if series is not None and not urls.get(rid):
             written.append(
                 _write_gz(data / series_file.file_name(rid), series_file.text(series))
             )
-    manifest = {"runs": [manifest_entry(d) for d in docs], "redirects": redirects}
+    manifest = {
+        "runs": [manifest_entry(d, urls.get(d["run"]["id"])) for d in docs],
+        "redirects": redirects,
+    }
     written.append(
         _write_gz(data / "manifest.json", json.dumps(manifest, indent=1) + "\n")
     )

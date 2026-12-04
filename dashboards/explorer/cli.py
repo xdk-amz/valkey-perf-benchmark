@@ -1,9 +1,10 @@
 """python -m dashboards.explorer: build the static site from vpb-result run files, or check them.
 
 build INPUT... --out DIR [--inline] [--metrics FILE]   site from run files, or directories holding them (a VPB
-                                                       results directory: each run writes vpb-runs/<id>.json).
+     [--series-source raw|site]                        results directory: each run writes vpb-runs/<id>.json).
                                                        The site's data files are written gzipped, as
-                                                       <name>.json.gz (site.py)
+                                                       <name>.json.gz, and --series-source says where a page
+                                                       reads a run's per-second series (site.py)
 check PATH... [--data-root DIR] [--metrics FILE]      the format, the fingerprint and the identifier scan;
                                                        --data-root also checks each file's place in a results
                                                        repo, data/<data set>/<run id>.json
@@ -109,6 +110,8 @@ def cmd_build(a) -> int:
         bars_for(a.metrics),
         inline=a.inline,
         redirects=redirects,
+        series_source=a.series_source,
+        sources={d["run"]["id"]: Path(n) for n, d in docs},
     )
     hits = site.scan(written, [d for _, d in docs])
     for h in hits[:50]:
@@ -117,6 +120,13 @@ def cmd_build(a) -> int:
     print(
         f"{a.out}: {len(written)} files from {len(docs)} runs, {n} cells, {len(hits)} identifier hits"
     )
+    if not a.inline:
+        # which runs' series a page will read from the results repo, and which from the site itself
+        side = sum(1 for p in written if p.name.endswith(series_file.SUFFIX + site.GZ))
+        charted = sum(1 for _, d in docs if series_file.has_series(d))
+        print(
+            f"series: {charted - side} of {charted} runs with series from {a.series_source}, {side} on the site"
+        )
     return 1 if hits else 0
 
 
@@ -228,6 +238,14 @@ def main(argv=None) -> int:
     )
     b.add_argument(
         "--metrics", type=Path, default=cells.METRICS_PATH, help=metrics_help
+    )
+    b.add_argument(
+        "--series-source",
+        choices=site.SERIES_SOURCES,
+        default="raw",
+        help="where a page reads a run's per-second series: raw, from the results repo on "
+        "raw.githubusercontent.com at the commit the data is checked out at, which keeps them off the site "
+        "(default), or site, written beside the run files",
     )
     c = sub.add_parser("check", help="validate vpb-result run files")
     c.add_argument("paths", nargs="+", type=Path)

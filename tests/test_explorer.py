@@ -3516,7 +3516,7 @@ def test_build_and_publish_write_the_series_beside_the_run(tmp_path):
     )
 
 
-# ---------- the site's data files are gzipped ----------
+# ---------- the site's data files are gzipped, and the series may sit in the results repo ----------
 def test_the_site_writes_its_data_files_gzipped(tmp_path):
     """Every file under data/ is written `<name>.json.gz` and nothing plain, which is what the pages fetch and
     inflate; the small top-level files other tools read stay plain."""
@@ -3550,6 +3550,86 @@ def test_the_site_writes_its_data_files_gzipped(tmp_path):
     ]
 
 
+def _results_repo(
+    tmp_path, doc, run_id, remote="https://github.com/xdk-amz/valkey-perf-results.git"
+):
+    """A results-repo checkout holding one run as published: the run file and its series file, committed."""
+    repo = tmp_path / "results"
+    folder = repo / "data" / "baseline-mixed-rw-series-2026-12-03"
+    folder.mkdir(parents=True)
+    run_doc, series_doc = series_file.split(doc)
+    (folder / f"{run_id}.json").write_text(json.dumps(run_doc))
+    (folder / series_file.file_name(run_id)).write_text(series_file.text(series_doc))
+    subprocess.run(["git", "init", "-q", "-b", "seed", str(repo)], check=True)
+    for k, v in (("user.email", "t@example.com"), ("user.name", "T")):
+        subprocess.run(["git", "-C", str(repo), "config", k, v], check=True)
+    if remote:
+        subprocess.run(
+            ["git", "-C", str(repo), "remote", "add", "origin", remote], check=True
+        )
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "data"], check=True)
+    sha = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    return repo, folder, sha
+
+
+def test_the_series_source_switch_says_where_a_page_reads_series(tmp_path):
+    """--series-source raw keeps the series files off the site and names each one in the results repo at the
+    commit the data is checked out at; --series-source site writes them beside the run files.
+    """
+    doc = with_series(load(CI1), "ts-raw")
+    repo, folder, sha = _results_repo(tmp_path, doc, "ts-raw")
+
+    raw = tmp_path / "raw"
+    assert (
+        cli.main(["build", str(repo / "data"), "--out", str(raw)]) == 0
+    )  # raw is the default
+    assert sorted(p.name for p in (raw / "data").iterdir()) == [
+        "manifest.json.gz",
+        "ts-raw.json.gz",
+    ]
+    entry = site_json(raw / "data" / "manifest.json")["runs"][0]
+    assert entry["series_url"] == (
+        "https://raw.githubusercontent.com/xdk-amz/valkey-perf-results/"
+        f"{sha}/data/baseline-mixed-rw-series-2026-12-03/ts-raw.series.json"
+    )
+    assert entry["series_file"] == "ts-raw.series.json"
+
+    on_site = tmp_path / "on-site"
+    assert (
+        cli.main(
+            [
+                "build",
+                str(repo / "data"),
+                "--out",
+                str(on_site),
+                "--series-source",
+                "site",
+            ]
+        )
+        == 0
+    )
+    assert (on_site / "data" / "ts-raw.series.json.gz").is_file()
+    assert (
+        site_json(on_site / "data" / "manifest.json")["runs"][0]["series_url"] is None
+    )
+
+
+def test_series_from_the_repo_fall_back_to_the_site_when_there_is_no_repo(tmp_path):
+    """Data that is not a GitHub checkout has no raw URL to name, so the series go on the site as before."""
+    doc = with_series(load(CI1), "ts-nogit")
+    repo, folder, sha = _results_repo(tmp_path, doc, "ts-nogit", remote="")
+    out = tmp_path / "site"
+    assert cli.main(["build", str(repo / "data"), "--out", str(out)]) == 0
+    assert (out / "data" / "ts-nogit.series.json.gz").is_file()
+    assert site_json(out / "data" / "manifest.json")["runs"][0]["series_url"] is None
+
+
 @node
 @pytest.mark.parametrize("inflate", ["browser", "inflate.js"])
 def test_a_page_inflates_the_sites_gzipped_data_files(tmp_path, inflate):
@@ -3579,6 +3659,31 @@ def test_a_page_inflates_the_sites_gzipped_data_files(tmp_path, inflate):
     assert got["fetched"][0] == ["ops"]
     assert got["fetched"][1] == [[-2, 50], [-1, 50], [0, 100], [1, 200], [2, 300]]
     assert got["plain"] == '{"a":1}'
+
+
+@node
+def test_a_page_reads_a_runs_series_from_the_url_the_manifest_names(tmp_path):
+    """With the series off the site, a page fetches the plain file the manifest names in the results repo."""
+    doc = with_series(load(CI1), "ts-url")
+    run_doc, series_doc = series_file.split(doc)
+    f = tmp_path / "ts-url.json"
+    f.write_text(json.dumps(run_doc))
+    side = tmp_path / "ts-url.series.json"
+    side.write_text(series_file.text(series_doc))
+    base = "https://raw.githubusercontent.com/xdk-amz/valkey-perf-results/" + "9" * 40
+    got = harness(
+        "eval:cells",
+        {
+            "url": "entry('ts-url').series_url",
+            "fetched": "getSeries('ts-url').then((d) => [seriesIds([d.cells[0]]), cellLine(d.cells[0], 'ops').med])",
+        },
+        f,
+        side,
+        env={"HARNESS_SERIES_URL": base},
+    )
+    assert got["url"] == f"{base}/ts-url.series.json"
+    assert got["fetched"][0] == ["ops"]
+    assert got["fetched"][1] == [[-2, 50], [-1, 50], [0, 100], [1, 200], [2, 300]]
 
 
 @node

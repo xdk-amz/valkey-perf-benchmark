@@ -68,7 +68,11 @@ inlined, for a viewer that serves single files with no network. `--metrics`
 names the metric definitions (default `metrics.json` here).
 
 The site's data files are written gzipped, as `data/<name>.json.gz`, and the
-pages inflate them in the browser (`SCHEMA.md`).
+pages inflate them in the browser; `--series-source` says where a page reads a
+run's per-second series, the largest files of all: `raw` (the default) leaves
+them in the results repo and the manifest names each one on
+`raw.githubusercontent.com` at the commit the data is checked out at, `site`
+writes them beside the run files. `SCHEMA.md` has both.
 
 ```
 python -m dashboards.explorer check data/ --data-root data/ --metrics metrics.json

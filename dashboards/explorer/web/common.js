@@ -183,16 +183,16 @@ async function fetchData(path) {
   if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
   return JSON.parse(await gunzipText(await r.arrayBuffer()));
 }
-// a plain JSON file: the site's small top-level files
-async function fetchJson(url) {
+// a plain JSON file: the site's small top-level files, and a run's series file in the results repo
+async function fetchJson(url, name) {
   const r = await fetch(url);
-  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  if (!r.ok) throw new Error(`${name || url}: HTTP ${r.status}`);
   return r.json();
 }
 
 function manifestEntry(doc) {
   const run = doc.run, fp = run.fingerprint;
-  return { id: run.id, file: `${run.id}.json`, series_file: run.series_file || null, data_set: run.data_set, families: [...new Set(doc.cells.map((c) => c.family))].sort(),
+  return { id: run.id, file: `${run.id}.json`, series_file: run.series_file || null, series_url: null, data_set: run.data_set, families: [...new Set(doc.cells.map((c) => c.family))].sort(),
     mixes: [...new Set(doc.cells.map((c) => c.mix))].sort(), build: run.build, started: run.started, cells: doc.cells.length,
     cell_ids: doc.cells.reduce((o, c) => { ((o[c.family] ||= {})[c.mix] ||= []).push(c.id); return o; }, {}),
     fingerprint: { hash: fp.hash, io_threads: fp.io_threads, cores: fp.cores, server: fp.server.instance_type,
@@ -254,9 +254,12 @@ function getRun(id) {
 function getSeries(id) {
   if (!DATA.series.has(id)) {
     const p = getRun(id).then((d) => {
-      const name = (d.run && d.run.series_file) || (entry(id) || {}).series_file;
+      const e = entry(id) || {};
+      const name = (d.run && d.run.series_file) || e.series_file;
       if (!name || d.cells.some((c) => c.reps.some((r) => r.series && r.series !== true))) return d;
-      return fetchData(`data/${name}`).then((s) => {
+      // off the site and in the results repo (site.py --series-source raw): plain JSON, gzipped in transit
+      const get = e.series_url ? fetchJson(e.series_url, name) : fetchData(`data/${name}`);
+      return get.then((s) => {
         if (s.schema !== "vpb-series") throw new Error(`${name}: unknown schema ${s.schema}`);
         for (const c of d.cells) for (const r of c.reps) if (r.series === true) r.series = ((s.cells || {})[c.id] || {})[String(r.rep)] || null;
         return d;
