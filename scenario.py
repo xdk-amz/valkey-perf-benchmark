@@ -4,7 +4,7 @@
     python scenario.py --scenario mixed-rw --config zipf80,zipf80-tier \\
         --build unstable=../valkey --build tiering=../valkey-data-tiering \\
         --client ../valkey-data-tiering/src/valkey-benchmark \\
-        --order aba --server-cpus 0-7 --client-cpus 8-15 --results-dir results/tiering-baseline
+        --reps 3 --server-cpus 0-7 --client-cpus 8-15 --results-dir results/tiering-baseline
 
 A build is a built valkey tree (src/valkey-server); its commit and repository are read from the tree. Any
 build runs any config: a config that asks for tiering runs only on a build whose CONFIG GET ext-storage-* returns
@@ -12,10 +12,10 @@ the settings it sets (probed before the first rep); on other builds the run stop
 that leg is left out and listed in summary.json.
 
 A cell is the configs that share a root config (the top of their extends chain) and sweep point, so they share a
-data set. Its legs are every build x every config of the cell, and the anchor is the first build on the first
-config given. --order aba runs each cell as A [B1..BK] A ... (matrix_runner.build_order); every rep starts the
-server, populates and warms up. Each leg writes metrics.json and its vpb-result run file under
-<results-dir>/<build>/<config>/; summary.json lists the order every rep ran in, its pair id and its directory.
+data set. Its legs are every build x every config of the cell, and each cell runs --reps rotations of its legs,
+rotation k starting with leg k mod n (matrix_runner.build_order); every rep starts the server, populates and
+warms up. Each leg writes metrics.json and its vpb-result run file under <results-dir>/<build>/<config>/;
+summary.json lists the order every rep ran in, its pair id and its directory.
 """
 
 import argparse
@@ -56,7 +56,7 @@ def parse_args(argv=None) -> argparse.Namespace:
         action="append",
         required=True,
         metavar="LABEL=TREE",
-        help="a built valkey tree; repeat for more builds, the first is the anchor",
+        help="a built valkey tree; repeat for more builds",
     )
     p.add_argument(
         "--ref",
@@ -68,12 +68,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument(
         "--client", required=True, help="the valkey-benchmark every leg runs"
     )
-    p.add_argument("--order", choices=("rotate", "aba"), default="aba")
+    # --order is kept with its one choice because published run files' reproduce commands pass it
+    p.add_argument("--order", choices=("rotate",), default="rotate")
     p.add_argument(
-        "--aba-rounds", type=int, default=3, help="B groups per cell with --order aba"
-    )
-    p.add_argument(
-        "--reps", type=int, default=3, help="reps per leg with --order rotate"
+        "--reps", type=int, default=3, help="rotations of every leg per cell"
     )
     p.add_argument("--results-dir", type=Path, required=True)
     p.add_argument(
@@ -169,20 +167,15 @@ def make_args(tree: Path) -> str:
 
 def plan(scenario: str, names: List[str], bs: List[Dict[str, Any]]):
     """[(base cell id, [(leg label, build, config point)])], in the order their first config was given: every build
-    on every config of one base (lib.base_id) runs as one sequence."""
+    on every config of one base (lib.base_id) runs as one sequence, the builds of a config side by side.
+    """
     cells: Dict[str, List] = {}
     for name in names:
         for point in lib.expand(lib.load(scenario, name)):
             cid = lib.base_id(point)
             for b in bs:
                 cells.setdefault(cid, []).append((f"{b['label']}:{name}", b, point))
-    # the anchor first: the first build on the first config of the cell
-    out = []
-    for cid, legs in cells.items():
-        first_cfg = legs[0][2]["name"]
-        anchor = next(l for l in legs if l[1] is bs[0] and l[2]["name"] == first_cfg)
-        out.append((cid, [anchor] + [l for l in legs if l is not anchor]))
-    return out
+    return list(cells.items())
 
 
 def main(argv=None) -> int:
@@ -219,28 +212,13 @@ def main(argv=None) -> int:
                 if not args.skip_unsupported:
                     raise SystemExit(f"{e} (--skip-unsupported leaves such legs out)")
                 unsupported.append({"cell": cid, "leg": leg[0], "why": str(e)})
-        if keep and keep[0] is not legs[0]:
-            raise SystemExit(f"cell {cid}: the anchor {legs[0][0]} cannot run")
-        if len(keep) == 1 and args.order == "aba":
-            why = f"cell {cid} has one leg, {keep[0][0]}, and --order aba needs two"
-            if not args.skip_unsupported:
-                raise SystemExit(f"{why} (--order rotate runs it alone)")
-            unsupported.append({"cell": cid, "leg": keep[0][0], "why": why})
-        elif keep:
+        if keep:
             runnable.append((cid, keep))
 
     order = []
-    for ci, (cid, legs) in enumerate(runnable):
-        seq = matrix_runner.build_order(
-            legs, ci, args.order, args.reps, args.aba_rounds
-        )
-        pairs = (
-            sequence_pairs(cid, legs[0][0], seq)
-            if args.order == "aba"
-            else [f"{cid}.{rep}" for _, _, rep in seq]
-        )
-        order.append((cid, seq, pairs))
-    # cells keep their plan position (and so their ABA start) whichever host runs them
+    for cid, legs in runnable:
+        seq = matrix_runner.build_order(legs, args.reps)
+        order.append((cid, seq, [f"{cid}.{rep}" for _, _, rep in seq]))
     hosts = shard_cells(order, args.shard[1])
     order = [o for o in order if hosts[o[0]] == args.shard[0]]
 
@@ -250,7 +228,6 @@ def main(argv=None) -> int:
         "scenario": args.scenario,
         "configs": names,
         "order": args.order,
-        "aba_rounds": args.aba_rounds if args.order == "aba" else None,
         "builds": {b["label"]: b["sha"] for b in bs},
         "tiering_probe": {k: sorted(v) for k, v in probed.items()},
         "unsupported": unsupported,
@@ -303,10 +280,6 @@ def main(argv=None) -> int:
             write_summary(out, summary)
     logging.info("ALL_DONE")
     return 0
-
-
-# the ABA pair ids of a cell's sequence, the writer's own rule (vpb_result.sequence_pairs)
-sequence_pairs = vpb_result.sequence_pairs
 
 
 def run_leg(args, leg, pair: str) -> None:

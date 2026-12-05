@@ -12,13 +12,7 @@
 reps and instance shapes; ``--cells`` keeps some of them.
 
 For every cell and rep the builds run in rotated order (rep k starts with
-build k mod n), and the server is restarted before each build's turn. With
-``--order aba`` the first build is the anchor A and the others B1..BK: each
-cell runs A [B1..BK] A [B1..BK] ... with ``--aba-rounds`` groups of B, so
-every B run sits between two A runs; with more than one B group, odd cells start
-with the B group (one
-more B group than A runs); with one group (certification) every cell is A B A.
-The order of B1..BK rotates by one each group.
+build k mod n), and the server is restarted before each build's turn.
 Every run is a full rep: server restart, preload, and the load's warm-up
 before the window. A rep:
 
@@ -1210,11 +1204,6 @@ class Runner:
             "cells": len(cells),
             "kind": self.args.kind,
             "order": getattr(self.args, "order", "rotate"),
-            "aba_rounds": (
-                self.args.aba_rounds
-                if getattr(self.args, "order", "rotate") == "aba"
-                else None
-            ),
         }
         (self.out / "manifest.json").write_text(
             json.dumps(self.manifest, indent=1) + "\n"
@@ -1246,23 +1235,17 @@ class Runner:
             "generator_cpus": [g[1] for g in gens if g[1]],
         }
 
-    def sequence(self, ci: int):
-        """[(slot, (label, sha, binary), rep)] for cell number ci, in run order."""
-        return build_order(
-            self.builds,
-            ci,
-            getattr(self.args, "order", "rotate"),
-            self.reps,
-            getattr(self.args, "aba_rounds", 3),
-        )
+    def sequence(self):
+        """[(slot, (label, sha, binary), rep)] for one cell, in run order."""
+        return build_order(self.builds, self.reps)
 
     def run(self) -> Dict[str, Any]:
         cells = self.cells()
         (self.out / "cells.json").write_text(json.dumps(cells, indent=1) + "\n")
         self.preflight(cells)
         seqs = [
-            [x for x in self.sequence(ci) if self.planned(cell["id"], x[1][0], x[2])]
-            for ci, cell in enumerate(cells)
+            [x for x in self.sequence() if self.planned(cell["id"], x[1][0], x[2])]
+            for cell in cells
         ]
         total = sum(len(q) for q in seqs)
         self.log(
@@ -1342,40 +1325,16 @@ class Runner:
         return out
 
 
-def build_order(builds: List[Any], ci: int, order: str, reps: int, aba_rounds: int):
-    """[(slot, build, rep)] for cell (or unit) number ci, in run order; rep counts from 0 per build.
+def build_order(builds: List[Any], reps: int):
+    """[(slot, build, rep)] for one cell (or unit), in run order; rep counts from 0 per build.
 
-    rotate: every build once per rep, rep k starting with build k mod n. aba: the first build is the
-    anchor A, the others B1..BK: A [B1..BK] A ... with aba_rounds groups of B, so every B run sits
-    between two A runs; with more than one B group odd cells start with the B group, with one
-    (certification) every cell is A B A; B1..BK rotate by one each group.
-    benchmark.py orders scenario configs' test groups with it too."""
-    if order != "aba":
-        out = []
-        for rep in range(reps):
-            k = rep % len(builds)
-            rotated = builds[k:] + builds[:k]
-            out += [(slot, b, rep) for slot, b in enumerate(rotated)]
-        return out
-    a, bs = builds[0], builds[1:]
-    if not bs:
-        raise SystemExit("--order aba needs an anchor --build and at least one more")
-    units, g = [], 0
-    # certification (one B group) always starts with A, so every cell has two A runs: A B A
-    start_b = ci % 2 == 1 and aba_rounds > 1
-    for i in range(2 * aba_rounds + 1):
-        if (i % 2 == 0) != start_b:
-            units.append([a])
-        else:
-            k = g % len(bs)
-            units.append(bs[k:] + bs[:k])
-            g += 1
-    count, out = {}, []
-    for unit in units:
-        for b in unit:
-            rep = count.get(b[0], 0)
-            count[b[0]] = rep + 1
-            out.append((len(out), b, rep))
+    Every build runs once per rep, rep k starting with build k mod n, so the builds take turns at
+    going first. benchmark.py orders scenario configs' test groups with it too."""
+    out = []
+    for rep in range(reps):
+        k = rep % len(builds)
+        rotated = builds[k:] + builds[:k]
+        out += [(slot, b, rep) for slot, b in enumerate(rotated)]
     return out
 
 
@@ -1494,7 +1453,7 @@ def load(
 
 
 def add_order_arguments(p) -> None:
-    """--build, --order, --aba-rounds and --kind: the builds and the order they run in."""
+    """--build, --order and --kind: the builds and the order they run in."""
     p.add_argument(
         "--build",
         action="append",
@@ -1503,17 +1462,12 @@ def add_order_arguments(p) -> None:
         "(benchmark.py: the build's tree is the binary's ../..; a binary with no checkout names its "
         f"repository and branch in a {vpb_result.BUILD_INFO_FILE} beside it)",
     )
+    # kept with its one choice because published run files' reproduce commands pass --order rotate
     p.add_argument(
         "--order",
-        choices=("rotate", "aba"),
+        choices=("rotate",),
         default="rotate",
-        help="rotate: every build once per rep, start rotated; aba: first build is the anchor",
-    )
-    p.add_argument(
-        "--aba-rounds",
-        type=int,
-        default=3,
-        help="B groups per cell with --order aba (3 for a screen, 1 for certification)",
+        help="rotate: every build once per rep, start rotated",
     )
     p.add_argument(
         "--kind",

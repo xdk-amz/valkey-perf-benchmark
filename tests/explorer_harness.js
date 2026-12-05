@@ -87,8 +87,8 @@ const COMPARE = `(async () => {
       crossShape: crossShapeCells(docs, groups).map((c) => [c.ca.id, comparison(c, m).why]), items: compareItems().map((i) => [JSON.parse(i.value).r, i.hint]),
       readings: Object.fromEntries(both.map((c) => [c.ca.id, [c.da.run.id, c.db.run.id]])),
       panelRows: [...new Set(both.map((c) => c.row + " | " + c.shape))].length, matched: both.length,
-      rules: both.map((c) => comparison(c, m).how || "").reduce((o, h) => { const k = h.startsWith("ABA") ? "ABA"
-        : h.startsWith("medians") ? "medians" : h.includes("pairs") ? "paired reps" : "unpaired medians";
+      rules: both.map((c) => comparison(c, m).how || "").reduce((o, h) => { const k = h.startsWith("medians") ? "medians"
+        : h.startsWith("not comparable") ? "not comparable" : "none";
         o[k] = (o[k] || 0) + 1; return o; }, {}),
       diff: fa && fb ? fingerprintDiff(fa, fb, ["repository", "commit", "build_version", "build_binary_sha256"]) : null };
   }

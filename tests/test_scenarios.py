@@ -1,4 +1,4 @@
-"""Scenario model: configs, the tiering.json pairs, build independence and the ABA plan."""
+"""Scenario model: configs, the tiering.json pairs, build independence and the cell plan."""
 
 import argparse
 import copy
@@ -223,7 +223,7 @@ def fake_builds():
     ]
 
 
-def test_plan_anchors_each_cell_on_the_first_build_and_config():
+def test_plan_keeps_each_cells_legs_in_the_order_the_configs_were_given():
     cells = S.plan(
         "mixed-rw", ["zipf80", "zipf80-tier", "v500", "v500-tier"], fake_builds()
     )
@@ -240,37 +240,32 @@ def seq_labels(seq):
     return [leg[0] for _, leg, _ in seq]
 
 
-def test_aba_pairs_share_a_group_and_anchor_takes_the_next():
-    legs_ = [("U",), ("M",), ("T",)]
+def test_a_cells_legs_run_one_rotation_per_rep_and_a_rotation_shares_a_pair_id(
+    monkeypatch, tmp_path
+):
     import matrix_runner
 
-    seq = matrix_runner.build_order(legs_, 0, "aba", 1, 3)
-    assert seq_labels(seq) == ["U", "M", "T", "U", "T", "M", "U", "M", "T", "U"]
-    assert S.sequence_pairs("c", "U", seq) == [
-        "c.0",
-        "c.0",
-        "c.0",
-        "c.1",
-        "c.1",
-        "c.1",
-        "c.2",
-        "c.2",
-        "c.2",
-        "c.3",
+    legs_ = [("U",), ("M",), ("T",)]
+    seq = matrix_runner.build_order(legs_, 3)
+    assert seq_labels(seq) == ["U", "M", "T", "M", "T", "U", "T", "U", "M"]
+
+    b = fake_builds()
+    monkeypatch.setattr(S, "builds", lambda specs: copy.deepcopy(b))
+    monkeypatch.setattr(lib, "probe", lambda *a, **k: {})
+    argv = ["--scenario", "mixed-rw", "--config", "zipf80"]
+    argv += ["--build", "unstable=/x", "--build", "tiering=/y", "--client", "/c"]
+    argv += ["--reps", "3", "--results-dir", str(tmp_path), "--dry-run"]
+    assert S.main(argv) == 0
+    reps = json.loads((tmp_path / "summary.json").read_text())["reps"]
+    assert [(r["leg"], r["rep"], r["pair"]) for r in reps] == [
+        ("unstable:zipf80", 1, "zipf80.0"),
+        ("tiering:zipf80", 1, "zipf80.0"),
+        ("tiering:zipf80", 2, "zipf80.1"),
+        ("unstable:zipf80", 2, "zipf80.1"),
+        ("unstable:zipf80", 3, "zipf80.2"),
+        ("tiering:zipf80", 3, "zipf80.2"),
     ]
-    odd = matrix_runner.build_order(legs_, 1, "aba", 1, 3)
-    assert seq_labels(odd)[:3] == ["M", "T", "U"]
-    assert S.sequence_pairs("c", "U", odd)[:4] == ["c.0", "c.0", "c.1", "c.1"]
-    assert all(
-        vpb_result.PAIR_ID.match(p) for p in S.sequence_pairs("zipf80", "U", seq)
-    )
-    # every build's reps of a cell have distinct pair ids, whichever group the cell starts with
-    for ci in (0, 1):
-        sq = matrix_runner.build_order(legs_, ci, "aba", 1, 3)
-        pairs = S.sequence_pairs("c", "U", sq)
-        for b in ("U", "M", "T"):
-            mine = [p for (_, leg, _), p in zip(sq, pairs) if leg[0] == b]
-            assert len(mine) == len(set(mine))
+    assert all(vpb_result.PAIR_ID.match(r["pair"]) for r in reps)
 
 
 def test_scenario_cells_are_their_config_and_name_their_base():
@@ -297,17 +292,17 @@ def test_unknown_config_field_is_refused(tmp_path, monkeypatch):
         lib.load("mixed-rw", "bad")
 
 
-def test_aba_refuses_a_cell_with_one_leg(monkeypatch, tmp_path):
+def test_a_cell_with_one_leg_runs_alone(monkeypatch, tmp_path):
     b = fake_builds()[:1]
     monkeypatch.setattr(S, "builds", lambda specs: copy.deepcopy(b))
     monkeypatch.setattr(lib, "probe", lambda *a, **k: {})
     argv = ["--scenario", "mixed-rw", "--config", "smoke", "--build", "unstable=/x"]
-    argv += ["--client", "/c", "--results-dir", str(tmp_path), "--dry-run"]
-    with pytest.raises(SystemExit, match="has one leg"):
-        S.main(argv)
-    assert S.main(argv[:-1] + ["--order", "rotate", "--reps", "2", "--dry-run"]) == 0
+    argv += ["--client", "/c", "--results-dir", str(tmp_path)]
+    assert S.main(argv + ["--reps", "2", "--dry-run"]) == 0
     reps = json.loads((tmp_path / "summary.json").read_text())["reps"]
     assert [r["pair"] for r in reps] == ["smoke.0", "smoke.1"]
+    with pytest.raises(SystemExit):  # aba is not an order any more
+        S.parse_args(argv + ["--order", "aba"])
 
 
 def test_hot_pct_with_per_key_bytes_leaves_that_share_of_value_bytes_in_memory():
@@ -428,10 +423,7 @@ def test_shards_take_whole_cells_and_balance_the_load():
     cells = S.plan("mixed-rw", names, b)
     import matrix_runner
 
-    order = [
-        (cid, matrix_runner.build_order(legs, ci, "aba", 1, 3), None)
-        for ci, (cid, legs) in enumerate(cells)
-    ]
+    order = [(cid, matrix_runner.build_order(legs, 3), None) for cid, legs in cells]
     hosts = S.shard_cells(order, 3)
     assert set(hosts.values()) == {1, 2, 3} and len(hosts) == 8
     load = {

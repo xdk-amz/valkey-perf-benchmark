@@ -83,7 +83,7 @@ valkey-perf-benchmark/
 │   ├── mixed-size/          # Value-size classes on one server
 │   ├── tiering-latency/     # The storage layer's read latency
 │   └── write-read/          # A write test then a read test: sampler-smoke
-├── scenario.py               # Runs a scenario's configs on any builds, in ABA order
+├── scenario.py               # Runs a scenario's configs on any builds, cell by cell
 ├── matrix_runner.py          # Runs command-throughput cells: a server host and generator hosts
 ├── dashboards/              # Grafana dashboards and AWS infrastructure
 │   ├── grafana/            # Grafana dashboard definitions and Helm config
@@ -178,27 +178,23 @@ python benchmark.py --commits HEAD --runs 5
 python benchmark.py --scenario write-read --config sampler-smoke \
   --build unstable=<sha>:../unstable/src/valkey-server \
   --build node=<sha>:../node/src/valkey-server \
-  --order aba --aba-rounds 3 --kind screen
+  --runs 3 --kind screen
 ```
 
 With `--build`, a config runs one test group at a time: the
 group's load and every scenario after it, so each scenario sees the state the
 whole config gives it. Within a group the builds run in the matrix runner's
-order: `--order rotate` runs every build once per rep (`--runs` reps, rep k
-starting with build k mod n); `--order aba` makes the first build the anchor A
-and runs A [B1..BK] A ... with `--aba-rounds` groups of the others, so every B
-run sits between two A runs, odd groups start with B, and B1..BK rotate by one
-each round. A single group (`--aba-rounds 1`, certification) always runs A B A. Every slot is one run of one build on a fresh server, with the
+order: every build once per rep (`--runs` reps, rep k starting with build k mod
+n). Every slot is one run of one build on a fresh server, with the
 reload and warm-up its scenarios set. Each build keeps one run file in
-`<results-dir>/<sha>/vpb-runs/`, with the label as its ref; an anchor run and
-the runs right after it share a pair id. `<results-dir>/order.json` lists every
+`<results-dir>/<sha>/vpb-runs/`, with the label as its ref; the builds of one
+rotation share a pair id. `<results-dir>/order.json` lists every
 invocation (attempt, kind from `--kind screen|certify|recheck|other`, order,
-rounds or reps, builds, groups and scenarios), every build and every slot, and
+reps, builds, groups and scenarios), every build and every slot, and
 the kind, slot and rep are on every metrics row, per-second sample and post
 command result. A later invocation with the same `--results-dir` adds its slots
-as the next attempt; the top-level kind, order and rounds stay the first
-invocation's, so a rerun in another scheme never changes what the session says
-it was.
+as the next attempt; the top-level kind, order and reps stay the first
+invocation's, so a rerun never changes what the session says it was.
 
 ## Benchmark Comparison and Analysis
 
@@ -1277,7 +1273,7 @@ descriptions, and — when supplied — `module_commit` / `module_commit_timesta
 ## Scenarios (`scenario.py`)
 
 `scenarios/` holds one runner per scenario and the configs that say how to run it. `scenario.py` runs a
-scenario's configs on any builds, cell by cell, in ABA order by default, and every leg writes `metrics.json`
+scenario's configs on any builds, cell by cell, and every leg writes `metrics.json`
 and its vpb-result run file. The build is an input, not part of the config: any build runs any config, and a
 config that asks for tiering runs only on a build whose `CONFIG GET ext-storage-*` has the settings it sets.
 `scenarios/README.md` has the config fields and the scenarios.
@@ -1288,7 +1284,7 @@ python valkey_build.py ../valkey-data-tiering BUILD_EXT_STORAGE=yes
 python scenario.py --scenario mixed-rw --config zipf80,zipf80-tier \
   --build unstable=../valkey --build tiering=../valkey-data-tiering \
   --client ../valkey-data-tiering/src/valkey-benchmark \
-  --order aba --server-cpus 0-7 --client-cpus 8-15 --skip-unsupported \
+  --reps 3 --server-cpus 0-7 --client-cpus 8-15 --skip-unsupported \
   --results-dir results/tiering-baseline
 ```
 

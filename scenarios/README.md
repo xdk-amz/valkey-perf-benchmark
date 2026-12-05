@@ -43,7 +43,7 @@ fork). Configs carry no build arguments; a set run by `benchmark.py`, which buil
 python scenario.py --scenario mixed-rw --config zipf80,zipf80-tier \
   --build unstable=../valkey --build tiering=../valkey-data-tiering \
   --client ../valkey-data-tiering/src/valkey-benchmark \
-  --order aba --server-cpus 0-7 --client-cpus 8-15 --skip-unsupported \
+  --reps 3 --server-cpus 0-7 --client-cpus 8-15 --skip-unsupported \
   --results-dir results/tiering-baseline
 ```
 
@@ -87,18 +87,16 @@ it at every boot, so a restarted host is ready again with nobody touching it.
 
 Every config and sweep point is its own cell (`zipf80-tiering`). The configs that share a root (the top of their
 `extends` chain) and a sweep point share a base cell (`zipf80`, `lib.base_id`) and its data set, and run as one
-sequence: its legs are every build on every one of those configs. The anchor is the first build on the first
-config given. A cell whose base is another records it (`base` in the run file), so Compare pairs it with the base
-cell of a build that ran only the base.
+sequence: its legs are every build on every one of those configs, in the order the configs were given. A cell
+whose base is another records it (`base` in the run file), so Compare pairs it with the base cell of a build
+that ran only the base.
 
-`--order aba` runs each cell as A [B1..BK] A [B1..BK] ... A, with `--aba-rounds` groups of B (3 by default).
-Odd cells start with the B group, and the order of B1..BK rotates by one each group, as in `matrix_runner.py`.
-Every rep starts the server, populates and runs the warm-up. The reps of one B group share a pair id
-(`<base>.<group>`), and an anchor rep takes the pair id of the group after it, or of the group before it for the
-last anchor. `--order rotate` runs `--reps` rotations of every leg.
+A cell runs `--reps` rotations of its legs, rotation k starting with leg k mod n, as in `matrix_runner.py`.
+Every rep starts the server, populates and runs the warm-up. The legs of one rotation share a pair id
+(`<base>.<rotation>`).
 
 `--shard K/N` runs only host K's share of the cells, so N hosts run one matrix at once. Cells stay whole: every leg
-and round of a cell runs on one host in one session, and keeps its plan position and ABA start. Cells go to hosts
+and rotation of a cell runs on one host in one session. Cells go to hosts
 heaviest first (keys loaded over the cell's reps) onto the least loaded host. Each rep's seconds per phase
 (`phase_restart_s`, `phase_populate_s`, `phase_after_populate_s`, `phase_run_s`, `phase_after_run_s`,
 `phase_teardown_s`) are in the run file and in its `summary.json` entry and progress line.

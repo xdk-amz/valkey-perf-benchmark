@@ -933,38 +933,23 @@ def selected_groups(cfg: dict) -> list:
     ]
 
 
-def order_pairs(seq, anchor: str, prefix: str) -> list:
-    """Pair ids for build_order's slots: each run of the anchor pairs with the group of other builds
-    that follows it, so reps made back to back share an id (a cell that starts with the others gives
-    that first group id 0)."""
-    out, k = [], 0
-    for _, (label, _, _), _ in seq:
-        k += label == anchor
-        out.append(f"{prefix}{k}")
-    return out
-
-
 def run_build_order(cfg: dict, args: argparse.Namespace, module_path=None) -> None:
-    """A scenario config run over several builds (--build label=sha:path, the first the anchor).
+    """A scenario config run over one or more builds (--build label=sha:path).
 
     Each selected test group is one unit: its load and every scenario after it, so each scenario runs
     on the state the whole config gives it. Units run one after another; within a unit the builds run
-    in matrix_runner.build_order (--order rotate with --runs reps, or aba with --aba-rounds groups),
-    and every slot is one benchmark run of one build on a fresh server, with the reload and warm-up its
-    scenarios set. A build's tree is its binary's ../..; its label is the run file's ref. Each build
-    keeps one run file in <results-dir>/<sha>/vpb-runs/, whose reps carry pair ids: an anchor run and
-    the runs right after it share one. <results-dir>/order.json records every invocation (its attempt,
-    kind, order, rounds or reps, builds, groups and scenarios), every build, and every slot's unit, build,
-    rep, pair, attempt and times; its top-level kind, order, aba_rounds and reps are the first
-    invocation's (the primary pass), so a rerun in another scheme never changes them. --kind, the slot
-    and the rep are also on every metrics row and post command result. A later invocation with the same
-    --results-dir adds its slots as the next attempt and continues each build's rep numbers in each
-    group, as its run files do.
+    in matrix_runner.build_order (--runs rotations, rep k starting with build k mod n), and every slot
+    is one benchmark run of one build on a fresh server, with the reload and warm-up its scenarios set.
+    A build's tree is its binary's ../..; its label is the run file's ref. Each build keeps one run file
+    in <results-dir>/<sha>/vpb-runs/, whose reps carry pair ids: the builds of one rotation share one.
+    <results-dir>/order.json records every invocation (its attempt, kind, order, reps, builds, groups and
+    scenarios), every build, and every slot's unit, build, rep, pair, attempt and times; its top-level
+    kind, order and reps are the first invocation's (the primary pass), so a rerun never changes them. --kind,
+    the slot and the rep are also on every metrics row and post command result. A later invocation with
+    the same --results-dir adds its slots as the next attempt and continues each build's rep numbers in
+    each group, as its run files do.
     """
     builds = [matrix_runner.parse_build(b) for b in args.build]
-    anchor = builds[0][0]
-    order = getattr(args, "order", "rotate")
-    rounds = getattr(args, "aba_rounds", 3)
     out = Path(args.results_dir)
     old = (
         json.loads((out / "order.json").read_text())
@@ -979,9 +964,8 @@ def run_build_order(cfg: dict, args: argparse.Namespace, module_path=None) -> No
         )
     scheme = {
         "kind": getattr(args, "kind", "other"),
-        "order": order,
-        "aba_rounds": rounds if order == "aba" else None,
-        "reps": args.runs if order != "aba" else None,
+        "order": getattr(args, "order", "rotate"),
+        "reps": args.runs,
     }
     invocation = {
         "attempt": attempt,
@@ -1006,12 +990,13 @@ def run_build_order(cfg: dict, args: argparse.Namespace, module_path=None) -> No
         "invocations": old.get("invocations", []) + [invocation],
         "slots": old.get("slots", []),
     }
-    for ci, gid in enumerate(selected_groups(cfg)):
-        seq = matrix_runner.build_order(builds, ci, order, args.runs, rounds)
+    for gid in selected_groups(cfg):
         prefix = f"{args.pair_id}." if getattr(args, "pair_id", None) else ""
-        for (slot, (label, sha, binary), rep), pair in zip(
-            seq, order_pairs(seq, anchor, f"{prefix}g{gid}.")
+        for slot, (label, sha, binary), rep in matrix_runner.build_order(
+            builds, args.runs
         ):
+            # the builds of one rotation ran back to back, so they share its pair id
+            pair = f"{prefix}g{gid}.{rep + 1}"
             run_args = copy.copy(args)
             run_args.valkey_path = Path(binary).resolve().parent.parent
             run_args.runs = 1
@@ -1345,7 +1330,7 @@ def main() -> None:
         config["scenario_filter"] = set(s.strip() for s in args.scenarios.split(","))
 
     if args.build:
-        # several builds in one order (--order, --aba-rounds); every slot a fresh server
+        # several builds in one order (--order rotate); every slot a fresh server
         args.results_dir.mkdir(parents=True, exist_ok=True)
         init_logging(args.results_dir / "logs.txt", args.log_level)
         for cfg in configs_list:

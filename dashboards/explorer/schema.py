@@ -112,7 +112,8 @@ def _keys(obj: Any, want, where: str) -> List[str]:
 
 
 def _check_order(order: Any, name: str) -> List[str]:
-    """run.order, the order the run's reps were made in: scheme "aba" and rounds, its groups of B."""
+    """run.order, the order a published run's reps were made in: scheme "aba" and rounds, its groups of B.
+    Published history only -- no run written now records an order."""
     if order is None:
         return []
     errors = _keys(order, ORDER_KEYS, f"{name} run.order")
@@ -147,8 +148,9 @@ def _check_sampling(sampling: Any, name: str) -> List[str]:
 
 
 def _check_run(run: Dict[str, Any], name: str) -> List[str]:
-    # session_id, order and sampling came after the other fields, and only a run that knows its session, ran
-    # ABA or was sampled has one; series_file is there only in a written file whose reps' series sit beside it
+    # session_id, order and sampling came after the other fields, and only a run that knows its session or was
+    # sampled has one (order: published history); series_file is there only in a written file whose series sit
+    # beside it
     # (series_file.py)
     want = RUN_KEYS | {
         k

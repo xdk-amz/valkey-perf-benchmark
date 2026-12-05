@@ -514,7 +514,7 @@
    "pages": ["Single run"]
   },
   "Sessions Table": {
-   "purpose": "Each session the cell was measured in, and all of them pooled, so mixing sittings is a choice and not an accident.",
+   "purpose": "Each session the cell was measured in, and all of them pooled, so mixing sessions is a choice and not an accident.",
    "fields": "cells[].reps[] {pair, t, <metric>}",
    "format": "Session | Valid reps | Median | Min | Max | CV, the session shown marked \"(shown)\", then \"Pooled across 2 sessions\"",
    "hidden": "a cell measured in one session has none",
@@ -578,7 +578,7 @@
   },
   "Comparison Totals": {
    "purpose": "How the cells on both series came out, in one row.",
-   "fields": "cells[].metrics.<metric>, cells[].reps[], run.order",
+   "fields": "cells[].metrics.<metric>, cells[].reps[]",
    "format": "the total table, or the note that A and B share no cell",
    "hidden": "never",
    "pages": ["Compare"]
@@ -592,7 +592,7 @@
   },
   "Compare Panels": {
    "purpose": "B against A cell by cell, a panel per command.",
-   "fields": "cells[].metrics.<metric>, cells[].reps[], run.order",
+   "fields": "cells[].metrics.<metric>, cells[].reps[]",
    "format": "the legend, then the panels",
    "hidden": "a comparison with no shared cell draws none",
    "pages": ["Compare"]

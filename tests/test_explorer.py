@@ -2841,12 +2841,12 @@ def test_the_cell_view_lists_every_metric_in_groups(tmp_path):
     assert got["ratio"] == ["1.03 ratio", "Fragmentation ratio, after the load (ratio)"]
 
 
-# ---------- ABA sessions ----------
+# ---------- a cell read in more than one session ----------
 def reps_pair(doc, run_id, role, sessions, sha=None, rounds=None, sitting=None):
     """A copy of a CI run as one side of a run pair: sessions is [(attempt suffix, [ops/s per rep], start
-    minute)], A's reps at even slots and B's at odd ones, ids <group>.<k><suffix> as benchmark.py order_pairs.
-    rounds: the run's recorded reps order (run.order). sitting: its run.session_id, which Compare does not
-    read; the tests keep it only to write run files the way the harness does.
+    minute)], A's reps at even slots and B's at odd ones, ids <group>.<k><suffix> as a rotation's pair ids.
+    rounds: run.order, which only runs published before the order was dropped carry. sitting: its
+    run.session_id, which Compare does not read; the tests keep it only to write run files as the harness does.
     """
     d = copy.deepcopy(doc) if sha is None else as_build(doc, run_id, sha, 1.0)
     d["run"]["id"] = run_id
@@ -2948,6 +2948,24 @@ def test_a_cell_each_side_read_on_its_own_is_read_by_the_one_rule(tmp_path):
     assert one["one rep"][2] == (
         "too few reps to read: 3 and 1 reps, the medians rule needs 2 a side"
     )
+
+
+@node
+def test_a_published_run_that_recorded_an_aba_order_still_loads(tmp_path):
+    """Run files published before the runners dropped the order carry run.order; they still check and are
+    compared by the one medians rule, like any other run.
+    """
+    ci = load(CI1)
+    a = reps_pair(ci, "old-a", "A", [("", [1e6, 1e6, 1e6], 0)], sha="3" * 40, rounds=3)
+    b = reps_pair(ci, "old-b", "B", [("", [1.1e6, 1.1e6, 1.1e6], 30)], sha="4" * 40, rounds=1)  # fmt: skip
+    assert (a["run"]["order"], b["run"]["order"]) == (
+        {"scheme": "aba", "rounds": 3},
+        {"scheme": "aba", "rounds": 1},
+    )
+    files = write(tmp_path, a, b)  # write() checks each doc against the schema
+    assert cli.main(["check", *[str(p) for p in files]]) == 0
+    got = harness("compare", {"x": "#a=old-a&b=old-b"}, *files)["x"]
+    assert got["counts"]["better"] == 12 and got["rules"] == {"medians": 12}
 
 
 def cut(doc, keep):
