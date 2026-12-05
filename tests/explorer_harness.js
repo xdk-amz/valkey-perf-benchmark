@@ -86,6 +86,9 @@ const COMPARE = `(async () => {
       benchSets: groups.map((g) => { const x = benchSetOf(g); return x && [x.side, x.set, x.ids.size]; }),
       crossShape: crossShapeCells(docs, groups).map((c) => [c.ca.id, comparison(c, m).why]), items: compareItems().map((i) => [JSON.parse(i.value).r, i.hint]),
       readings: Object.fromEntries(both.map((c) => [c.ca.id, [c.da.run.id, c.db.run.id]])),
+      // the run files each side POOLED its reps from, and how many reps that was
+      pooled: Object.fromEntries(both.map((c) => [c.ca.id, [c.fa.map((x) => x.doc.run.id).sort(), c.fb.map((x) => x.doc.run.id).sort()]])),
+      reps: Object.fromEntries(both.map((c) => [c.ca.id, [c.a[m] ? c.a[m].n : 0, c.b[m] ? c.b[m].n : 0]])),
       panelRows: [...new Set(both.map((c) => c.row + " | " + c.shape))].length, matched: both.length,
       rules: both.map((c) => comparison(c, m).how || "").reduce((o, h) => { const k = h.startsWith("medians") ? "medians"
         : h.startsWith("not comparable") ? "not comparable" : "none";

@@ -466,8 +466,9 @@ function runPicker(box, name, onpick, last = "run") {
 // ---------- sessions ----------
 // A session is the reps one sitting of the harness made back to back on one host pair. Their pair ids share
 // everything before the rep's own number: u213r1 is session u213, run.g3.5 is run.g3, and a rerun keeps its
-// attempt (run.g3.5.a2 is run.g3.a2). Reps without a pair id are one unnamed session. A cell measured in several
-// sessions shows one session's reps (cellView); pooling them mixes sessions, so it is only ever a labelled view.
+// attempt (run.g3.5.a2 is run.g3.a2). Reps without a pair id are one unnamed session. Single run and History
+// show one session's reps of a cell and name it (cellView); Compare reads a build's whole result and pools
+// every rep of the cell (pooledView), where a session is no part of what it reads.
 const SESSION = /^(.*?)(?:r\d+|\.\d+)(\.a\d+)?$/;
 function sessionOf(pair) {
   if (pair == null) return null;
@@ -492,6 +493,31 @@ function stats(vs) {
 }
 const CV_TEXT = "CV: coefficient of variation = std dev / mean \u00d7 100";
 
+// Every rep the given readings hold of one cell, per metric, with the session and the run file each rep came
+// from, beside the run files' own stored summary of the metric. A reading is { cell, run (its run file's id) }:
+// one on Single run and History, and on Compare every run file of a build that holds the cell, since a result
+// is all of them.
+function metricReps(readings) {
+  const list = [].concat(readings);
+  const names = new Set(list.flatMap(({ cell: c }) => [...Object.keys(c.metrics || {}),
+    ...(c.reps || []).flatMap((r) => Object.keys(r).filter((k) => !REP_KEYS.has(k)))]));
+  const out = new Map();
+  for (const m of names) {
+    const all = [];
+    for (const { cell: c, run } of list) {
+      for (const r of c.reps || []) {
+        if (m in r) all.push({ v: r[m], p: r.pair, s: sessionOf(r.pair), t: r.t, ok: r.ok, why: r.why, rep: r.rep, f: run ?? null });
+      }
+    }
+    out.set(m, { all, stored: list.map(({ cell: c }) => (c.metrics || {})[m]).find(Boolean) || null,
+      missing: list.map(({ cell: c }) => c.missing).find(Boolean) || null });
+  }
+  return out;
+}
+// the summary of the reps of one view that count: their median, range, mean, std dev and CV
+const repStats = (xs) => stats(xs.filter((x) => ok(x)).map((x) => x.v));
+const spreadOf = (st) => ({ min: st.min, max: st.max, cv: st.cv, mean: st.mean, sd: st.sd });
+
 // The view of one cell: per metric the reps of one session (want, else the cell's first) and their summary, the
 // shape the panels and comparisons read, plus every session's summary and, when there are several, the pooled one.
 // A metric with no reps keeps the run file's stored summary.
@@ -499,23 +525,37 @@ function cellView(cell, want) {
   const sessions = cellSessions(cell);
   const session = sessions.includes(want) ? want : sessions.length ? sessions[0] : null;
   const by = {};
-  const names = new Set([...Object.keys(cell.metrics), ...cell.reps.flatMap((r) => Object.keys(r).filter((k) => !REP_KEYS.has(k)))]);
-  for (const m of names) {
-    const s = cell.metrics[m];
-    const all = cell.reps.filter((r) => m in r).map((r) => ({ v: r[m], p: r.pair, s: sessionOf(r.pair), t: r.t, ok: r.ok, why: r.why, rep: r.rep }));
-    const of = (xs) => stats(xs.filter((x) => ok(x)).map((x) => x.v));
+  for (const [m, { all, stored, missing }] of metricReps({ cell })) {
     if (!all.length) {
-      by[m] = { metric: m, value: s ? s.median : null, n: 0, spread: s ? { min: s.min, max: s.max, cv: s.cv } : null, reps: [],
-        session: null, sessions: [], pooled: null, missing: s ? null : cell.missing || "not measured" };
+      by[m] = { metric: m, value: stored ? stored.median : null, n: 0,
+        spread: stored ? { min: stored.min, max: stored.max, cv: stored.cv } : null, reps: [],
+        session: null, sessions: [], pooled: null, missing: stored ? null : missing || "not measured" };
       continue;
     }
-    const reps = all.filter((x) => x.s === session), st = of(reps);
-    const per = sessions.map((id) => { const xs = all.filter((x) => x.s === id); return { id, n: xs.filter((x) => ok(x)).length, stats: of(xs) }; })
+    const reps = all.filter((x) => x.s === session), st = repStats(reps);
+    const per = sessions.map((id) => { const xs = all.filter((x) => x.s === id); return { id, n: xs.filter((x) => ok(x)).length, stats: repStats(xs) }; })
       .filter((x) => x.n);
-    const pooled = per.length > 1 ? { n: all.filter((x) => ok(x)).length, sessions: per.length, stats: of(all) } : null;
+    const pooled = per.length > 1 ? { n: all.filter((x) => ok(x)).length, sessions: per.length, stats: repStats(all) } : null;
     by[m] = { metric: m, value: st ? st.median : null, n: reps.filter((x) => ok(x)).length,
-      spread: st ? { min: st.min, max: st.max, cv: st.cv, mean: st.mean, sd: st.sd } : null, reps, session, sessions: per, pooled,
-      missing: st ? null : cell.missing || "no valid rep in this session" };
+      spread: st ? spreadOf(st) : null, reps, session, sessions: per, pooled,
+      missing: st ? null : missing || "no valid rep in this session" };
+  }
+  return by;
+}
+// The view of a BUILD's cell: per metric EVERY rep the build made of that cell, pooled across the readings
+// (run files) that hold it, and their summary. The median and the spread are the pool's, so nothing splits a
+// result by run file, session or date, and `files` says how many run files the reps came from. A metric no
+// reading holds a rep of keeps the stored summary, which is no rep and reads as none.
+function pooledView(readings) {
+  const list = [].concat(readings);
+  const by = {};
+  for (const [m, { all, stored, missing }] of metricReps(list)) {
+    const st = repStats(all);
+    by[m] = { metric: m, value: st ? st.median : stored ? stored.median : null,
+      n: all.filter((x) => ok(x)).length,
+      spread: st ? spreadOf(st) : stored ? { min: stored.min, max: stored.max, cv: stored.cv } : null,
+      reps: all, files: new Set(all.map((x) => x.f)).size || list.length,
+      missing: st || stored ? null : missing || "not measured" };
   }
   return by;
 }
@@ -603,16 +643,20 @@ function niceTicks(lo, hi, n) {
   return out;
 }
 
-// every rep of a cell with each metric's value
-function repsTable(cell, ms) {
-  const reps = cell.reps;
+// Every rep of a cell with each metric's value. `reps` are a cell's own reps, or, where a result is pooled from
+// several run files, all of their reps with the run file each came from under `f`: then the table names that
+// file in a column of its own, so a reader sees which files the median is over.
+function repsTable(reps, ms) {
   if (!reps.length) return h("p", { class: "note", "data-ui": "Empty Note" }, "No reps.");
-  const rows = reps.map((r) => h("tr", {}, h("th", { scope: "row" }, r.rep), h("td", {}, r.pair || ""), h("td", {}, sessionOf(r.pair) ?? ""),
+  const files = [...new Set(reps.map((r) => r.f).filter(Boolean))];
+  const rows = reps.map((r) => h("tr", {}, h("th", { scope: "row" }, r.rep), h("td", {}, r.pair || ""),
+    h("td", {}, sessionOf(r.pair) ?? ""), files.length > 1 ? h("td", { class: "mono" }, r.f || "") : null,
     ms.map((m) => h("td", { class: "num" }, r[m] == null ? "" : compact(r[m], DATA.metrics[m].unit))),
     h("td", {}, r.ok ? "" : `invalid: ${r.why}`)));
   return h("details", { open: reps.length <= 12, style: "margin-top: 16px", "data-ui": "Reps Table" }, h("summary", {}, `Reps (${reps.length})`),
     h("div", { class: "scroll" }, h("table", {},
       h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Rep"), h("th", { scope: "col" }, "Pair"), h("th", { scope: "col" }, "Session"),
+        files.length > 1 ? h("th", { scope: "col" }, "Run file") : null,
         ms.map((m) => h("th", { scope: "col", class: "num" }, mlabel(m))), h("th", { scope: "col" }, "Note"))),
       h("tbody", {}, rows))));
 }

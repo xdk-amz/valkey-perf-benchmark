@@ -124,14 +124,14 @@ build, and that entry is every run file of the commit in the scenario,
 whichever data set, screen, certification or shard each run came from.
 
 A comparison is **data, not a judgement**: no cell passes or fails here, and
-which run or session a reading came from decides nothing. Each side shows
-its **latest valid reading** of the cell across every run of the build, so a
-rerun supersedes the reading it was made to replace -- a cell noisy in a screen
-and steady in its rerun reads as the rerun. A reading counts when it has a rep
-that did not fail and carries a value, so a later invalid or missing reading
-never erases an earlier valid one; within one reading, the later group of reps
-is the one read. A cell's benchmark set counts it once, however many runs read
-it.
+which run or session a reading came from decides nothing. A cell's result on a
+side is **every valid rep of it that build made**, pooled across all of its run
+files, and the median and the spread are over all of them: a rerun adds its
+reps to the ones it was made to re-measure instead of replacing them, so a cell
+noisy in a screen and steady in its rerun reads over both. Nothing splits a
+result by date, data set, session or run file -- only the host shape does, which
+splits the comparison itself. A cell's benchmark set counts it once, however
+many runs read it, and its cell view names every run file the reps came from.
 
 **Comparable, or not.** Two readings are comparable when they are of the same
 scenario, the same config fields and the same host shape. A cell whose two
@@ -143,25 +143,26 @@ shape are listed under **Not comparable** below the comparison.
 
 **One rule reads every comparable cell**, the medians rule, which is the
 lineage tooling's own, ported here so the two read a cell alike: each side's
-median, the bar `max(the bar's %, A's rep spread, B's rep spread capped at
-twice A's)`, and the change must also pass the absolute part (throughput:
+median over its pooled reps, the bar `max(the bar's %, A's pooled rep spread,
+B's capped at twice A's)` where a rep spread is `(max - min) / median`, and the
+change must also pass the absolute part (throughput:
 `min(5,000 ops/s, 1% of A)`, else the bar's own absolute part in the metric's
-unit). A cell whose A side's own reps are more than 5% apart is `Noisy`: too
-unsteady to read a change against, and that spread and nothing else makes a
+unit). A cell whose A side's own pooled reps are more than 5% apart is `Noisy`:
+too unsteady to read a change against, and that spread and nothing else makes a
 cell noisy. Two reps a side are enough; a side with fewer has no spread to
 read, so the cell is `Invalid`, which is now only that -- a missing side or a
 side with no readable value. The words are `Better`, `Worse`, `Within bar`,
 `Noisy`, `Not comparable` and `Invalid`, and which way is better is the
 metric's own (`operator` in metrics.json).
 
-Where the explorer and the lineage tooling still differ: the explorer reads
-each side's reps from the latest valid reading of one run file, the tooling
-from every rep its store holds for that side; a cell whose A side is over 5%
-apart reads `Noisy` here, where the tooling's own medians function widens the
-bar by that spread and reads the cell; a metric that is not throughput
-takes the explorer's absolute bar in the metric's unit, where the tooling has
-none unless a lineage gives it one; and the tooling splits a cell by the server
-boot it was measured in, which run files do not record.
+Where the explorer and the lineage tooling still differ: a rep counts here when
+it did not fail and carries a value of the metric being read, where the tooling
+counts a rep by its status and its throughput reading for every metric; a
+metric that is not throughput takes the explorer's absolute bar in the metric's
+unit, where the tooling has none unless a lineage gives it one; and the tooling
+splits a cell by the server boot it was measured in, which run files do not
+record. The spread, the bar, which side's spread makes a cell noisy and the 5%
+it is read against are the same in both.
 
 A comparison is grouped by host shape: the server's and the client's
 `instance_type`. A build whose runs span two shapes gives one comparison per

@@ -346,7 +346,7 @@ function renderCell(run, cell) {
     overTime(r, c),
     h("h3", { style: "margin-top: 20px" }, "Rerun"),
     reproBlock(r, c),
-    repsTable(c, ms),
+    repsTable(c.reps, ms),
     h("details", { "data-ui": "Cell As Stored" }, h("summary", {}, "Cell as stored"), h("pre", { class: "mono raw" }, JSON.stringify(c, null, 1))))];
 }
 

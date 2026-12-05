@@ -723,15 +723,16 @@ def test_scenarios_links_round_trip_and_a_single_source_link_reads_as_src0(tmp_p
 
 
 @node
-def test_compare_reproduces_the_4959_comparisons():
+def test_compare_reads_the_4959_runs_by_the_one_rule():
     q = {"default": "", "plain": series(BASE_ID, "none", PR_ID, "none")}
     for m in TTL + EXPIRED:
         q[m] = series(PR_ID, "none", PR_ID, m)
     got = harness("compare", q, BASE, PR)
     plain = got["plain"]["counts"]
-    # PR vs unstable, no TTLs, read by the one rule: Worse / Within bar / Better 4 / 37 / 15, with 15 cells
-    # noisy (the unstable run's own reps over 5% apart) and one with too few reps to read
-    assert (plain["worse"], plain["within"], plain["better"]) == (4, 37, 15)
+    # PR vs unstable, no TTLs, read by the one rule over each build's WHOLE result -- all 45 reps of a cell,
+    # the nine sittings its run file holds: Worse / Within bar / Better 1 / 46 / 9, with 15 cells noisy (the
+    # unstable side's own pooled reps over 5% apart) and one with too few reps to read
+    assert (plain["worse"], plain["within"], plain["better"]) == (1, 46, 9)
     assert (plain["noisy"], plain["invalid"], plain["not comparable"]) == (15, 1, 0)
     # by default the series are builds: the PR's head against its unstable merge-base, one run file each
     assert got["default"]["counts"] == plain and got["default"]["bar"] == [2, 20]
@@ -759,9 +760,11 @@ def test_compare_reproduces_the_4959_comparisons():
             c["worse"] + c["within"] + c["better"] for c in cs
         )
 
-    # within the PR run, each mix against no TTLs: 91 of 264 and 45 of 165 cells read are slower
-    assert summed(TTL) == (91, 264)
-    assert summed(EXPIRED) == (45, 165)
+    # within the PR run, each mix against no TTLs: the no-TTL baseline is one result over its nine sittings,
+    # whose reps are more than 5% apart in most cells, so most of them are noisy and not read; 21 of the 28
+    # cells still read are slower, and 16 of 52 among the expired mixes
+    assert summed(TTL) == (21, 28)
+    assert summed(EXPIRED) == (16, 52)
 
 
 @node
@@ -773,8 +776,8 @@ def test_compare_bar_is_part_of_the_comparison():
     # a wider % bar reads fewer cells as changed; for throughput the absolute part is the lineage rule's own
     # min(5,000 ops/s, 1% of A), so the "abs" box moves the band and the other metrics' bar
     assert (c["counts"]["worse"], c["counts"]["within"], c["counts"]["better"]) == (
-        2,
-        46,
+        0,
+        48,
         8,
     )
 
@@ -1355,17 +1358,18 @@ def in_data_set(doc, run_id, data_set, sha=None, factor=1.0):
 
 @node
 def test_compare_folds_a_builds_runs_and_reads_a_data_set_scope_as_the_build(tmp_path):
-    """A side is a build: every run of it counts, whichever data set or sitting it came from, and a cell takes
-    the latest valid reading among them. `ad` and `bd` scoped a side to one data set; they are read and ignored.
+    """A side is a build: every run of it counts, whichever data set or sitting it came from, and a cell's
+    result is every rep of it those runs hold. `ad` and `bd` scoped a side to one data set; they are read and
+    ignored.
     """
     ci = load(CI1)
     repo, sha, other = ci["run"]["build"]["repo"], ci["run"]["build"]["sha"], "e" * 40
-    # each build measured twice, in a certification and in a later screen: the screen is the later reading
+    # each build measured twice, in a certification and in a later screen: both are the build's own reps
     docs = [
         in_data_set(ci, "a-certify", CERTIFY_SET),
         later(in_data_set(ci, "a-screen", SCREEN_SET)),
         in_data_set(ci, "b-certify", CERTIFY_SET, sha=other, factor=1.5),
-        later(in_data_set(ci, "b-screen", SCREEN_SET, sha=other, factor=0.5)),
+        later(in_data_set(ci, "b-screen", SCREEN_SET, sha=other, factor=1.5)),
     ]
     keys = f"a={repo}%40{sha}&af=continuous&b={repo}%40{other}&bf=continuous"
     scoped = (
@@ -1379,11 +1383,19 @@ def test_compare_folds_a_builds_runs_and_reads_a_data_set_scope_as_the_build(tmp
         "unknown": f"#{keys}&ad=lineage-x-003-screen-2026-12-04",
     }
     got = harness("compare", q, *write(tmp_path, *docs))
-    # one cell a cell id, not one per sitting: 12 cells, each on the screen's reading, where B is slower
+    # one cell a cell id, not one per sitting: 12 cells, each pooling both runs of its side, where B is faster
     b = got["builds"]
     assert b["runs"] == [2, 2] and b["matched"] == 12 and b["counted"] == [12, 12]
-    assert b["counts"]["worse"] == 12 and b["counts"]["better"] == 0
-    assert sorted(set(sum(b["readings"].values(), []))) == ["a-screen", "b-screen"]
+    assert b["counts"]["better"] == 12 and b["counts"]["worse"] == 0
+    assert sorted(set(sum(sum(b["pooled"].values(), []), []))) == [
+        "a-certify",
+        "a-screen",
+        "b-certify",
+        "b-screen",
+    ]
+    # each side's reps are both of its runs' reps together, so a result is twice one run's
+    one = next(iter(b["reps"].values()))
+    assert one == [2 * len(ci["cells"][0]["reps"]), 2 * len(ci["cells"][0]["reps"])]
     # the data set a link scoped a side to changes nothing now, and the page says so
     for k in ("scoped", "unknown"):
         assert got[k]["runs"] == [2, 2] and got[k]["counts"] == b["counts"]
@@ -1922,7 +1934,7 @@ def test_every_sent_compare_link_still_opens(tmp_path):
         "sl": "none",
     }
     c = f["counts"]
-    assert (c["worse"], c["within"], c["better"]) == (4, 37, 15) and f["notes"] == []
+    assert (c["worse"], c["within"], c["better"]) == (1, 46, 9) and f["notes"] == []
     s = got["short"]
     assert s["a"]["r"] == f"valkey-io/valkey@{ci['run']['build']['sha']}"
     assert len(s["notes"]) == 1 and s["notes"][0].startswith("B: the link named run")
@@ -2682,20 +2694,31 @@ def test_a_cell_shows_one_session_and_labels_the_pooled_view():
 
 
 @node
-def test_compare_reads_each_sides_own_latest_reps():
-    """A cell measured in more than one group of reps is read on its latest group, each side on its own: no
-    group of one side picks the other's, and the reading has no pairs, the one rule being unpaired.
+def test_compare_pools_every_group_of_reps_a_side_holds():
+    """A cell measured in more than one group of reps is read over ALL of them: the groups a run file holds are
+    not a split either, and the result has no pairs, the one rule being unpaired.
     """
+    cell = "intset512.none.scard.P1"
     q = {
         "one": f"(async () => {{ S = parseHash({json.dumps(series(PR_ID, 'none', PR_ID, 'one'))}); const st = await compareState();"
-        " const c = [...st.cells.values()].filter((x) => x.a && x.b && x.a.server_ops.pooled);"
+        " const c = [...st.cells.values()].filter((x) => x.a && x.b && x.a.server_ops.n > 5);"
         " const j = judge(c[0].a.server_ops, c[0].b.server_ops, 'server_ops');"
-        " return [c.length, c.every((x) => x.a.server_ops.session === latestReps(x.ca)),"
-        " c.every((x) => x.a.server_ops.n === 5), j.pairs.length, j.ratios.length, j.how]; })()",
+        f" const x = [...st.cells.values()].find((y) => y.ca.id === '{cell}');"
+        " const jx = judge(x.a.server_ops, x.b.server_ops, 'server_ops');"
+        " return [c.length, x.a.server_ops.n, x.a.server_ops.value, x.a.server_ops.files,"
+        " j.pairs.length, jx.ratios.length, jx.how]; })()",
     }
-    n, latest, five, pairs, ratios, how = harness("eval:compare", q, PR)["one"]
-    assert n > 0 and latest and five
-    assert pairs == 0 and ratios == 5 and how.startswith("medians of 5 and 5 reps")
+    n, reps, value, files, pairs, ratios, how = harness("eval:compare", q, PR)["one"]
+    c = next(x for x in load(PR)["cells"] if x["id"] == cell)
+    vals = [r["server_ops"] for r in c["reps"] if r.get("ok") is not False]
+    assert n > 0 and files == 1
+    # every rep of the cell the run file holds, 9 groups of them, is one result, and its median is the summary
+    # the writer stored, which pools them too
+    assert reps == len(vals) == 45
+    assert value == statistics.median(vals) == c["metrics"]["server_ops"]["median"]
+    # the rule is unpaired, and it reads all of A's reps against all of B's (here one group of 5)
+    assert pairs == 0 and ratios == 5
+    assert how.startswith(f"medians of {reps} and {ratios} reps")
 
 
 def reps_of(doc, run_id, n, factor, pairs=True, sha=None):
@@ -3010,13 +3033,14 @@ def on_shape(doc, run_id, instance_type, sha=None, factor=1.0):
 
 
 @node
-def test_a_rerun_of_a_noisy_cell_supersedes_the_reading_it_replaced(tmp_path):
-    """A cell read twice by one build takes its LATEST VALID reading: a cell noisy in the screen and steady in
-    the rerun that was made to replace it shows the rerun's outcome, and counts once.
+def test_a_rerun_adds_its_reps_to_the_result_it_re_measured(tmp_path):
+    """A cell read twice by one build is ONE result over both runs' reps: a rerun does not erase the reading it
+    was made to replace, so a cell whose baseline jumped 20% in the screen stays noisy once the steady rerun is
+    pooled with it, and it counts once.
     """
     ci = load(CI1)
     s1, s2 = "s20261203t195230z-b1eb", "s20261203t213806z-2f05"
-    # the screen: A jumps 20% between its own reps, so every cell of it is noisy
+    # the screen: A jumps 20% between its own reps
     a1 = reps_pair(ci, "f-a1", "A", [("", [1e6, 1.2e6, 1e6], 0)], sha="1" * 40, sitting=s1)  # fmt: skip
     b1 = reps_pair(ci, "f-b1", "B", [("", [1e6, 1e6], 0)], sha="2" * 40, sitting=s1)
     # the rerun, half an hour later and a sitting of its own: A steady, B 30% faster
@@ -3026,15 +3050,106 @@ def test_a_rerun_of_a_noisy_cell_supersedes_the_reading_it_replaced(tmp_path):
     keys += "&b=valkey-io%2Fvalkey%40" + "2" * 40 + "&bf=continuous"
     got = harness("compare", {"x": keys, "screen": "#a=f-a1&b=f-b1"}, *write(tmp_path, a1, b1, a2, b2))  # fmt: skip
     g = got["x"]
-    # one cell a cell id, on the rerun's reading: the noisy one is superseded, not counted beside it
+    # one cell a cell id, over both runs of each side: A's 7 reps are 20% apart, so the cell is not read
     assert g["runs"] == [2, 2] and g["matched"] == 12 and g["counted"] == [12, 12]
-    assert g["counts"]["better"] == 12 and g["counts"]["noisy"] == 0
+    assert g["counts"]["noisy"] == 12 and g["counts"]["better"] == 0
     assert g["countedText"] == "12 of 12 cells compared"
-    assert sorted(set(sum(g["readings"].values(), []))) == ["f-a2", "f-b2"]
+    assert sorted(set(sum(sum(g["pooled"].values(), []), []))) == ["f-a1", "f-a2", "f-b1", "f-b2"]  # fmt: skip
+    assert next(iter(g["reps"].values())) == [7, 5]
     # one rule reads them, whatever runs they came from
     assert g["rules"] == {"medians": 12}
-    # the screen's own run ids name the same builds, so the link reads the same comparison
+    # the screen's run ids name the same builds, so that link reads the same two whole results
     assert got["screen"]["counts"] == g["counts"]
+
+
+@node
+def test_two_run_files_of_a_build_pool_into_one_result(tmp_path):
+    """A cell's median and spread are over EVERY rep of it the build made, not the latest run file's: two files
+    of one build are one result, and the median is the median of all their reps together.
+    """
+    ci = load(CI1)
+    early, late = [1e6, 1.1e6, 1.2e6], [2e6, 2.1e6]
+    a1 = reps_pair(ci, "t-a1", "A", [("", early, 0)], sha="1" * 40)
+    a2 = later(reps_pair(ci, "t-a2", "A", [(".a2", late, 30)], sha="1" * 40))
+    b = reps_pair(ci, "t-b", "B", [("", [1.5e6, 1.5e6, 1.5e6], 0)], sha="2" * 40)
+    keys = "#a=valkey-io%2Fvalkey%40" + "1" * 40 + "&af=continuous"
+    keys += "&b=valkey-io%2Fvalkey%40" + "2" * 40 + "&bf=continuous"
+    files = write(tmp_path, a1, a2, b)
+    g = harness("compare", {"x": keys}, *files)["x"]
+    assert next(iter(g["pooled"].values()))[0] == ["t-a1", "t-a2"]
+    assert next(iter(g["reps"].values())) == [5, 3]
+    one = harness(
+        "eval:compare",
+        {
+            "j": f"(async () => {{ S = parseHash('{keys}'); const st = await compareState();"
+            " const c = [...st.cells.values()][0];"
+            " const j = comparison(c, st.m);"
+            " return [c.a.ops.value, c.a.ops.spread.min, c.a.ops.spread.max, c.a.ops.files,"
+            " j.medians.spread_pct, j.na]; })()"
+        },
+        *files,
+    )["j"]
+    value, lo, hi, nfiles, spread, na = one
+    # the median of all five reps, and the spread over all of them: neither is the later file's own
+    assert (value, lo, hi, nfiles, na) == (statistics.median(early + late), min(early), max(late), 2, 5)  # fmt: skip
+    assert value != statistics.median(late) and round(spread, 2) == round(
+        100 * (max(late) - min(early)) / statistics.median(early + late), 2
+    )
+
+
+# The reps one build holds of a published perf-matrix cell (t5-xrange-p1-iot2, server throughput in ops/s), file
+# by file as the results repo holds them, newest last. Pooled they are 11.25% apart; the newest file alone is
+# 2.21% apart, which is what a result read from one file read.
+PUBLISHED_CELL_REPS = [
+    [146454, 143262, 147285],
+    [142002, 149368, 136434, 135670],
+    [147568, 147615, 150150],
+    [136123, 147541, 149856],
+    [140483, 139202, 138696],
+    [141901, 139171, 149932],
+    [139180, 143966, 134823],
+    [150364, 134340, 148714, 138857],
+    [143632, 140488, 142035, 142848],
+]
+
+
+@node
+def test_a_published_cell_pooled_over_its_run_files_reads_noisy(tmp_path):
+    """The real case: a cell one build measured in nine run files. Its pooled reps are 11.25% apart, over the
+    5% a baseline may be, so the cell is NOISY -- where the newest file's own four reps are 2.21% apart and read
+    as a change. The spread is (max - min) / median of the pooled reps, as the lineage tooling's is.
+    """
+    ci = load(CI1)
+    docs, keys = [], "#a=valkey-io%2Fvalkey%40" + "1" * 40 + "&af=continuous"
+    keys += "&b=valkey-io%2Fvalkey%40" + "2" * 40 + "&bf=continuous"
+    for i, vals in enumerate(PUBLISHED_CELL_REPS):
+        d = reps_pair(ci, f"c-a{i}", "A", [(f".r{i}", vals, 0)], sha="1" * 40)
+        docs.append(d if not i else later(d, minutes=30 * i))
+    docs.append(reps_pair(ci, "c-b", "B", [("", [142000, 142500, 142300], 0)], sha="2" * 40))  # fmt: skip
+    files = write(tmp_path, *docs)
+    g = harness("compare", {"x": keys}, *files)["x"]
+    assert g["counts"]["noisy"] == 12 and g["counts"]["better"] == 0
+    one = harness(
+        "eval:compare",
+        {
+            "j": f"(async () => {{ S = parseHash('{keys}'); const st = await compareState();"
+            " const c = [...st.cells.values()][0];"
+            " const j = comparison(c, st.m);"
+            " return [j.status, j.medians.spread_pct, j.na, c.a.ops.files, j.why]; })()"
+        },
+        *files,
+    )["j"]
+    status, spread, na, nfiles, why = one
+    flat = [v for vals in PUBLISHED_CELL_REPS for v in vals]
+    assert (status, na, nfiles) == ("noisy", len(flat), len(PUBLISHED_CELL_REPS))
+    assert round(spread, 2) == 11.25
+    assert spread == round(
+        100 * (max(flat) - min(flat)) / statistics.median(flat), 4
+    )  # the tooling's own (max - min) / median
+    assert "11.2495% apart" in why
+    # the newest file alone, which is what one reading read, is inside the 5%
+    last = PUBLISHED_CELL_REPS[-1]
+    assert round(100 * (max(last) - min(last)) / statistics.median(last), 2) == 2.21
 
 
 @node
@@ -3122,8 +3237,8 @@ def test_a_cell_the_two_builds_were_never_measured_together_at_reads_the_medians
 def test_a_cell_read_in_a_screen_and_a_certification_is_one_row(tmp_path):
     """A build's runs read the same cell more than once: the parent's certification is sharded over io-threads,
     so each shard records the run's io-threads as its own, and the screen records one value for the whole run.
-    The cell ran the same way in both, so it is ONE row with each side's latest valid reading, and the totals
-    add up to the header's N.
+    The cell ran the same way in both, so it is ONE row whose result pools both runs' reps, and the totals add
+    up to the header's N.
     """
     ci = load(CI1)
     other = OTHER
@@ -3161,10 +3276,12 @@ def test_a_cell_read_in_a_screen_and_a_certification_is_one_row(tmp_path):
     assert c["better"] == n
     # the 6 cells the certification read at io-threads 9 are a row of their own, which B never ran
     assert c["notOnBoth"] == 6
-    # the 6 cells A read twice at one setup took the certification, its later reading; the other 6 have only
-    # the screen's reading at B's io-threads
-    reads = [a for a, _ in got["readings"].values()]
-    assert (reads.count("p-cert"), reads.count("p-screen")) == (6, 6)
+    # the 6 cells A read twice at one setup pool both runs; the other 6 have only the screen's reps at B's
+    # io-threads, and B's own 12 cells come from its one run
+    pooled = sorted(a for a, _ in got["pooled"].values())
+    assert pooled.count(["p-cert", "p-screen"]) == 6
+    assert pooled.count(["p-screen"]) == 6
+    assert all(b == ["n-screen"] for _, b in got["pooled"].values())
 
 
 @node

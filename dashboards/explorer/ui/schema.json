@@ -283,9 +283,9 @@
    "pages": ["Single run", "Compare"]
   },
   "Reps Table": {
-   "purpose": "Every rep of a cell, as stored: when it ran, its pair, its session and each metric's value.",
+   "purpose": "Every rep of a cell, as stored: when it ran, its pair, its session, the run file it came from where a result pools several, and each metric's value.",
    "fields": "cells[].reps[] {rep, pair, t, ok, why, <metric>}",
-   "format": "\"Reps (7)\", opening to Rep | Pair | Session | a column per metric | Note; open already at 12 reps or fewer",
+   "format": "\"Reps (7)\", opening to Rep | Pair | Session | Run file (only when the reps were pooled from more than one) | a column per metric | Note; open already at 12 reps or fewer",
    "hidden": "closed on a cell with more than 12 reps",
    "pages": ["Single run", "Compare"]
   },
@@ -670,7 +670,7 @@
   "Side Block": {
    "purpose": "One side of a matched cell: where it ran, its reps and how to rerun it.",
    "fields": "cells[].reps[], run {id, build, configs, reproduce}",
-   "format": "\"A: <the series' label>\", the cell id and run, the rep strip, the reps table, then the rerun block; \"not on this series\" when the side lacks the cell (data-ui-of=\"A|B\")",
+   "format": "\"A: <the series' label>\", the cell id and every run file the side pooled its reps from, the rep strip, the reps table, then the rerun block; \"not on this series\" when the side lacks the cell (data-ui-of=\"A|B\")",
    "hidden": "a cell charted over time shows the charts instead",
    "pages": ["Compare"]
   },

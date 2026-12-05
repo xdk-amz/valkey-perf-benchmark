@@ -1,11 +1,11 @@
 /* Template: Compare. Series B against series A, cell by cell (TEMPLATES.md).
    A side is a BUILD, never a run: one entry per build, `repo@sha` in one scenario and, when the
    scenario declares a variable dimension (sliceOf), one value of it: the slice. A side holds every run file of
-   that build in the scenario, and a cell takes the LATEST valid reading of it across those runs, so a rerun
-   supersedes the reading it was made to replace. Each cell of A pairs with B's cell of the same scenario and
-   cell id (the slice left out); cells only one side has are listed once.
+   that build in the scenario, and a cell's RESULT is every valid rep of it the build made, POOLED across those
+   run files, so a rerun adds its reps to the ones it re-measured. Each cell of A pairs with B's cell of the
+   same scenario and cell id (the slice left out); cells only one side has are listed once.
    A comparison is DATA, never a judgement: one rule reads every comparable cell, the medians rule
-   (cellMedians), on each side's latest valid reading, whatever runs those came from.
+   (cellMedians), on each side's pooled reps, whatever runs those came from.
    Two readings are comparable when they are of the same scenario, the same config fields and the same host
    shape. A cell whose two readings are not reads "not comparable: different <field> <a> vs <b>" and no
    change (notComparable).
@@ -255,7 +255,7 @@ const matchable = (da, db) => {
 const ROW_GROUPS = ["scenario", "load generator", "hardware"];
 const rowSplit = (ks) => ks.filter((k) => ROW_GROUPS.includes((FP.fields.find((f) => f.field === k) || {}).group));
 
-// ---------- which reading of a cell a side shows ----------
+// ---------- what a side reads of a cell ----------
 // A cell's reading in one run, placed in time: its reps' last start, else its run's.
 const readingAt = (x) => Math.max(when(x.doc.run.started), ...(x.c.reps || []).map((r) => when(r.t)));
 // A reading counts when it measured something: a rep that did not fail and carries a metric value, or, for a
@@ -263,24 +263,29 @@ const readingAt = (x) => Math.max(when(x.doc.run.started), ...(x.c.reps || []).m
 const repMeasured = (r) => r.ok !== false && Object.keys(r).some((k) => !REP_KEYS.has(k) && r[k] != null);
 const validReading = (c) => (c.reps || []).some(repMeasured)
   || (!(c.reps || []).length && !!c.metrics && !!Object.keys(c.metrics).length);
-// A reading's own latest reps: a run file's cell can hold more than one group of reps (a rerun of the cell in
-// the same file), and the later group is the reading, as a later run file is. Which group is a group of reps
-// made back to back, by their pair ids, and the latest is the one whose first rep is last; a group with no rep
-// that measured anything is passed over. Nothing here reads a run's session id.
-function latestReps(c) {
-  const groups = cellSessions(c);
-  for (const g of [...groups].reverse()) {
-    if ((c.reps || []).some((r) => sessionOf(r.pair) === g && repMeasured(r))) return g;
-  }
-  return groups.length ? groups[groups.length - 1] : null;
-}
-// One side's LATEST VALID reading across every run of the build, so a later invalid or missing reading never
-// erases an earlier valid one. With no valid reading at all the latest one is shown, so the cell still says
-// what it says.
-function pickReading(xs) {
+// ONE SIDE'S RESULT for a cell: EVERY rep the build made of it, pooled across the run files that hold it, on
+// one host shape. A rerun adds its reps to the ones it re-measured instead of replacing them, and a run file,
+// a session and a date are no part of what the result is read from, so the median and the spread are the
+// pool's. Readings on another host shape are another result -- a comparison is drawn per shape -- so the pool
+// is the newest shape's readings, and the newest valid reading among them names the run and the config.
+// { reads (the readings pooled), at (the one that names them) }, or null with nothing read at all.
+function sideResult(xs) {
   if (!xs.length) return null;
-  const by = [...xs].sort((p, q) => readingAt(q) - readingAt(p) || q.doc.run.id.localeCompare(p.doc.run.id));
-  return by.find((x) => validReading(x.c)) || by[0];
+  // one reading per run file and cell: a run of one side is paired with each run of the other that shares its
+  // setup, so the same reading is met once per pair, and a result counts its reps once
+  const seen = new Set(), byShape = new Map();
+  for (const x of xs) {
+    const id = `${x.doc.run.id}\u0001${x.c.id}\u0001${x.c.config}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const k = hostShapeKey(x.doc.run);
+    byShape.set(k, [...(byShape.get(k) || []), x]);
+  }
+  const latest = (g) => Math.max(...g.map(readingAt));
+  const gs = [...byShape.values()].sort((p, q) => latest(q) - latest(p));
+  const reads = gs.find((g) => g.some((x) => validReading(x.c))) || gs[0];
+  const by = [...reads].sort((p, q) => readingAt(q) - readingAt(p) || q.doc.run.id.localeCompare(p.doc.run.id));
+  return { reads, at: by.find((x) => validReading(x.c)) || by[0] };
 }
 
 function cellsOf(docs, setups = setupsOf(docs), shapeTag = "") {
@@ -316,8 +321,8 @@ function cellsOf(docs, setups = setupsOf(docs), shapeTag = "") {
   const cells = new Map();
   for (const x of cs) {
     // A cell id is ONE ROW per setup the cell itself ran under, and the run it was read from is no part of it:
-    // every run of the build that holds the cell is a reading of the same cell, and the side shows the latest
-    // valid one of them. Cells of one id compare only when their configs match; a variant differs from its base.
+    // every run of the build that holds the cell is a reading of the same cell, and the side pools all of
+    // them. Cells of one id compare only when their configs match; a variant differs from its base.
     const id = `${x.c.family}\u0001${unslice(x.mid, S[x.side].sl)}`, tail = x.setup ? `\u0001${x.setup}` : "";
     // the key as it was before a cell carried its setup, and before a run held every config's cells: both still
     // open the cell (cellAt), so the links the page has made keep working
@@ -330,20 +335,21 @@ function cellsOf(docs, setups = setupsOf(docs), shapeTag = "") {
     // cell still opens by (cellAt), so those links keep working too.
     if (!y) { y = { key, hash: fnv(shapeTag ? `${key}\u0001${shapeTag}` : key),
       was: [fnv(key), fnv(was), fnv(plain), fnv(x.variant ? plain : `${id}\u0002${x.c.config}`)],
-      row: base(x), own: x.own, shape: shapeKey(x.c), a: null, b: null, ca: null, cb: null, da: null, db: null, as: [], bs: [] };
+      row: base(x), own: x.own, shape: shapeKey(x.c), a: null, b: null, ca: null, cb: null, da: null, db: null,
+      fa: null, fb: null, as: [], bs: [] };
       cells.set(key, y); }
     y[`${x.side}s`].push(x);
   }
-  // one reading a side: that side's own latest valid reading, with a rerun folded in as the later reading of
-  // the cell. Which runs the two came from is no part of it: they are read alike whatever ran when.
+  // one result a side: every rep of the cell that side's build made, pooled across its run files, with a rerun's
+  // reps among them. Which runs they came from is no part of it: the two sides are read alike whatever ran when.
   for (const y of cells.values()) {
-    const pick = { a: pickReading(y.as), b: pickReading(y.bs) };
     for (const k of ["a", "b"]) {
-      const x = pick[k];
-      if (!x) continue;
-      y[k] = cellView(x.c, latestReps(x.c));
-      y[`c${k}`] = x.c;
-      y[`d${k}`] = x.doc;
+      const r = sideResult(y[`${k}s`]);
+      if (!r) continue;
+      y[k] = pooledView(r.reads.map((x) => ({ cell: x.c, run: x.doc.run.id })));
+      y[`f${k}`] = r.reads;
+      y[`c${k}`] = r.at.c;
+      y[`d${k}`] = r.at.doc;
     }
     delete y.as;
     delete y.bs;
@@ -381,14 +387,14 @@ function configShort(ys) {
 // per call for throughput, else in the metric's own unit) and in its direction (better: higher or lower): paired
 // reps when they share pair ids, else the medians with non-overlapping ranges. A side without the metric is
 // "no data".
-// ---------- the one rule: the medians of each side's reps ----------
-// Every comparable cell is read the same way, whatever runs its two readings came from. The rule is the lineage
-// tooling's, ported here so the two read one cell alike: each side's median, the bar max(the bar's %, A's rep
-// spread, B's rep spread capped at twice A's), and the change must also pass the absolute part (throughput:
-// min(5,000 ops/s, 1% of A), else the bar's own absolute part in the metric's unit). A cell whose baseline's
-// own reps are more than 5% apart is "noisy": its A side is too unsteady to read a change against, and that
-// spread, and nothing else, makes a cell noisy. A side with fewer than 2 reps has no spread to read, so the
-// cell is "invalid".
+// ---------- the one rule: the medians of each side's pooled reps ----------
+// Every comparable cell is read the same way, over each side's whole result: all of that build's valid reps of
+// the cell, pooled. The rule is the lineage tooling's, ported here so the two read one cell alike: each side's
+// median, the bar max(the bar's %, A's rep spread, B's rep spread capped at twice A's), and the change must
+// also pass the absolute part (throughput: min(5,000 ops/s, 1% of A), else the bar's own absolute part in the
+// metric's unit). A cell whose baseline's own pooled reps are more than 5% apart is "noisy": its A side is too
+// unsteady to read a change against, and that spread, and nothing else, makes a cell noisy. A side with fewer
+// than 2 reps has no spread to read, so the cell is "invalid".
 const NOISY_PCT = 5, ABS_REL = 0.01;
 const round = (x, d) => Math.round(x * 10 ** d) / 10 ** d;
 // a build's rep-to-rep spread in a cell: (max - min) / median
@@ -524,6 +530,8 @@ function comparison(c, m) {
 }
 
 // ---------- formatting ----------
+// what a side's result is pooled from, when its reps came from more than one run file
+const pooledText = (r) => (r && r.files > 1 ? `${r.n} reps pooled from ${r.files} run files` : "");
 const pctText = (v) => `${v >= 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(1)}%`;
 const sign = (v) => (v >= 0 ? "+" : "\u2212");
 function nsText(v) {
@@ -600,8 +608,8 @@ function cmpPanel(rows, title, m, below) {
         `${pctText(j.pct)}, ${absText(m, j.dabs)}, ${j.how}\n${STATUS_TEXT[j.status]}` +
         ((rs) => (rs ? `\nB against A: ${pctText(100 * (rs.min - 1))} to ${pctText(100 * (rs.max - 1))}` +
           (rs.sd ? `, \u00b11 std dev ${pctText(100 * (rs.mean - rs.sd - 1))} to ${pctText(100 * (rs.mean + rs.sd - 1))}` : "") : ""))(stats(j.ratios)) +
-        (sessionText(r.cell.a[j.metric || m]) ? `\nA: ${sessionText(r.cell.a[j.metric || m])}` : "") +
-        (sessionText(r.cell.b[j.metric || m]) ? `\nB: ${sessionText(r.cell.b[j.metric || m])}` : "") +
+        (pooledText(r.cell.a[j.metric || m]) ? `\nA: ${pooledText(r.cell.a[j.metric || m])}` : "") +
+        (pooledText(r.cell.b[j.metric || m]) ? `\nB: ${pooledText(r.cell.b[j.metric || m])}` : "") +
         (j.metric && j.metric !== m ? "\nclient ops/s: the server-side rate is not on both sides" : "");
     }
     const hit = svg("rect", { class: "hit", x: 0, y: TOP + RH * i, width: W, height: RH, tabindex: 0, role: "button",
@@ -960,16 +968,22 @@ function renderCellReps(m, cell, back) {
   const jsc = compared(j) ? markShade(j, mm) : null; // the cell's own shade, beside its change
   const unit = DATA.metrics[m].unit;
   const any = cell.cb || cell.ca;
-  const side = (name, st, by, c, doc) => {
+  // A side's block states the result the comparison read: every run file its reps were pooled from, named and
+  // linked, the reps themselves with the file each came from, and the rerun command of the run that names them.
+  const side = (name, st, by, c, doc, reads) => {
     if (!by) return h("div", { class: "side", "data-ui": "Side Block", "data-ui-of": name },
       h("h3", {}, `${name}: ${seriesLabel(st)}`), h("p", { class: "note" }, "not on this series"));
     const ms = METRIC_ORDER.filter((x) => by[x]);
+    const files = reads || [{ c, doc }];
+    const runs = files.flatMap((x, i) => [i ? ", " : null,
+      h("a", { href: runHref(st.f, x.doc.run.id), target: "_self", class: "mono" }, x.doc.run.id)]).filter(Boolean);
     return h("div", { class: "side", "data-ui": "Side Block", "data-ui-of": name },
       h("h3", {}, `${name}: ${seriesLabel(st)}`),
-      h("p", { class: "note" }, h("span", { class: "mono" }, c.id), " · run ", h("a", { href: runHref(st.f, doc.run.id), target: "_self", class: "mono" }, doc.run.id),
-        sessionText(by[mm]) ? ` · ${sessionText(by[mm])}` : ""),
+      h("p", { class: "note" }, h("span", { class: "mono" }, c.id),
+        files.length > 1 ? ` · ${files.length} run files: ` : " · run ", ...runs,
+        pooledText(by[mm]) ? ` · ${pooledText(by[mm])}` : ""),
       strip(by[mm] || (mm === "server_ops" ? by.ops : null)),
-      repsTable(c, ms),
+      repsTable(files.flatMap((x) => (x.c.reps || []).map((r) => ({ ...r, f: files.length > 1 ? x.doc.run.id : null }))), ms),
       h("h3", { style: "margin-top: 16px" }, `Rerun ${name}`),
       reproBlock(doc.run, c));
   };
@@ -988,7 +1002,8 @@ function renderCellReps(m, cell, back) {
         h("td", { class: "num" }, compared(j) ? absText(m, j.dabs) : ""),
         h("td", {}, compared(j) ? j.how : ""), h("td", {}, j.why || STATUS_TEXT[j.status]))))),
     overTimeLink(cell),
-    h("div", { class: "sides" }, side("A", S.a, cell.a, cell.ca, cell.da), side("B", S.b, cell.b, cell.cb, cell.db)))];
+    h("div", { class: "sides" }, side("A", S.a, cell.a, cell.ca, cell.da, cell.fa),
+      side("B", S.b, cell.b, cell.cb, cell.db, cell.fb)))];
 }
 // the same cells on the Cells over time page, which adds more runs of them; it takes the view's own state too
 function overTimeLink(cell) {
