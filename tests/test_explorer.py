@@ -3089,14 +3089,13 @@ def test_the_build_picker_lists_one_entry_for_a_build_of_three_runs(tmp_path):
 
 @node
 def test_a_cell_the_two_builds_were_never_measured_together_at_reads_the_medians(tmp_path):  # fmt: skip
-    """The ABA rule judges a cell only when one sitting of the harness read it on both sides. With none, each
-    side falls back to its own latest valid reading and the medians rule judges those unpaired, from 3 reps a
-    side: a pair id pairs reps within a sitting, since one sitting numbers its groups from 1 as the next one
-    does, so the cell is judged and not Invalid.
+    """Each side shows its own latest valid reading, and the medians rule judges the two whether or not one
+    run of the harness read the cell on both sides: from 3 reps a side the cell is judged, not Invalid. A pair
+    id means nothing across two runs, since each one numbers its rotations from 1 as the next does.
     """
     ci = load(CI1)
     s1, s2 = "s20261203t195230z-b1eb", "s20261204t031201z-f18f"
-    # A read in its own sitting, B in another: the pair ids coincide and mean nothing across the two
+    # A read in one session, B in another: the pair ids coincide and mean nothing across the two
     a = reps_pair(ci, "x-a", "A", [("", [1e6, 1e6, 1e6, 1e6], 0)], sha="1" * 40, sitting=s1)  # fmt: skip
     b = reps_pair(ci, "x-b", "B", [("", [1.3e6, 1.3e6, 1.3e6], 30)], sha="2" * 40, sitting=s2)  # fmt: skip
     keys = "#a=valkey-io%2Fvalkey%40" + "1" * 40 + "&af=continuous"
