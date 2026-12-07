@@ -199,6 +199,7 @@ class TestCellIdentity:
                 "pipeline": 1,
                 "clients": 1600,
                 "io-threads": 1,
+                "dataset_digest": None,
             },
             "group": 1,
             "step": "SET",
@@ -338,7 +339,11 @@ class TestCellsCommand:
     def test_list_prints_every_config_and_set(self, capsys):
         assert lib.main(["list"]) == 0
         out = capsys.readouterr().out.splitlines()
-        assert out[0] == "commands: arm cluster-tls default tag-arm"
+        assert out[0] == (
+            "commands: arm cluster-tls default intern-datasets-off "
+            "intern-datasets-on intern-datasets-unset intern-off intern-on "
+            "intern-unset tag-arm sets: intern intern-datasets"
+        )
         assert out[1].endswith("sets: tiering")
 
 

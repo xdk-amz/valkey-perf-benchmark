@@ -1,0 +1,8 @@
+{
+  "description": "The string-interning comparison over the nine datasets: the same cells with no interning setting, with it off and with it on",
+  "configs": [
+    "intern-datasets-unset",
+    "intern-datasets-off",
+    "intern-datasets-on"
+  ]
+}

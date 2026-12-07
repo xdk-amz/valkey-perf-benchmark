@@ -2388,7 +2388,9 @@ class TestPerSecondSamplingWiring:
         "scenario, delay, clients",
         [
             ({"id": "s", "type": "write", "test": "SET", "warmup_inline": 20}, 20, 1),
-            (_sampling_scenario(warmup_inline=20), 0, 1),
+            # An arbitrary command takes --warmup as a predefined test does, so the
+            # sampler waits out the warm-up there too.
+            (_sampling_scenario(warmup_inline=20), 20, 1),
             (_mixed_sampling_scenario(), 12, 8),
         ],
     )

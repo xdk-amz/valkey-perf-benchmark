@@ -1,0 +1,88 @@
+{
+  "description": "HSET, HGETALL, SADD, SISMEMBER, SET and GET over the nine string-interning datasets, each loaded row by row first, pipeline 1, 50 clients, io-threads 1 and 4, 16 s each, with no string-interning setting",
+  "duration": 16,
+  "keyspacelen": [
+    1000000
+  ],
+  "data_sizes": [
+    64
+  ],
+  "pipelines": [
+    1
+  ],
+  "clients": [
+    50
+  ],
+  "commands": [
+    "HSET",
+    "HGETALL",
+    "SADD",
+    "SISMEMBER",
+    "SET",
+    "GET"
+  ],
+  "datasets": [
+    {
+      "file": "datasets/string-interning/obj.tsv",
+      "load": "HSET",
+      "digest": "sha256:78939d29fc44bc23"
+    },
+    {
+      "file": "datasets/string-interning/wide.tsv",
+      "load": "HSET",
+      "digest": "sha256:16bc74407803b95b"
+    },
+    {
+      "file": "datasets/string-interning/feat.tsv",
+      "load": "HSET",
+      "digest": "sha256:2cfe41f0e2e4f2ed"
+    },
+    {
+      "file": "datasets/string-interning/tag.tsv",
+      "load": "SADD",
+      "digest": "sha256:10fbd7fcd3df4e95"
+    },
+    {
+      "file": "datasets/string-interning/fol.tsv",
+      "load": "SADD",
+      "digest": "sha256:9537ea7339359f1c"
+    },
+    {
+      "file": "datasets/string-interning/perm.tsv",
+      "load": "SADD",
+      "digest": "sha256:6c4acd40859fdd1c"
+    },
+    {
+      "file": "datasets/string-interning/dedup.tsv",
+      "load": "SADD",
+      "digest": "sha256:71e32768d837f154"
+    },
+    {
+      "file": "datasets/string-interning/cache0.tsv",
+      "load": "SET",
+      "digest": "sha256:56909fce11534223"
+    },
+    {
+      "file": "datasets/string-interning/cache10.tsv",
+      "load": "SET",
+      "digest": "sha256:35821a60187931ad"
+    }
+  ],
+  "cluster_mode": false,
+  "tls_mode": false,
+  "warmup": 5,
+  "io_threads": [
+    1,
+    4
+  ],
+  "benchmark_threads": 2,
+  "per_second_sampling": {
+    "sources": {
+      "valkey_info": {}
+    }
+  },
+  "window": [
+    0,
+    14
+  ]
+}

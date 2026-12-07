@@ -27,6 +27,7 @@ import preload
 from samplers import SOURCES
 from set_matrix import compile_set_matrix
 from scenarios import lib as scenario_lib
+from utils import dataset_utils
 from utils.cpu_utils import (
     parse_core_range,
     calculate_server_cpu_ranges,
@@ -107,6 +108,7 @@ POPULATE_OPTION_KEYS = (
     "populate_clients",
     "populate_benchmark_args",
     "populate_retries",
+    "populate_dataset",
 )
 
 
@@ -705,6 +707,64 @@ def _validate_window(window, location: str, duration=None) -> None:
         )
 
 
+def _scenario_datasets(scenario: dict) -> List[str]:
+    """The dataset files a scenario reads and loads, each once, in that order."""
+    paths = []
+    for key in ("dataset", "populate_dataset"):
+        path = scenario.get(key)
+        if path and path not in paths:
+            paths.append(path)
+    return paths
+
+
+def _validate_dataset_keys(scenario: dict, location: str) -> None:
+    """Validate a scenario's dataset files and the digest of the contents it is measured over."""
+    for key in ("dataset", "populate_dataset"):
+        if key in scenario and not (
+            isinstance(scenario[key], str) and scenario[key].strip()
+        ):
+            raise ValueError(f"{location} '{key}' must be a non-empty file path")
+    digest = scenario.get("dataset_digest")
+    if digest is None:
+        return
+    if not isinstance(digest, str) or not digest.startswith(
+        dataset_utils.DIGEST_PREFIX
+    ):
+        raise ValueError(
+            f"{location} 'dataset_digest' must be a "
+            f"'{dataset_utils.DIGEST_PREFIX}...' content digest"
+        )
+    if not _scenario_datasets(scenario):
+        raise ValueError(f"{location} sets 'dataset_digest' with no dataset to digest")
+
+
+def check_dataset_digests(cfg: dict) -> None:
+    """Fail the run unless every dataset holds the contents its scenario was written for.
+
+    A dataset is rebuilt from its generator or fetched again rather than committed, so the digest a config
+    records is what ties a cell's results to the bytes it measured. A missing file or a rebuild that came
+    out different stops the run here, before a server is started.
+    """
+    for i, group in enumerate(cfg.get("test_groups", [])):
+        for j, scenario in enumerate(group.get("scenarios", [])):
+            recorded = scenario.get("dataset_digest")
+            if not recorded:
+                continue
+            location = f"test_groups[{i}].scenarios[{j}]"
+            for path in _scenario_datasets(scenario):
+                if not Path(path).is_file():
+                    raise ValueError(
+                        f"{location} dataset {path!r} is missing; write it with its "
+                        "generator or fetch it, then run again"
+                    )
+                found = dataset_utils.digest(path)
+                if found != recorded:
+                    raise ValueError(
+                        f"{location} dataset {path!r} holds {found}, not the "
+                        f"{recorded} the config was written for"
+                    )
+
+
 def _sampling_reads_info(cfg: dict) -> bool:
     """Return whether per-second sampling is on with the valkey_info source."""
     value = cfg.get("per_second_sampling")
@@ -767,6 +827,7 @@ def validate_test_groups(cfg: dict) -> None:
             _validate_benchmark_args(scenario, location)
             _validate_populate_options(scenario, location)
             _validate_server_measurement_keys(scenario, location, cfg)
+            _validate_dataset_keys(scenario, location)
 
             if "post_commands" in scenario:
                 _validate_string_list(
@@ -1191,6 +1252,7 @@ def main() -> None:
     # Process all configs
     for cfg in configs_list:
         validate_cpu_allocation(cfg)
+        check_dataset_digests(cfg)
 
         # Apply CLI filters to this config
         if args.groups:

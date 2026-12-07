@@ -1,0 +1,40 @@
+{
+  "description": "GET, SET, SADD, SISMEMBER and HSET, 64 B values over 1M keys, pipeline 1, 50 clients, io-threads 1 and 4, 16 s each, with no string-interning setting",
+  "duration": 16,
+  "keyspacelen": [
+    1000000
+  ],
+  "data_sizes": [
+    64
+  ],
+  "pipelines": [
+    1
+  ],
+  "clients": [
+    50
+  ],
+  "commands": [
+    "GET",
+    "SET",
+    "SADD",
+    "SISMEMBER",
+    "HSET"
+  ],
+  "cluster_mode": false,
+  "tls_mode": false,
+  "warmup": 5,
+  "io_threads": [
+    1,
+    4
+  ],
+  "benchmark_threads": 2,
+  "per_second_sampling": {
+    "sources": {
+      "valkey_info": {}
+    }
+  },
+  "window": [
+    0,
+    14
+  ]
+}

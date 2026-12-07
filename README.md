@@ -76,7 +76,8 @@ valkey-perf-benchmark/
 │       └── pr-benchmark-template.yml # Reusable PR-triggered benchmark template
 ├── scenarios/                # A benchmark as a runner and its configs: scenarios/<scenario>/run.py
 │   ├── lib.py                       # Loads configs and sets, compiles them into run configs
-│   ├── commands/                    # One valkey-benchmark test at a time (default, arm, tag-arm, cluster-tls)
+│   ├── commands/                    # One command at a time, over a generated keyspace or a dataset's rows
+│   │                                #   (default, arm, tag-arm, cluster-tls, intern-datasets-* and the intern-datasets set)
 │   └── read-write/                  # Writes and reads over one keyspace, in turn or mixed (sampler-smoke, tiering-mixed-4m, tiering-value-sizes, tiering set)
 ├── configs/                  # Run-config files, run with --config
 │   ├── set-commands.json                # Set command matrix (see Set command scenarios)
@@ -97,6 +98,7 @@ valkey-perf-benchmark/
 │   ├── push_to_postgres.py          # Push metrics to PostgreSQL
 │   ├── detect_regression.py         # Detect regressions between latest commits
 │   ├── cpu_utils.py                 # CPU core range parsing and allocation
+│   ├── dataset_utils.py             # Dataset digests, row counts and the commands a dataset's rows drive
 │   └── git_utils.py                 # Git ref resolution and commit fetching
 ├── benchmark.py             # Main entry point (core and modules)
 ├── valkey_build.py          # Builds Valkey server from source (ServerBuilder)
@@ -121,10 +123,12 @@ valkey-perf-benchmark/
 │   ├── integration/        # Integration tests (+ README)
 │   └── test_*.py           # Unit tests (pytest)
 ├── scripts/                 # Helper scripts
-│   └── setup_datasets.py   # Search dataset + query generator
-├── datasets/                # Search test datasets and queries (auto-generated)
+│   ├── setup_datasets.py   # Search dataset + query generator
+│   └── string_interning_datasets.py # String-interning datasets, their potential and their digests
+├── datasets/                # Test datasets (generated, not committed)
 │   ├── search_terms.csv
-│   └── proximity_phrases.csv
+│   ├── proximity_phrases.csv
+│   └── string-interning/   # The string-interning shapes, written by scripts/string_interning_datasets.py
 ├── requirements.in          # Direct dependencies (human-editable)
 └── requirements.txt         # Locked dependencies with hashes (auto-generated, includes test deps)
 ```
@@ -656,6 +660,41 @@ values of every identity field and the group and step ids they run under.
 A new benchmark is a new config of a scenario, or a new scenario directory with its own `run.py`. A `.json` file
 of run configs (one object or a list) runs as it is with `--config <path>.json`.
 
+#### Server-side readings of a commands cell
+
+A `commands` config that sets `per_second_sampling` and a `window` is measured on the server as well as the
+client: its cells record `server_ops_s` beside the client's `rps`, and the INFO gauges of what they measure,
+`intern_saved_bytes` at the window's end and `populate_intern_saved_bytes` after the load, each as the number
+the server reported. A build that does not report a gauge records no field for it rather than a zero, and a
+config that asks for neither is measured on the client alone, as it was. The `intern-*` configs set both: the
+sampler with its `valkey_info` source, and a window over their whole run bar the last second, which a reading
+has to follow.
+
+#### Cells over a dataset
+
+A `commands` config with a `datasets` list measures one command over the rows of a dataset file instead of a
+generated keyspace. A dataset is `{"file", "load", "digest"}`: the CSV or TSV file, the write that loads it one
+command per row, and the `sha256:<16 hex>` digest of its contents. Every cell loads its whole dataset first, for
+a write cell as well as a read one, and then runs its command over the same rows.
+
+A dataset's columns are the ones its `load` fills, and each load drives its own reads: `HSET` a dataset of
+`key, name, value` rows with `HSET` and `HGETALL` over it, `SADD` one of `key, member` rows with `SADD` and
+`SISMEMBER`, and `SET` one of `key, value` rows with `SET` and `GET`. A command the config lists runs over every
+dataset its load drives, so nine datasets and those six commands are eighteen cells.
+
+The digest is part of the cell, so a dataset rebuilt differently measures a different cell, and `benchmark.py`
+checks every digest against the file it finds before it starts a server. `scripts/string_interning_datasets.py`
+writes the string-interning datasets from a fixed seed, so a rebuild reproduces the same bytes, and prints the
+`datasets` list the config takes as `datasets.json` beside them. The shipped `commands/intern-datasets-unset`,
+`-off` and `-on` configs, and the `commands/intern-datasets` set, run the same 36 cells with no interning
+setting, with it off and with it on.
+
+```bash
+python3 scripts/string_interning_datasets.py          # writes datasets/string-interning/
+python3 -m scenarios.lib cells --sets commands/intern-datasets
+python3 benchmark.py --sets commands/intern-datasets --commits <sha> --runs 3
+```
+
 ### Adapting the Framework for a New Module
 
 The framework is module-agnostic: it never hard-codes anything about
@@ -749,10 +788,13 @@ Module tests use structured `test_groups` with `scenarios`:
 | Field            | Description                                                                                                                       |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `test`           | Predefined valkey-benchmark test name, run as `-t NAME`. Used by compiled basic-format configs.                                    |
-| `command`        | Arbitrary command line, run after `--`. Supports `__rand_int__` placeholders.                                                      |
+| `command`        | Arbitrary command line, run after `--`. Supports `__rand_int__` placeholders, and `__field:<column>__` placeholders filled from the scenario's `dataset`. |
 | `data_size`      | Payload size in bytes, passed as `-d N` when present.                                                                              |
 | `keyspacelen`    | Per-scenario key space size, passed as `-r N`. Falls back to the config-level `keyspacelen[0]`.                                    |
 | `warmup_inline`  | Adds `--warmup N` to the main benchmark run. Distinct from `warmup`, which performs a separate warm-up run first.                  |
+| `dataset`        | CSV or TSV file whose first line names its columns, passed as `--dataset PATH`. The measured command's `__field:<column>__` placeholders are filled from one row at a time. |
+| `populate_dataset` | Dataset the populate pass writes, one `populate_with` command per data row, whatever the scenario's own `requests`. Requires `populate_with`. Use it with `dataset` to load a file and then measure a command over the same rows. |
+| `dataset_digest` | `sha256:<16 hex>` content digest of the scenario's dataset, as `scripts/string_interning_datasets.py` records it. `benchmark.py` refuses to start the run when the file is missing or holds anything else, so a dataset that is rebuilt rather than committed can still be trusted. |
 | `restart_before` | Restarts the managed server before the scenario runs (flushes the database instead when using a running server).                   |
 | `populate_with`  | Write workload that seeds the keyspace before the measured run. For a `test` scenario it is a predefined write name (e.g. `SET`), run as `-t NAME`. For a `command` scenario it is an arbitrary write command string (e.g. `SET key:__rand_int__ __data__`), run after `--`. On a `type: mixed` scenario a single word must be a predefined write name and runs as `-t NAME`, and a longer string runs as an arbitrary write command after `--`. The populate pass runs sequentially and shares the main run's seed, so the measured run hits the seeded keys. It produces no metrics row and no sampled rows. |
 | `populate_clients` | Client count for the populate pass only. Requires `populate_with`. Defaults to the scenario's `clients`, or 1 when the scenario has none (a mixed parent carries its client counts on its children). |

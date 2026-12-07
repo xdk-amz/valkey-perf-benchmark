@@ -18,8 +18,14 @@ import preload
 from process_metrics import MetricsProcessor
 from valkey_server import ServerLauncher, apply_config_to_servers
 from profiler import PerformanceProfiler
-from metrics_sampler import MetricsSampler, append_jsonl, summarize_window
+from metrics_sampler import (
+    MetricsSampler,
+    append_jsonl,
+    info_gauges,
+    summarize_window,
+)
 from samplers import DEFAULT_SOURCES
+from utils.dataset_utils import rows as dataset_rows
 from utils.git_utils import resolve_ref, get_commit_timestamp
 from utils.cpu_utils import format_core_list, parse_core_range
 from environment_metadata import collect_environment_metadata
@@ -333,6 +339,7 @@ class ClientRunner:
         benchmark_args: Optional[List[str]] = None,
         retries: int = 0,
         scenario_id: str = "unknown",
+        dataset: Optional[str] = None,
     ) -> None:
         """Run a sequential write workload to seed the keyspace.
 
@@ -341,6 +348,9 @@ class ClientRunner:
         again until the target is reached or the attempts are exhausted. A
         nonzero exit counts as a failed attempt in that mode, because
         valkey-benchmark exits nonzero when the server rejects writes.
+
+        ``dataset`` fills the write's ``__field:<column>__`` placeholders from
+        a CSV or TSV file, so the pass writes the file's own rows.
         """
         logging.info(f"Populating keyspace using {write_workload}")
 
@@ -355,6 +365,8 @@ class ClientRunner:
         }
         if benchmark_args:
             populate_scenario["benchmark_args"] = benchmark_args
+        if dataset:
+            populate_scenario["dataset"] = dataset
 
         bench_cmd = self._build_benchmark_command(
             populate_scenario, tls=self.tls_mode, seed_val=seed_val
@@ -594,6 +606,11 @@ class ClientRunner:
 
             if self.benchmark_threads is not None:
                 cmd += ["--threads", str(self.benchmark_threads)]
+
+            # Inline warmup is distinct from the scenario's pre-run warmup.
+            warmup_inline = scenario.get("warmup_inline")
+            if not warmup_mode and warmup_inline is not None and warmup_inline > 0:
+                cmd += ["--warmup", str(warmup_inline)]
 
         if scenario.get("sequential", False):
             cmd += ["--sequential"]
@@ -1020,9 +1037,10 @@ class ClientRunner:
         if not populate_with and not preload_spec:
             return {}
         if scenario.get(ORIGIN_FIELD) == ORIGIN_SIMPLE:
-            # The basic format keeps its original row schema.
+            # The basic format keeps its original row schema, apart from the gauges a run that samples the
+            # server asks for.
             self._run_populate_with(scenario, populate_with, seed_val)
-            return {}
+            return self._loaded_gauges()
 
         before = self._try_keys_and_used_memory()
         written = self._run_preload(preload_spec) if preload_spec else {}
@@ -1043,8 +1061,29 @@ class ClientRunner:
             loaded["populate_bytes_per_key"] = round(delta / keys, 1)
         if "expired_members" in written:
             loaded["preload_expired_members"] = written["expired_members"]
+        loaded.update(self._populate_gauges(after[2]))
         logging.info(f"Populated keyspace: {loaded}")
         return loaded
+
+    def _loaded_gauges(self) -> dict:
+        """The INFO_GAUGES the server reports once the load has finished, as ``populate_<gauge>``.
+
+        Read with the populate memory reading, so a cell of a run that samples the server carries what the
+        server reported about the feature it measures. A server that reports no gauge, or that cannot be
+        read, gives no field.
+        """
+        if not self.config.get("per_second_sampling"):
+            return {}
+        reading = self._try_keys_and_used_memory()
+        return self._populate_gauges(reading[2]) if reading else {}
+
+    def _populate_gauges(self, gauges: dict) -> dict:
+        """The gauges of a load, named for the pass that produced them. A run that does not sample the
+        server records none, so a config that asks for no server reading keeps its row as it was.
+        """
+        if not self.config.get("per_second_sampling"):
+            return {}
+        return {f"populate_{name}": value for name, value in gauges.items()}
 
     def _try_keys_and_used_memory(self) -> Optional[tuple]:
         """Return _keys_and_used_memory(), or None when the server can't say.
@@ -1059,13 +1098,15 @@ class ClientRunner:
             return None
 
     def _keys_and_used_memory(self) -> tuple:
-        """Return summed DBSIZE and used_memory across the active ports.
+        """Return summed DBSIZE, used_memory and INFO_GAUGES across the active ports.
 
         Waits up to LAZYFREE_WAIT_SECONDS for lazily freed objects (FLUSHALL
         is asynchronous when lazyfree-lazy-user-flush is on) so memory still
-        being freed is not counted against the load.
+        being freed is not counted against the load. The gauges come from the
+        same INFO reply, and a gauge no server reports is absent from them.
         """
         keys = memory = 0
+        gauges: dict = {}
         for port in self._get_active_ports():
             client = self._create_client(port)
             try:
@@ -1079,9 +1120,11 @@ class ClientRunner:
                     info = client.info("memory")
                 keys += client.dbsize()
                 memory += int(info["used_memory"])
+                for name, value in info_gauges(info).items():
+                    gauges[name] = gauges.get(name, 0) + value
             finally:
                 client.close()
-        return keys, memory
+        return keys, memory, gauges
 
     def _run_preload(self, preload_spec: list) -> dict:
         """Write a scenario's preload keyspaces and check their encoding.
@@ -1168,15 +1211,21 @@ class ClientRunner:
                 row.update(measured or {})
 
     def _run_populate_with(self, scenario, populate_with, seed_val) -> None:
-        """Run the scenario's populate_with write workload."""
+        """Run the scenario's populate_with write workload.
+
+        With ``populate_dataset`` every data row of the dataset is written
+        once, whatever the scenario's own ``requests``.
+        """
         keyspacelen_val = scenario.get(
             "keyspacelen", self.config.get("keyspacelen", [1000000])[0]
         )
-        populate_requests = (
-            scenario["requests"]
-            if scenario.get("requests") is not None
-            else keyspacelen_val
-        )
+        dataset = scenario.get("populate_dataset")
+        if dataset:
+            populate_requests = dataset_rows(dataset)
+        elif scenario.get("requests") is not None:
+            populate_requests = scenario["requests"]
+        else:
+            populate_requests = keyspacelen_val
         # A mixed parent carries no 'test' or 'command' of its own, so its
         # populate workload runs as a predefined test when it is a single word
         # and as an arbitrary command otherwise.
@@ -1198,6 +1247,7 @@ class ClientRunner:
             benchmark_args=scenario.get("populate_benchmark_args"),
             retries=scenario.get("populate_retries", 0),
             scenario_id=scenario.get("id", "unknown"),
+            dataset=dataset,
         )
 
     def _resolve_effective_profiling(self, scenario):
@@ -1360,8 +1410,6 @@ class ClientRunner:
     @staticmethod
     def _inline_warmup_seconds(scenario: dict) -> int:
         """Return the --warmup seconds _build_benchmark_command emits, or 0."""
-        if "test" not in scenario:
-            return 0
         return scenario.get("warmup_inline") or 0
 
     def _per_second_sampling_options(self) -> dict:

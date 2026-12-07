@@ -29,6 +29,10 @@ from utils.cpu_utils import parse_core_range
 
 TICK_FIELDS = ("sample_time", "elapsed_sec")
 
+# INFO gauges recorded beside a window's throughput, so a cell carries what the server itself reported about
+# the feature it measures. A server that does not report one gives no field, never a zero.
+INFO_GAUGES = ("intern_saved_bytes",)
+
 # Bounds every server read, so a tick can never hang and stop() can join. INFO waits its turn behind every
 # client, so under 50 clients of a slow command (SUNIONSTORE on two 100k-member sets takes about 35 ms) its
 # reply can take a few seconds; a shorter bound loses every reading of the window.
@@ -138,7 +142,26 @@ def summarize_window(rows: List[Dict[str, Any]], window: List[int]) -> Dict[str,
         "window_complete": last_tick > end,
         "window_error_replies": errors,
         **({"window_used_sec": used} if used else {}),
+        **info_gauges(second),
     }
+
+
+def info_gauges(info: Dict[str, Any]) -> Dict[str, Any]:
+    """The INFO_GAUGES one reading carries, as the numbers the server reported.
+
+    A gauge the server does not report is absent from the result, so a build without the feature records no
+    field rather than a zero.
+    """
+    out: Dict[str, Any] = {}
+    for name in INFO_GAUGES:
+        value = info.get(name)
+        if value is None:
+            continue
+        try:
+            out[name] = int(value)
+        except (TypeError, ValueError):
+            out[name] = value
+    return out
 
 
 def _can_bind(family: int, address: str) -> bool:

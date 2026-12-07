@@ -160,7 +160,9 @@ class TestMissingCommands:
 class TestPopulateMemory:
     def test_memory_and_keys_around_preload(self, minimal_client_runner):
         runner = minimal_client_runner
-        readings = iter([(10, 1_000_000), (110, 3_500_000)])
+        readings = iter(
+            [(10, 1_000_000, {}), (110, 3_500_000, {"intern_saved_bytes": 64})]
+        )
         with (
             patch.object(runner, "_keys_and_used_memory", lambda: next(readings)),
             patch.object(runner, "_run_preload") as run_preload,
@@ -168,6 +170,8 @@ class TestPopulateMemory:
             loaded = runner._populate_scenario_keyspace({"preload": [{}]}, None)
 
         run_preload.assert_called_once_with([{}])
+        # The gauges of the load ride on the same INFO reply as its memory, and a run that does not
+        # sample the server records none of them.
         assert loaded == {
             "populate_keys": 100,
             "populate_used_memory_mb": 2.5,
@@ -197,7 +201,7 @@ class TestPopulateMemory:
         client.dbsize.return_value = 7
         runner._create_client = MagicMock(return_value=client)
         with patch("valkey_benchmark.time.sleep"):
-            assert runner._keys_and_used_memory() == (7, 500)
+            assert runner._keys_and_used_memory() == (7, 500, {})
 
     def test_rows_get_measurements_only_on_success(self):
         from valkey_benchmark import ClientRunner
@@ -342,7 +346,7 @@ class TestExpiredRunChecks:
         with (
             patch.object(runner, "_prepare_server_state"),
             patch.object(runner, "_missing_commands", return_value=[]),
-            patch.object(runner, "_keys_and_used_memory", return_value=(0, 0)),
+            patch.object(runner, "_keys_and_used_memory", return_value=(0, 0, {})),
             patch.object(runner, "_run_preload", side_effect=preload_turns_expiry_off),
             patch.object(runner, "_run_scenario_warmup"),
             patch.object(runner, "_per_second_sampling", no_sampling),
