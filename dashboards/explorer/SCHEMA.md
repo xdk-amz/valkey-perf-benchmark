@@ -309,7 +309,7 @@ same results twice writes nothing.
 | Field | Holds |
 |---|---|
 | `cells` | one entry per cell: its `key`, `scenario`, `identity`, the `fields` its scenario declares, its `label`, and the `results` in it |
-| `results` | one entry per result: its `rundef`, `cell`, `binary`, `host`, the rundef's `inputs`, its `file` and `series_file`, a `series_url` when the series are read from the results repo, how many `reps` and how many `valid`, its `data_sets`, `first` and `last` rep times, the pooled `median`, `spread_pct` and `n` per metric, and `missing` |
+| `results` | one entry per result: its `rundef`, `cell`, `binary`, `host`, the rundef's `inputs`, its `file` and `series_file`, a `series_url` when the series are read from the results repo, how many `reps` and how many `valid`, its `data_sets`, `first` and `last` rep times, the pooled summary per metric (`n`, `median`, `min`, `max`, `cv`, `spread_pct`), and `missing` |
 | `binary`, `host` | the whole object of each, by key: a few dozen of them, and the Cell view names what differs between two rundefs from them |
 | `config` | each config's `path` and `file`; the config itself stays in its own file |
 | `metric_order` | the metrics in `metrics.json` order |

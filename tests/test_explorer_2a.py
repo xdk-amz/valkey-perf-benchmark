@@ -870,3 +870,26 @@ def test_the_key_names_a_config_declares_pass_build_check_and_publish(tmp_path):
         publish.publish(
             [plain], "baseline-continuous-keys-2026-12-02", repo, push=False
         )
+
+
+def test_the_index_names_the_blobs_and_the_summary_the_pages_read(layout, tmp_path):
+    """The index is the only thing the Cells, Cell and Over commits views read, so it carries the binary and
+    host objects under the names the pages ask for and each metric's whole pooled summary: Over commits draws
+    a point's min to max whisker off it."""
+    st = store.read(layout)
+    index = store.index(st)
+    assert set(index) >= {
+        "cells",
+        "results",
+        "binary",
+        "host",
+        "config",
+        "metric_order",
+    }
+    assert index["binary"] and index["host"]
+    for r in index["results"]:
+        doc = st.results[r["rundef"]]
+        assert r["binary"] in index["binary"] and r["host"] in index["host"]
+        for m, s in r["metrics"].items():
+            assert set(s) == set(schema.SUMMARY_KEYS), m
+            assert s == doc["metrics"][m]

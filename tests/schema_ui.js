@@ -136,7 +136,8 @@ const ACTIONS = {
   },
   // a point's own table, which only a hover or the focus shows
   tip: async (p) => {
-    const pt = await p.$('[data-ui="Commits Graph"] g.pt');
+    // the point's own target, which is where a reader aims; the group's box spans its whole whisker
+    const pt = await p.$('[data-ui="Commits Graph"] g.pt circle.hit');
     if (!pt) return "the page draws no point";
     await pt.hover();
     await p.waitForFunction(() => {

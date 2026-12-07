@@ -66,6 +66,9 @@ function graph(model, m) {
   const X = (i) => L + step * (i + 0.5);
   const Y = (v) => TOP + PH * (1 - (v - lo) / (hi - lo));
   const ns = model.lines.length, dx = Math.min(5, (step * 0.5) / Math.max(1, ns));
+  // a point's target never reaches into its neighbour's lane, or the lane in front would take the hover and
+  // the click of the one behind it
+  const hitR = ns > 1 ? Math.max(3.2, dx / 2) : 8;
   const colorOf = (i) => LINE_COLORS[i % LINE_COLORS.length];
   const kids = [];
   for (const t of niceTicks(lo, hi, 5)) {
@@ -88,7 +91,7 @@ function graph(model, m) {
         "aria-label": `${l.label}, ${String(p.sha).slice(0, 9)}: ${exact(p.value, unit)}, open the result` },
       svg("line", { class: "range", stroke: color, x1: px(p), x2: px(p), y1: Y(p.min), y2: Y(p.max) }),
       svg("circle", { class: "dot", fill: color, cx: px(p), cy: Y(p.value), r: 3.2 }),
-      svg("circle", { class: "hit", cx: px(p), cy: Y(p.value), r: 8 }));
+      svg("circle", { class: "hit", cx: px(p), cy: Y(p.value), r: hitR }));
       const show = (e) => showTip(e, l, p, unit);
       pt.addEventListener("mouseenter", show);
       pt.addEventListener("focus", show);

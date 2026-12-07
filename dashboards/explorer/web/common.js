@@ -173,8 +173,8 @@ async function fetchJson(url, name) {
 function readIndex(ix) {
   if (ix.schema && ix.schema !== "vpb-index/1") throw new Error(`unknown index schema ${ix.schema}`);
   DATA.index = ix;
-  DATA.binaries = ix.binaries || {};
-  DATA.hosts = ix.hosts || {};
+  DATA.binaries = ix.binary || {};
+  DATA.hosts = ix.host || {};
   DATA.results = (ix.results || []).map((r) => ({ ...r, file: r.file || `${r.rundef}/result.json` }));
   DATA.cells = (ix.cells || []).map((c) => ({ ...c, label: c.label || cellLabel(c) }));
   DATA.byCell = new Map(DATA.cells.map((c) => [c.key, { ...c, results: [] }]));

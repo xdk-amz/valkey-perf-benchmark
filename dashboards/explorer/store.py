@@ -301,10 +301,10 @@ def write_result(path: Path, doc: Dict[str, Any]) -> List[Path]:
 
 
 def _metric_summary(metrics: Dict[str, Any]) -> Dict[str, Any]:
-    return {
-        m: {"median": s["median"], "spread_pct": s["spread_pct"], "n": s["n"]}
-        for m, s in (metrics or {}).items()
-    }
+    """The pooled summary of each metric, whole: the Cells index reads the median and the spread off it, Over
+    commits draws each point's min to max whisker from it, and `common.js` reads a result it has not fetched
+    from it. It is `model.result`'s own summary, so a page never pools a second way."""
+    return {m: dict(s) for m, s in (metrics or {}).items()}
 
 
 def index(
