@@ -1,0 +1,244 @@
+{
+ "schema": "vpb-model-fields/1",
+ "version": 1,
+ "result_schema": "vpb-result/2",
+ "identity_fields": [
+  {
+   "field": "workload",
+   "name": "Workload",
+   "paths": [
+    "cell.workload"
+   ]
+  },
+  {
+   "field": "command",
+   "name": "Command",
+   "paths": [
+    "cell.command"
+   ]
+  },
+  {
+   "field": "data_type",
+   "name": "Data type",
+   "paths": [
+    "config.datatype",
+    "cell.shape.type"
+   ]
+  },
+  {
+   "field": "data_size",
+   "name": "Data size",
+   "paths": [
+    "cell.shape.size",
+    "config.item_size",
+    "config.value_size"
+   ]
+  },
+  {
+   "field": "key_size",
+   "name": "Key size",
+   "paths": [
+    "config.keysize",
+    "config.key_size"
+   ]
+  },
+  {
+   "field": "pipeline",
+   "name": "Pipeline",
+   "paths": [
+    "cell.pipeline",
+    "config.pipeline",
+    "config.pipeline_depth"
+   ]
+  },
+  {
+   "field": "clients",
+   "name": "Clients",
+   "paths": [
+    "cell.clients",
+    "config.clients",
+    "config.connections"
+   ]
+  },
+  {
+   "field": "keyspace",
+   "name": "Keyspace",
+   "paths": [
+    "cell.keyspace",
+    "config.keyspace",
+    "config.keys",
+    "config.preload_keys"
+   ]
+  },
+  {
+   "field": "io_threads",
+   "name": "io-threads",
+   "paths": [
+    "setup.io_threads",
+    "fingerprint.io_threads",
+    "config.io_threads",
+    "server_config.io-threads"
+   ]
+  },
+  {
+   "field": "rw_mix",
+   "name": "Read and write mix",
+   "paths": [
+    "config.read_pct"
+   ]
+  },
+  {
+   "field": "zipfian",
+   "name": "Access pattern",
+   "paths": [
+    "config.zipfian",
+    "config.access_pattern"
+   ]
+  },
+  {
+   "field": "ttl",
+   "name": "TTL mix",
+   "paths": [
+    "config.ttl",
+    "config.ttl_pct",
+    "cell.mix"
+   ]
+  },
+  {
+   "field": "dataset",
+   "name": "Dataset",
+   "paths": [
+    "config.dataset",
+    "cell.dataset"
+   ]
+  }
+ ],
+ "cell_identity": {
+  "default": {
+   "source": "PLAN-44390d.md",
+   "fields": [
+    "workload",
+    "command",
+    "data_size",
+    "pipeline",
+    "clients",
+    "keyspace",
+    "io_threads",
+    "ttl",
+    "dataset"
+   ]
+  },
+  "continuous": {
+   "scenario": "commands",
+   "source": "valkey-io/valkey-perf-benchmark#109",
+   "fields": [
+    "workload",
+    "command",
+    "data_size",
+    "pipeline",
+    "clients",
+    "keyspace",
+    "io_threads",
+    "dataset"
+   ]
+  },
+  "mixed-rw": {
+   "scenario": "read-write",
+   "source": "valkey-io/valkey-perf-benchmark#109",
+   "fields": [
+    "workload",
+    "data_type",
+    "data_size",
+    "key_size",
+    "pipeline",
+    "clients",
+    "keyspace",
+    "io_threads",
+    "rw_mix",
+    "zipfian",
+    "ttl",
+    "dataset"
+   ]
+  },
+  "set commands": {
+   "scenario": "set-commands",
+   "source": "valkey-io/valkey-perf-benchmark#109",
+   "fields": [
+    "workload",
+    "command",
+    "data_size",
+    "pipeline",
+    "clients",
+    "keyspace",
+    "io_threads",
+    "ttl",
+    "dataset"
+   ]
+  },
+  "search": {
+   "scenario": "search",
+   "source": "valkey-io/valkey-perf-benchmark#109",
+   "fields": [
+    "workload",
+    "command",
+    "data_size",
+    "pipeline",
+    "clients",
+    "keyspace",
+    "io_threads",
+    "dataset"
+   ]
+  },
+  "perf matrix": {
+   "scenario": "command-throughput",
+   "source": "fork scenario",
+   "fields": [
+    "workload",
+    "data_size",
+    "pipeline",
+    "clients",
+    "keyspace",
+    "io_threads",
+    "dataset"
+   ]
+  }
+ },
+ "binary": [
+  "repo",
+  "ref",
+  "sha",
+  "version",
+  "time",
+  "source_date_epoch",
+  "settings",
+  "args",
+  "binary_sha256"
+ ],
+ "host": [
+  "server",
+  "client"
+ ],
+ "host_facts": [
+  "instance_type",
+  "arch",
+  "cpu_model",
+  "cpu_microcode",
+  "cpu_topology",
+  "memory",
+  "nic",
+  "virtualization",
+  "cgroup_cpu_limit",
+  "os",
+  "kernel",
+  "kernel_boot_options",
+  "kernel_runtime_settings"
+ ],
+ "inputs": [
+  "server_config",
+  "setup",
+  "config",
+  "load_generator",
+  "network_path",
+  "harness"
+ ]
+}

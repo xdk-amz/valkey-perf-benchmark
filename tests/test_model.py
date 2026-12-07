@@ -1,0 +1,355 @@
+"""The benchmark model (dashboards/explorer/model.py) and its own JS (web/model.js): cell keys, rundef
+fingerprints, result aggregation and the comparison of two results, with the two halves held to one answer.
+"""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from dashboards.explorer import cells, model
+
+HERE = Path(__file__).resolve().parent
+FIX = HERE / "fixtures" / "explorer"
+FIXTURE = json.loads((FIX / "model-results.json").read_text(encoding="utf-8"))
+node = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+
+
+def js(call, *args):
+    """What web/model.js returns for a call, through tests/model_harness.js."""
+    p = subprocess.run(
+        [
+            "node",
+            str(HERE / "model_harness.js"),
+            json.dumps({"call": call, "args": list(args)}),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if p.returncode:
+        raise AssertionError(f"{call}: {p.stderr.strip()}")
+    return json.loads(p.stdout)
+
+
+def built(name):
+    """One fixture result as the model reads it: its cell, its rundef and its reps."""
+    r = next(x for x in FIXTURE["results"] if x["name"] == name)
+    binary = FIXTURE["binaries"][r["binary"]]
+    host = FIXTURE["hosts"][r["host"]]
+    cell = model.cell(r["scenario"], model.identity(r["scenario"], r["sources"]))
+    return {
+        "cell": cell,
+        "rundef": model.rundef(cell["key"], binary, host, r["inputs"]),
+        "binary": binary,
+        "host": host,
+        "reps": r["reps"],
+    }
+
+
+# ---------- keys ----------
+
+
+def test_the_spec_names_every_field_each_scenario_declares():
+    spec = model.load_spec()
+    known = {f["field"] for f in spec["identity_fields"]}
+    for scenario, row in spec["cell_identity"].items():
+        assert set(row["fields"]) <= known, scenario
+        assert "workload" in row["fields"], scenario
+
+
+def test_a_scenario_with_no_list_of_its_own_takes_the_default():
+    assert model.fields_for("string interning requirements") == model.fields_for(
+        "default"
+    )
+    assert model.fields_for("mixed-rw") != model.fields_for("default")
+
+
+def test_identity_reads_the_first_path_a_source_answers():
+    ident = model.identity(
+        "continuous",
+        {
+            "cell": {
+                "workload": "w",
+                "command": "get",
+                "pipeline": 1,
+                "clients": 50,
+                "keyspace": None,
+            },
+            "config": {"keys": 1000, "value_size": 16},
+            "setup": {"io_threads": 4},
+        },
+    )
+    assert ident["command"] == "get"
+    assert ident["data_size"] == 16  # the cell records no shape, so the config answers
+    assert ident["keyspace"] == 1000  # cell.keyspace is null, so config.keys answers
+    assert ident["io_threads"] == 4
+
+
+def test_an_unknown_identity_field_is_refused():
+    with pytest.raises(ValueError):
+        model.identity("continuous", {}, fields=["maxmemory"])
+
+
+def test_a_cell_key_is_its_scenario_and_identity_and_nothing_else():
+    a = model.cell_key("continuous", {"command": "get", "pipeline": 1})
+    assert a == model.cell_key("continuous", {"pipeline": 1, "command": "get"})
+    assert a != model.cell_key("set commands", {"command": "get", "pipeline": 1})
+    assert a != model.cell_key("continuous", {"command": "get", "pipeline": 2})
+    assert len(a) == model.KEY_HEX
+
+
+def test_one_cell_holds_the_rundefs_that_differ_in_a_non_identity_setting():
+    """tiering on and tiering off: one cell, two rundefs, which is the whole point of the model."""
+    off, on = built("tiering off"), built("tiering on")
+    assert off["cell"]["key"] == on["cell"]["key"]
+    assert off["rundef"]["fingerprint"] != on["rundef"]["fingerprint"]
+    assert off["rundef"]["binary"] == on["rundef"]["binary"]
+    assert off["rundef"]["host"] == on["rundef"]["host"]
+
+
+def test_an_identity_field_splits_a_cell():
+    """The same workload at io-threads 1 and at 9 is two cells, because io_threads is an identity field."""
+    one, nine = built("io-threads 1"), built("io-threads 9")
+    assert one["cell"]["key"] != nine["cell"]["key"]
+    assert one["cell"]["identity"]["workload"] == nine["cell"]["identity"]["workload"]
+
+
+def test_a_rundef_fingerprint_covers_the_cell_the_binary_the_host_and_the_inputs():
+    r = built("tiering off")
+    b2 = FIXTURE["binaries"]["b"]
+    h2 = FIXTURE["hosts"]["b"]
+    fp = r["rundef"]["fingerprint"]
+    assert len(fp) == 64
+    assert fp != model.fingerprint(
+        "other-cell", r["binary"], r["host"], r["rundef"]["inputs"]
+    )
+    assert fp != model.fingerprint(
+        r["cell"]["key"], b2, r["host"], r["rundef"]["inputs"]
+    )
+    assert fp != model.fingerprint(
+        r["cell"]["key"], r["binary"], h2, r["rundef"]["inputs"]
+    )
+    inputs = dict(r["rundef"]["inputs"], load_generator="memtier 2.1.0")
+    assert fp != model.fingerprint(r["cell"]["key"], r["binary"], r["host"], inputs)
+
+
+def test_a_number_too_large_to_spell_the_same_way_twice_is_refused():
+    with pytest.raises(ValueError):
+        model.key({"n": 1e16})
+    with pytest.raises(ValueError):
+        model.key({"n": float("inf")})
+
+
+# ---------- result ----------
+
+
+def test_a_result_pools_every_rep_of_the_rundef():
+    r = model.result(built("tiering off")["reps"])
+    assert (r["reps"], r["valid"], r["missing"]) == (3, 3, None)
+    assert r["metrics"]["server_ops"]["n"] == 3
+    assert r["metrics"]["server_ops"]["median"] == 1000000
+    assert r["metrics"]["server_ops"]["spread_pct"] == 2.0
+    assert r["data_sets"] == ["curated/xdk-amz"]
+
+
+def test_a_rep_that_failed_is_left_out_and_a_result_with_none_says_why():
+    reps = [
+        {"rep": 1, "ok": False, "why": "the server did not start", "server_ops": None},
+        {"rep": 2, "ok": True, "server_ops": 10.0},
+    ]
+    assert model.result(reps)["metrics"]["server_ops"]["n"] == 1
+    assert model.result(reps)["valid"] == 1
+    none = model.result([reps[0]])
+    assert none["metrics"] == {} and none["missing"] == "the server did not start"
+
+
+def test_a_metric_only_some_reps_measured_is_summarized_over_those():
+    reps = [
+        {"rep": 1, "ok": True, "server_ops": 10.0, "bytes_per_key": 80.0},
+        {"rep": 2, "ok": True, "server_ops": 12.0},
+    ]
+    got = model.result(reps)["metrics"]
+    assert got["server_ops"]["n"] == 2 and got["bytes_per_key"]["n"] == 1
+
+
+# ---------- comparison ----------
+
+
+def test_the_medians_rule_matches_the_lineage_rule_on_its_own_cases():
+    """The one rule, on the inputs the lineage tooling's own rule was run over. A cell whose A side's reps are
+    over 5% apart is "noisy" here, where the tooling widens the bar by that spread and reads the cell; the
+    change and the bar are the same either way, so those cases are checked against them all the same.
+    """
+    cases = json.loads((FIX / "cross-cell-cases.json").read_text(encoding="utf-8"))[
+        "cases"
+    ]
+    was = {
+        "better": "faster",
+        "worse": "slower",
+        "within bar": "tie",
+        "invalid": "missing",
+    }
+    for c in cases:
+        got, want = model.compare_values(c["a"], c["b"], rel_pct=2), c["want"]
+        assert got["pairs"] == want["reps"], c["name"]
+        if want["outcome"] == "invalid":
+            assert got["class"] == "missing", c["name"]
+            continue
+        noisy = want["bar_pct"] > 5  # the bar took an A side over 5% apart
+        assert got["class"] == ("noisy" if noisy else was[want["outcome"]]), c["name"]
+        for mine, theirs in (
+            ("change_pct", "delta_pct"),
+            ("bar_pct", "bar_pct"),
+            ("gap", "abs_bar"),
+        ):
+            assert abs(got[mine] - want[theirs]) < 1e-4, (c["name"], mine)
+
+
+def test_two_results_of_one_cell_compare_however_their_settings_differ():
+    """Tiering on against tiering off: two rundefs of one cell, read like any other two results."""
+    off, on = built("tiering off"), built("tiering on")
+    j = model.compare(off, on, "server_ops", operator=">", bar=(2, 5000), unit="ops/s")
+    assert j["status"] == "worse"
+    assert round(j["pct"], 1) == -30.0
+    assert j["na"] == 3 and j["nb"] == 3
+
+
+def test_a_metric_the_other_way_round_reads_the_other_way_round():
+    off, on = built("tiering off"), built("tiering on")
+    j = model.compare(off, on, "p50_ms", operator="<", bar=(2, 0.01), unit="ms")
+    assert j["status"] == "worse"  # latency rose
+    assert (
+        model.compare(on, off, "p50_ms", operator="<", bar=(2, 0.01), unit="ms")[
+            "status"
+        ]
+        == "better"
+    )
+
+
+def test_two_results_of_different_cells_are_not_comparable():
+    one, nine = built("io-threads 1"), built("io-threads 9")
+    j = model.compare(one, nine, "server_ops", unit="ops/s")
+    assert j["status"] == "not comparable" and j["pct"] is None
+    assert "different cell" in j["why"]
+
+
+def test_two_host_shapes_are_not_comparable():
+    a = built("tiering off")
+    b = dict(built("tiering off"), host=FIXTURE["hosts"]["b"])
+    j = model.compare(a, b, "server_ops", unit="ops/s")
+    assert j["status"] == "not comparable"
+    assert "host shape" in j["why"] and "r7g.2xlarge" in j["why"]
+
+
+def test_one_rep_a_side_is_invalid_and_a_missing_metric_too():
+    a = built("tiering off")
+    b = dict(a, reps=a["reps"][:1])
+    assert model.compare(a, b, "server_ops", unit="ops/s")["status"] == "invalid"
+    assert model.compare(a, a, "bytes_per_key", unit="B")["status"] == "invalid"
+
+
+def test_the_bar_comes_from_the_explorers_own_bars_and_the_operator_from_the_metrics():
+    metrics, bars = cells.load_metrics(), cells.load_bars()
+    assert (
+        metrics["server_ops"]["operator"] == ">"
+        and metrics["p50_ms"]["operator"] == "<"
+    )
+    off, on = built("tiering off"), built("tiering on")
+    rel, absolute, _ = bars["server_ops"]
+    j = model.compare(
+        off,
+        on,
+        "server_ops",
+        metrics["server_ops"]["operator"],
+        (rel, absolute),
+        metrics["server_ops"]["unit"],
+    )
+    # the bar is max(the bar's 2%, A's spread 2%, B's 2.8571% capped at twice A's)
+    assert j["medians"]["bar_pct"] == 2.8571
+    assert (
+        j["medians"]["gap"] == 5000
+    )  # 1% of A is 10,000, so the bar's own absolute part holds
+
+
+# ---------- the two halves agree ----------
+
+
+@node
+def test_js_hashes_a_cell_and_a_rundef_exactly_as_python_does():
+    spec = model.load_spec()
+    for name in ("tiering off", "tiering on", "io-threads 1", "io-threads 9"):
+        r = next(x for x in FIXTURE["results"] if x["name"] == name)
+        ident = js("identity", r["scenario"], r["sources"], spec)
+        assert ident == model.identity(r["scenario"], r["sources"]), name
+        got = js(
+            "makeRundef",
+            js("cellKey", r["scenario"], ident),
+            FIXTURE["binaries"][r["binary"]],
+            FIXTURE["hosts"][r["host"]],
+            r["inputs"],
+        )
+        assert got == built(name)["rundef"], name
+
+
+@node
+def test_js_hashes_the_same_values_python_does():
+    for value in (
+        {},
+        {"a": 1},
+        {"a": 1.5},
+        {"a": 1.0},
+        {"a": None},
+        {"a": True},
+        {"b": [1, "x", None]},
+        {"\u00e9": "\u00e9"},
+        {"a": {"b": {"c": 0.125}}},
+        {"z": 1, "a": 2},
+    ):
+        assert js("canonical", value) == model.canonical(value), value
+        assert js("modelKey", value) == model.key(value), value
+
+
+@node
+def test_js_reads_the_medians_rule_as_python_does():
+    cases = json.loads((FIX / "cross-cell-cases.json").read_text(encoding="utf-8"))[
+        "cases"
+    ]
+    for c in cases:
+        got = js("compareValues", c["a"], c["b"], {"relPct": 2})
+        mine = model.compare_values(c["a"], c["b"], rel_pct=2)
+        assert got["class"] == mine["class"], c["name"]
+        for k in ("pairs",):
+            assert got[k] == mine[k], (c["name"], k)
+        for k in ("change_pct", "bar_pct", "gap", "spread_pct", "b_spread_pct"):
+            if k in mine:
+                assert abs(got[k] - mine[k]) < 1e-9, (c["name"], k)
+
+
+@node
+def test_js_aggregates_and_compares_a_result_as_python_does():
+    off, on = built("tiering off"), built("tiering on")
+    for r in (off, on, built("io-threads 1")):
+        got, mine = js("modelResult", r["reps"]), model.result(r["reps"])
+        assert got["reps"] == mine["reps"] and got["valid"] == mine["valid"]
+        assert got["data_sets"] == mine["data_sets"]
+        assert set(got["metrics"]) == set(mine["metrics"])
+        for m, s in mine["metrics"].items():
+            for k, v in s.items():
+                assert (
+                    abs(got["metrics"][m][k] - v) < 1e-6
+                    if v is not None
+                    else got["metrics"][m][k] is None
+                )
+    sides = [
+        {"rundef": x["rundef"], "host": x["host"], "reps": x["reps"]} for x in (off, on)
+    ]
+    got = js(
+        "compareResults", sides[0], sides[1], "server_ops", ">", [2, 5000], "ops/s"
+    )
+    mine = model.compare(off, on, "server_ops", ">", (2, 5000), "ops/s")
+    assert got["status"] == mine["status"]
+    assert abs(got["pct"] - mine["pct"]) < 1e-9
+    assert got["why"] if "why" in got else True

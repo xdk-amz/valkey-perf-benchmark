@@ -1,0 +1,143 @@
+{
+ "note": "Four results in the new model, as the results repository holds them: the shared binary and host blobs, then one result per rundef. zipf80-v128 ran with tiering off and with tiering on -- one cell, two rundefs, because ext-storage-enabled is not an identity field. GET-d16-p1-c1600 ran at io-threads 1 and at 9 -- two cells, because io_threads is one. The host blob hosts/b is the same machine facts under another instance type, which makes a comparison against it not comparable.",
+ "binaries": {
+  "a": {
+   "repo": "valkey-io/valkey",
+   "ref": "unstable",
+   "sha": "1111111111111111111111111111111111111111",
+   "version": "8.2.0",
+   "time": "2026-11-30T12:00:00+00:00",
+   "source_date_epoch": 1796000000,
+   "settings": {"allocator": "jemalloc-5.3.0", "bits": "64"},
+   "args": ["BUILD_TLS=yes"],
+   "binary_sha256": "aa11bb22cc33dd44ee55ff6600778899aabbccddeeff00112233445566778899"
+  },
+  "b": {
+   "repo": "valkey-io/valkey",
+   "ref": "unstable",
+   "sha": "2222222222222222222222222222222222222222",
+   "version": "8.2.0",
+   "time": "2026-12-01T12:00:00+00:00",
+   "source_date_epoch": 1796086400,
+   "settings": {"allocator": "jemalloc-5.3.0", "bits": "64"},
+   "args": ["BUILD_TLS=yes"],
+   "binary_sha256": "bb11bb22cc33dd44ee55ff6600778899aabbccddeeff00112233445566778899"
+  }
+ },
+ "hosts": {
+  "a": {
+   "server": {"instance_type": "c8g.metal-24xl", "arch": "aarch64", "os": "Amazon Linux 2023", "kernel": "6.1.0"},
+   "client": {"instance_type": "c8g.metal-24xl", "arch": "aarch64", "os": "Amazon Linux 2023", "kernel": "6.1.0"}
+  },
+  "b": {
+   "server": {"instance_type": "r7g.2xlarge", "arch": "aarch64", "os": "Amazon Linux 2023", "kernel": "6.1.0"},
+   "client": {"instance_type": "r7g.2xlarge", "arch": "aarch64", "os": "Amazon Linux 2023", "kernel": "6.1.0"}
+  }
+ },
+ "results": [
+  {
+   "name": "tiering off",
+   "scenario": "mixed-rw",
+   "sources": {
+    "cell": {"workload": "zipf80-v128", "pipeline": 1, "clients": 200, "keyspace": 6378837,
+             "shape": {"type": "string", "size": 128, "size_unit": "B"}, "mix": "none"},
+    "config": {"datatype": "string", "read_pct": 80, "access_pattern": "zipfian", "keysize": 100},
+    "setup": {"io_threads": 1},
+    "server_config": {"maxmemory": "1072693248"}
+   },
+   "binary": "a",
+   "host": "a",
+   "inputs": {
+    "server_config": {"maxmemory": "1072693248"},
+    "setup": {"pinning": "server CPUs 1-8, client CPUs 16-95", "cores": 8},
+    "config": "b1f1d4a7c0c1",
+    "load_generator": "valkey-benchmark 8.2.0",
+    "network_path": "network, separate hosts",
+    "harness": "3333333333333333333333333333333333333333"
+   },
+   "reps": [
+    {"rep": 1, "t": "2026-12-01T10:00:00+00:00", "ok": true, "data_set": "curated/xdk-amz", "server_ops": 1000000, "p50_ms": 0.2},
+    {"rep": 2, "t": "2026-12-01T10:05:00+00:00", "ok": true, "data_set": "curated/xdk-amz", "server_ops": 1010000, "p50_ms": 0.2},
+    {"rep": 3, "t": "2026-12-01T10:10:00+00:00", "ok": true, "data_set": "curated/xdk-amz", "server_ops": 990000, "p50_ms": 0.21}
+   ]
+  },
+  {
+   "name": "tiering on",
+   "scenario": "mixed-rw",
+   "sources": {
+    "cell": {"workload": "zipf80-v128", "pipeline": 1, "clients": 200, "keyspace": 6378837,
+             "shape": {"type": "string", "size": 128, "size_unit": "B"}, "mix": "none"},
+    "config": {"datatype": "string", "read_pct": 80, "access_pattern": "zipfian", "keysize": 100},
+    "setup": {"io_threads": 1},
+    "server_config": {"maxmemory": "1072693248", "ext-storage-enabled": "yes",
+                      "ext-storage-engine": "flashcache"}
+   },
+   "binary": "a",
+   "host": "a",
+   "inputs": {
+    "server_config": {"maxmemory": "1072693248", "ext-storage-enabled": "yes",
+                      "ext-storage-engine": "flashcache"},
+    "setup": {"pinning": "server CPUs 1-8, client CPUs 16-95", "cores": 8},
+    "config": "b1f1d4a7c0c1",
+    "load_generator": "valkey-benchmark 8.2.0",
+    "network_path": "network, separate hosts",
+    "harness": "3333333333333333333333333333333333333333"
+   },
+   "reps": [
+    {"rep": 1, "t": "2026-12-01T11:00:00+00:00", "ok": true, "data_set": "curated/xdk-amz", "server_ops": 700000, "p50_ms": 0.3},
+    {"rep": 2, "t": "2026-12-01T11:05:00+00:00", "ok": true, "data_set": "curated/xdk-amz", "server_ops": 710000, "p50_ms": 0.3},
+    {"rep": 3, "t": "2026-12-01T11:10:00+00:00", "ok": true, "data_set": "curated/xdk-amz", "server_ops": 690000, "p50_ms": 0.31}
+   ]
+  },
+  {
+   "name": "io-threads 1",
+   "scenario": "continuous",
+   "sources": {
+    "cell": {"workload": "GET-d16-p1-c1600", "command": "get", "pipeline": 1, "clients": 1600,
+             "keyspace": null, "shape": {"type": "string", "size": 16, "size_unit": "B"}, "mix": "none"},
+    "config": {},
+    "setup": {"io_threads": 1},
+    "server_config": {}
+   },
+   "binary": "a",
+   "host": "a",
+   "inputs": {
+    "server_config": {},
+    "setup": {"pinning": null, "cores": 96},
+    "config": "cc11dd22ee33",
+    "load_generator": "valkey-benchmark 8.2.0",
+    "network_path": "network, separate hosts",
+    "harness": "3333333333333333333333333333333333333333"
+   },
+   "reps": [
+    {"rep": 1, "t": "2026-12-02T10:00:00+00:00", "ok": true, "data_set": "official-ci", "server_ops": 500000},
+    {"rep": 2, "t": "2026-12-02T10:05:00+00:00", "ok": true, "data_set": "official-ci", "server_ops": 505000}
+   ]
+  },
+  {
+   "name": "io-threads 9",
+   "scenario": "continuous",
+   "sources": {
+    "cell": {"workload": "GET-d16-p1-c1600", "command": "get", "pipeline": 1, "clients": 1600,
+             "keyspace": null, "shape": {"type": "string", "size": 16, "size_unit": "B"}, "mix": "none"},
+    "config": {},
+    "setup": {"io_threads": 9},
+    "server_config": {}
+   },
+   "binary": "a",
+   "host": "a",
+   "inputs": {
+    "server_config": {},
+    "setup": {"pinning": null, "cores": 96},
+    "config": "cc11dd22ee33",
+    "load_generator": "valkey-benchmark 8.2.0",
+    "network_path": "network, separate hosts",
+    "harness": "3333333333333333333333333333333333333333"
+   },
+   "reps": [
+    {"rep": 1, "t": "2026-12-02T12:00:00+00:00", "ok": true, "data_set": "official-ci", "server_ops": 1400000},
+    {"rep": 2, "t": "2026-12-02T12:05:00+00:00", "ok": true, "data_set": "official-ci", "server_ops": 1420000}
+   ]
+  }
+ ]
+}
