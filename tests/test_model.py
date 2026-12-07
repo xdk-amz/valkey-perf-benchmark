@@ -353,3 +353,16 @@ def test_js_aggregates_and_compares_a_result_as_python_does():
     assert got["status"] == mine["status"]
     assert abs(got["pct"] - mine["pct"]) < 1e-9
     assert got["why"] if "why" in got else True
+
+
+def test_reps_that_all_read_the_same_pool_to_no_variation():
+    """A stored summary is checked by recomputing it, so it must not depend on how the interpreter adds
+    floats: CPython 3.12 made the builtin `sum` compensate, which moves the mean, and squaring a mean's
+    rounding residue turned twelve identical readings into a cv of 2e-16 under 3.9 and 0.0 under 3.12.
+    """
+    s = model._stats([1.04] * 12)
+    assert s["cv"] == 0.0 and s["spread_pct"] == 0.0
+    assert s["median"] == s["min"] == s["max"] == 1.04
+    # the summation is the one web/model.js does, not the builtin's
+    vs = [1e16, 1.0, -1e16]
+    assert model._total(vs) == 0.0

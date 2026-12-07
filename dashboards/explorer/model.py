@@ -225,16 +225,34 @@ def spread(values: List[float]) -> float:
     return (max(values) - min(values)) / m if m else 0.0
 
 
+def _total(values: Iterable[float]) -> float:
+    """Every value added left to right, which is what `web/model.js` does and what a stored summary was
+    computed with. The builtin `sum` is not this: CPython 3.12 added compensated summation to it, which gives
+    a different mean, so a file written under one version read as pooling wrongly under the other.
+    """
+    t = 0.0
+    for v in values:
+        t += v
+    return t
+
+
 def _stats(values: List[float]) -> Dict[str, Any]:
     m = median(values)
-    mean = sum(values) / len(values)
-    var = sum((v - mean) ** 2 for v in values) / len(values)
+    lo, hi = min(values), max(values)
+    mean = _total(values) / len(values)
+    # reps that all read the same are not 1e-16 apart: a mean carries a rounding residue, and squaring it
+    # turns no variation into a cv of 2e-16, which is neither true nor the same on every version
+    var = (
+        0.0
+        if lo == hi
+        else _total((v - mean) * (v - mean) for v in values) / len(values)
+    )
     cv = math.sqrt(var) / mean if len(values) > 1 and mean else None
     return {
         "n": len(values),
         "median": _num(m),
-        "min": _num(min(values)),
-        "max": _num(max(values)),
+        "min": _num(lo),
+        "max": _num(hi),
         "cv": _num(cv),
         "spread_pct": _num(spread(values) * 100),
     }

@@ -175,11 +175,14 @@ function repSpread(values) {
 }
 function modelStats(values) {
   const m = modelMedian(values);
+  const lo = Math.min(...values), hi = Math.max(...values);
   const mean = values.reduce((a, b) => a + b, 0) / values.length;
-  const varr = values.reduce((a, b) => a + (b - mean) ** 2, 0) / values.length;
+  // reps that all read the same are not 1e-16 apart: a mean carries a rounding residue, and squaring it turns
+  // no variation into a cv of 2e-16, which is neither true nor what model.py stores
+  const varr = lo === hi ? 0 : values.reduce((a, b) => a + (b - mean) * (b - mean), 0) / values.length;
   const cv = values.length > 1 && mean ? Math.sqrt(varr) / mean : null;
-  return { n: values.length, median: modelNum(m), min: modelNum(Math.min(...values)),
-    max: modelNum(Math.max(...values)), cv: modelNum(cv), spread_pct: modelNum(repSpread(values) * 100) };
+  return { n: values.length, median: modelNum(m), min: modelNum(lo),
+    max: modelNum(hi), cv: modelNum(cv), spread_pct: modelNum(repSpread(values) * 100) };
 }
 // Every rep of one rundef, pooled: per metric the pooled stats over the reps that measured it. Nothing here
 // splits the reps: a rerun's reps join the ones they re-measured, and the data set each rep was published in
