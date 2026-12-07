@@ -76,7 +76,7 @@ valkey-perf-benchmark/
 │       └── pr-benchmark-template.yml # Reusable PR-triggered benchmark template
 ├── scenarios/                # A benchmark as a runner and its configs: scenarios/<scenario>/run.py
 │   ├── lib.py                       # Loads configs and sets, compiles them into run configs
-│   ├── commands/                    # One valkey-benchmark test at a time (default, arm, tag-arm, cluster-tls)
+│   ├── commands/                    # One valkey-benchmark test at a time (default, arm, tag-arm, cluster-tls, intern-unset, intern-off, intern-on, intern set)
 │   └── read-write/                  # Writes and reads over one keyspace, in turn or mixed (sampler-smoke, tiering-mixed-4m, tiering-value-sizes, tiering set)
 ├── configs/                  # Run-config files, run with --config
 │   ├── set-commands.json                # Set command matrix (see Set command scenarios)

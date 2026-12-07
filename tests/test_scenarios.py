@@ -338,7 +338,10 @@ class TestCellsCommand:
     def test_list_prints_every_config_and_set(self, capsys):
         assert lib.main(["list"]) == 0
         out = capsys.readouterr().out.splitlines()
-        assert out[0] == "commands: arm cluster-tls default tag-arm"
+        assert out[0] == (
+            "commands: arm cluster-tls default intern-off intern-on intern-unset "
+            "tag-arm sets: intern"
+        )
         assert out[1].endswith("sets: tiering")
 
 
