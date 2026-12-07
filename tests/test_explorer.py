@@ -112,9 +112,9 @@ def test_the_cells_index_lists_a_cell_per_identity_with_its_rundefs(tmp_path):
     assert dict(zip(got["keys"], got["all"])) == {
         cell["tiering off"]: [
             "mixed-rw",
-            "zipf80-v128 · data type string · data size 128 B · key size 100 B"
-            " · pipeline 1 · clients 200 · keyspace 6378837 · io-threads 1"
-            " · read and write mix 80% reads · access pattern zipfian · ttl mix none",
+            "zipf80-v128 · data size 128 B · key size 100 B · keyspace 6378837"
+            " · pipeline 1 · clients 200 · read and write mix 80% reads"
+            " · access pattern zipfian · ttl mix none · io-threads 1",
             4,
         ],
         cell["io-threads 1"]: [

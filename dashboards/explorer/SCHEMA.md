@@ -256,8 +256,8 @@ things a rundef is, and nothing else. Two readings land on one result exactly wh
 a rerun of the same cell on the same build and host with the same inputs joins the result that is
 already there, and a change to any declared input is a second rundef in the same cell.
 
-What the fingerprint does **not** hold: the data set, the time, the order the reps ran in, the sitting
-they ran in, the key names the config declares, and the `reproduce` line. Those are facts about a
+What the fingerprint does **not** hold: the data set, the time, the order the reps ran in, the key
+names the config declares, and the `reproduce` line. Those are facts about a
 publish or a rep, not about what was measured.
 
 `model.key` hashes with keys sorted, no whitespace, UTF-8 and a float as its shortest decimal, so

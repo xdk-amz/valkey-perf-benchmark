@@ -7,7 +7,6 @@ matrix_runner.py), one invocation per compiled scenario, so each config's scenar
 """
 
 import copy
-import importlib.util
 import json
 import subprocess
 import sys
@@ -932,87 +931,6 @@ def session_doc(name, maxmemory, session="2026-12-01T21:00:00+00:00"):
         session=session,
     )
     return doc
-
-
-def regroup_module():
-    """scripts/regroup_runs.py as a module."""
-    path = Path(__file__).resolve().parent.parent / "scripts" / "regroup_runs.py"
-    spec = importlib.util.spec_from_file_location("regroup_runs", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def published(data: Path, docs):
-    """The docs written where a results repo keeps them, data/<data set>/<run id>.json with their series."""
-    mod = regroup_module()
-    for d in docs:
-        folder = data / schema.data_set_dir(d["run"]["data_set"])
-        folder.mkdir(parents=True, exist_ok=True)
-        mod.write(d, folder / f"{d['run']['id']}.json", True)
-    return data
-
-
-def session_ids_module():
-    """scripts/set_session_ids.py as a module."""
-    path = Path(__file__).resolve().parent.parent / "scripts" / "set_session_ids.py"
-    spec = importlib.util.spec_from_file_location("set_session_ids", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-GATE_SET = "lineage-superset-main-v2-faa60ac72-certify-2026-12-02"
-SCREEN_SET = "lineage-superset-main-v2-001-xadd-screen-2026-12-03"
-
-
-def published_in(doc, data_set, run_id, session):
-    """A copy of a run published under a data set, made in a session that started then."""
-    d = copy.deepcopy(doc)
-    d["run"].update(data_set=data_set, id=run_id, session=session)
-    d["run"].pop("session_id", None)
-    return schema.finish(d)
-
-
-def convert_module(data_dir):
-    """scripts/convert_runs.py as a module. Its command line runs on import, so it is given an empty data
-    directory to convert."""
-    path = Path(__file__).resolve().parent.parent / "scripts" / "convert_runs.py"
-    argv = sys.argv
-    sys.argv = ["convert_runs.py", str(path.parent.parent), str(data_dir)]
-    try:
-        spec = importlib.util.spec_from_file_location("convert_runs", path)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-    finally:
-        sys.argv = argv
-
-
-def old_format(doc):
-    """A run file as it was written before runs were grouped: its one config in harness, no scenario or session,
-    and no config, keyspace or settings of its own on a cell."""
-    d = copy.deepcopy(doc)
-    r = d["run"]
-    (entry,) = r.pop("configs").values()
-    r["harness"] = dict(
-        r["harness"], config=entry["path"], config_inline=entry["inline"]
-    )
-    for k in ("scenario", "session"):
-        r.pop(k)
-    for c in d["cells"]:
-        for k in ("config", "keyspace", "server_config"):
-            c.pop(k, None)
-    return d
-
-
-def fix_module():
-    """scripts/fix_build_identity.py as a module."""
-    path = Path(__file__).resolve().parent.parent / "scripts" / "fix_build_identity.py"
-    spec = importlib.util.spec_from_file_location("fix_build_identity", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def test_check_rejects_host_identifier_keys():

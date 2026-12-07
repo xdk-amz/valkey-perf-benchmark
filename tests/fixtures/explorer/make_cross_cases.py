@@ -2,7 +2,7 @@
 
 Write tests/fixtures/explorer/cross-cell-cases.json: inputs and the lineage tooling's own results for its
 cross-session rule, so the explorer's port is tested against the rule it ports. Each case is one cell: the
-reference build's reps (A, the stored baseline) and the node's (B), each measured in a sitting of its own.
+reference build's reps (A, the stored baseline) and the node's (B), each measured on its own.
 """
 
 import importlib

@@ -186,9 +186,9 @@ group's load and every scenario after it, so each scenario sees the state the
 whole config gives it. Within a group the builds run in the matrix runner's
 order: every build once per rep (`--runs` reps, rep k starting with build k mod
 n). Every slot is one run of one build on a fresh server, with the
-reload and warm-up its scenarios set. Each build keeps one run file in
-`<results-dir>/<sha>/vpb-runs/`, with the label as its ref; the builds of one
-rotation share a pair id. `<results-dir>/order.json` lists every
+reload and warm-up its scenarios set. Each build writes its readings as results
+in `<results-dir>/<sha>/vpb-results/`, one folder per rundef, with the label as
+its ref. `<results-dir>/order.json` lists every
 invocation (attempt, kind from `--kind screen|certify|recheck|other`, order,
 reps, builds, groups and scenarios), every build and every slot, and
 the kind, slot and rep are on every metrics row, per-second sample and post
@@ -523,12 +523,12 @@ results/
 └── <commit-id>/
     ├── logs.txt                         # Benchmark logs
     ├── metrics.json                     # Performance metrics in JSON format
-    ├── vpb-runs/<run id>.json           # The same runs as vpb-result run files, for the explorer
+    ├── vpb-results/<rundef>/result.json # The same readings as vpb-result/2 results, for the explorer
     └── valkey_log_cluster_disabled.log  # Valkey server logs
 ```
 
-`vpb-runs/` holds one file per run (one build on one setup with one config),
-each cell with every rep, and the same facts for every scenario: the build
+`vpb-results/` holds one folder per rundef, each with every rep of it, and the
+same facts for every scenario: the build
 (version, settings, make arguments, binary sha256), the server's settings, and
 the server's and client's host (instance type, CPU, memory, NIC,
 virtualization, OS, kernel and its settings), read at run time (see
@@ -543,7 +543,7 @@ from a `build-info.json` beside it (`{"repo": "<owner>/<name>", "ref":
 run whose build has neither is not written
 (`dashboards/explorer/README.md`).
 `python -m dashboards.explorer build results/ --out site/` turns any
-results directory into the static Single run and Compare views.
+results directory into the static Cells, Cell, Result and Compare views.
 
 Sample metrics.json
 
@@ -638,8 +638,9 @@ The project includes a complete AWS infrastructure for visualizing benchmark res
 
 See `dashboards/README.md` for complete deployment guide and architecture details.
 
-`dashboards/explorer` builds static views (Single run, Compare) from the
-run files the runs write in `vpb-runs/`; see `dashboards/explorer/README.md`.
+`dashboards/explorer` builds static views (Cells, Cell, Result, Compare, Over
+commits, Overlay) from the results the runs write in `vpb-results/`; see
+`dashboards/explorer/README.md`.
 
 ## Utilities
 

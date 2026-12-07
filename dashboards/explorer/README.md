@@ -1,7 +1,8 @@
 # Explorer
 
-Static views of VPB results: Single run, Compare and History (`TEMPLATES.md`), built
-from `vpb-result/2` results (`SCHEMA.md`), one folder per rundef. The site is
+Static views of VPB results: Cells, Cell, Result, Compare, Over commits and
+Overlay (`TEMPLATES.md`), built from `vpb-result/2` results (`SCHEMA.md`), one
+folder per rundef. The site is
 plain HTML, CSS and JS with no library; the selection is in the URL.
 
 Every VPB run writes its results beside its `metrics.json`: `benchmark.py`
@@ -18,7 +19,6 @@ both runners:
 | `--server-instance-type` | the type of a server on another host when it cannot be read there (`benchmark.py`) |
 | `--repository` | the builds' `owner/name`, used only when neither the build's own checkout nor a `build-info.json` beside its binary can say (below) |
 | `--server-facts` | a server-facts file for a server on a host the client cannot ssh to: its entry for the commit gives the server's host facts, CPUs, binary sha256 and make arguments (`benchmark.py`) |
-| `--pair-id` | the pair id of the invocation's reps, the same for every build run back to back on one host pair (`benchmark.py`; with `--runs N` the reps get `<id>.<rep>`; `matrix_runner.py` pairs the reps of a rotation itself) |
 
 A build names the repository and branch it came from itself: the writer reads
 them in the build's own checkout, the tree the binary sits in (`--build
@@ -105,91 +105,59 @@ The selection is in the URL, so a page opens where a link says:
 
 | Link | Opens |
 |---|---|
-| `index.html#s=<scenario>&run=<run id>&m=tps` | one run in Single run |
-| `compare.html#a=<repo>@<sha>&af=<scenario>&b=<repo>@<sha>&bf=<scenario>` | build B against build A, every run file of each |
-| `compare.html#a=<run id>&b=<run id>&m=tps` | the same comparison of the builds those runs are of; the page says the link named a run |
-| `compare.html#a=<repo>@<sha>&af=<scenario>&ad=<data set>&b=...&bd=<data set>` | the same, the data set read and ignored; the page says so |
-| `history.html#b=<repo>:<ref>&s=<scenario>` | a branch over commits; `<repo>:*releases` for a repo's releases |
-| `cells.html#c=<run id>/<cell id>` | cells over time, one `c` per cell |
-| `scenarios.html#repo=<repo>&branch=<ref>&s=<scenario>&run=<run id>&f.<dimension>=<value>` | the cells of a scenario that take the ticked values, over time; one `f.<dimension>` per value ticked, such as `f.tiering=On&f.data-size=512 B` |
+| `index.html#s=<scenario>&f.<field>=<value>&binary=<key>&host=<key>&q=<text>&m=tps` | the Cells index, filtered by scenario, by any identity field, by binary or host, and by a search |
+| `cell.html#c=<cell key>&m=tps` | one cell: its identity, and its rundefs side by side with what differs between them |
+| `result.html#r=<rundef fingerprint>&m=tps&off=<series>&hide=<series>` | one result: the pooled median per metric with its reps behind it, and the reps' per-second series |
+| `compare.html#a=<rundef fingerprint>&b=<rundef fingerprint>&m=tps&rel=<%>&abs=<n>` | two results of one cell, metric by metric |
+| `commits.html#c=<cell key>&m=tps` | one cell over the binaries' commit times, a line per rundef |
+| `overlay.html#r=<fingerprint>&r=<fingerprint>&off=&hide=` | several results' per-second series on one set of charts |
 
-`m` is `tps`, `p50`, `p99` or `mem`, and Compare also takes `rel` and `abs` for the bar.
+`m` is `tps`, `p50`, `p99` or `mem`, and Compare also takes `rel` and `abs` for
+the bar.
 
-### A Compare side is a build
+### A Compare side is a result
 
-A side of Compare is a build, never a run: the picker holds one entry per
-build, and that entry is every run file of the commit in the scenario,
-whichever data set, screen, certification or shard each run came from.
+A side of Compare is one result: every rep of one rundef, pooled. A rundef is a
+cell, a binary and a host with the declared non-identity inputs, so two results
+of one cell differ in the binary, the host or a setting off the cell's identity
+-- which is what makes tiering on against tiering off read like any other two
+results.
 
-A comparison is **data, not a judgement**: no cell passes or fails here, and
-which run or session a reading came from decides nothing. A cell's result on a
-side is **every valid rep of it that build made**, pooled across all of its run
-files, and the median and the spread are over all of them: a rerun adds its
-reps to the ones it was made to re-measure instead of replacing them, so a cell
-noisy in a screen and steady in its rerun reads over both. Nothing splits a
-result by date, data set, session or run file -- only the host shape does, which
-splits the comparison itself. A cell's benchmark set counts it once, however
-many runs read it, and its cell view names every run file the reps came from.
+A comparison is **data, not a judgement**: no cell passes or fails here. A
+side's reading is every valid rep of its rundef, pooled, whenever and in
+whichever data set each rep was measured: a rerun's reps join the ones they were
+made to re-measure instead of replacing them, so a rundef read in a screen and
+again in its certification reads over both. Nothing splits a result -- not the
+date, the data set or the file a rep arrived in.
 
-**Comparable, or not.** Two readings are comparable when they are of the same
-scenario, the same config fields and the same host shape. A cell whose two
-readings differ in any of them reads `Not comparable` and shows no change, with
-the field that differs and both values named:
-`not comparable: different host shape r7gd.4xlarge vs c8g.metal-24xl`, or the
-first config key that differs. Cells both sides read but never on one host
-shape are listed under **Not comparable** below the comparison.
+**Comparable, or not.** Two results are comparable when they are of the same
+cell and were measured on the same host shape (the server's and the client's
+`instance_type`). Anything else reads `Not comparable` and shows no change,
+with what differs named: `not comparable: different host shape r7gd.4xlarge vs
+c8g.metal-24xl`, or the two cells.
 
-**One rule reads every comparable cell**, the medians rule, which is the
-lineage tooling's own, ported here so the two read a cell alike: each side's
-median over its pooled reps, the bar `max(the bar's %, A's pooled rep spread,
-B's capped at twice A's)` where a rep spread is `(max - min) / median`, and the
-change must also pass the absolute part (throughput:
-`min(5,000 ops/s, 1% of A)`, else the bar's own absolute part in the metric's
-unit). A cell whose A side's own pooled reps are more than 5% apart is `Noisy`:
-too unsteady to read a change against, and that spread and nothing else makes a
-cell noisy. Two reps a side are enough; a side with fewer has no spread to
-read, so the cell is `Invalid`, which is now only that -- a missing side or a
-side with no readable value. The words are `Better`, `Worse`, `Within bar`,
-`Noisy`, `Not comparable` and `Invalid`, and which way is better is the
-metric's own (`operator` in metrics.json).
+**One rule reads a comparison**, the medians rule, which is the lineage
+tooling's own, in `model.py` and `model.js` so Python and the pages read a cell
+alike: each side's median over its pooled reps, the bar `max(the bar's %, A's
+rep spread, B's capped at twice A's)` where a rep spread is
+`(max - min) / median`, and the change must also pass the absolute part
+(throughput: `min(5,000 ops/s, 1% of A)`, else the bar's own absolute part in
+the metric's unit). A change exactly on the bar is inside it. A comparison
+whose A side's own pooled reps are more than 5% apart is `Noisy`: too unsteady
+to read a change against, and that spread and nothing else makes one noisy.
+Two reps a side are enough; a side with fewer, or a metric measured on neither
+side, is `Invalid`. The words are `Better`, `Worse`, `Within bar`, `Noisy`,
+`Not comparable` and `Invalid`, and which way is better is the metric's own
+(`operator` in `metrics.json`).
 
 Where the explorer and the lineage tooling still differ: a rep counts here when
 it did not fail and carries a value of the metric being read, where the tooling
 counts a rep by its status and its throughput reading for every metric; a
 metric that is not throughput takes the explorer's absolute bar in the metric's
 unit, where the tooling has none unless a lineage gives it one; and the tooling
-splits a cell by the server boot it was measured in, which run files do not
-record. The spread, the bar, which side's spread makes a cell noisy and the 5%
-it is read against are the same in both.
-
-A comparison is grouped by host shape: the server's and the client's
-`instance_type`. A build whose runs span two shapes gives one comparison per
-shape both sides ran on, titled `on c8g.metal-24xl` (with `client <type>` after
-it when another shape in view has the same server type), and a shape only one
-side ran on is named under the header. Nothing else groups a comparison -- not
-the date, the data set or the run -- and within a shape only the knobs the
-benchmark set (io-threads, cores, pinning, the server config, the load
-generator) keep two readings of one cell on rows of their own; which machine of
-that shape a run landed on does not, so the shards of one sharded run are one
-reading of their cells.
-
-The header reads `71 of 94 cells compared`: M is **the node's benchmark set**
-and N the cells of it the page read on both sides and read a change for
-(`Better`, `Worse`, `Within bar` or `Noisy`; not `Not comparable`, not
-`Invalid`). The node is the B side, the build being judged; where the two
-sides' sets differ, B's is the one counted, and in a shape B has no run of,
-A's. A run file declares no planned set, so a build's set is read from the data
-set it was **first measured in** -- its screen or its certification -- and the
-note under the header says which data set that is. A build measured again later
-as another node's stored baseline reads cells outside its own set: those are
-compared all the same, and the note says how many. The set is counted in cells,
-not in the rows the page draws, so a cell the other side holds a config and its
-variants of is one cell of the set and several rows of the totals; the note
-says so when the two differ. With several shapes each comparison repeats its
-own count under its title.
-
-`run.session_id` stays in the run files and in the writer as provenance, and
-`scripts/set_session_ids.py` still fills it in; Compare does not read it.
+splits a cell by the server boot it was measured in, which the published data
+does not record. The spread, the bar, which side's spread makes a comparison
+noisy and the 5% it is read against are the same in both.
 
 ## Publishing
 
