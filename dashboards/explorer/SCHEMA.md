@@ -58,7 +58,7 @@ the data set a rep was published in is a field on the rep.
 | Field | Meaning |
 |---|---|
 | `scenario` | The scenario the reading ran, as the results name it (`continuous`, `mixed-rw`, `set commands`, `perf matrix`, ...). It picks the identity list. |
-| `identity` | Every identity field the scenario declares, in the spec's order, each the value the reading had or null. A converted scenario may carry fewer: a field its published data records for some but not all of its cells is dropped, because a null there says the file did not record it. |
+| `identity` | Every identity field the scenario declares, in the spec's order, each the value the reading had. No field is left out and none is null: a field a run file did not write down is filled from what the reading ran, and one nothing determines reads `"unrecorded"` (below). |
 | `key` | 12 hex of the sha256 of the canonical JSON of `{"scenario", "identity"}`. Two readings are of one cell exactly when these two fields agree. |
 | `label` | The identity in words, for a list. Derived (`store.label`), never read back. |
 
@@ -68,6 +68,23 @@ and `read-write` are the ones the scenario runners declare in
 [valkey-perf-benchmark#109](https://github.com/valkey-io/valkey-perf-benchmark/pull/109) (`a72ab677`,
 `scenarios/<scenario>/run.py` `IDENTITY`); `perf matrix` and `set commands` are the fork's own, and a
 scenario with no list of its own takes the `default` row.
+
+### A field the reading did not record
+
+An identity field is part of a cell whether the run file wrote it down or not; a null there would say
+the reading ran with no keyspace, which is never true, and it would split one rundef's reps across
+two cells. So a reading with a null is filled, in this order (`derive.py`):
+
+| From | Source it records |
+|---|---|
+| the run's own scenario config: the `inline` config the file carries, or the config file the run named, at the VPB commit the run recorded (`run.harness.sha`), followed through its `extends` chain | `config@<sha>` |
+| the runner's default at that commit: the abstract base config an `extends` chain ends at, or what the load generator does when the config names no flag (no `--zipfian` is a uniform key choice) | `default@<sha>` |
+| nothing determines it | `unrecorded`, which is also the value in `identity` |
+
+`derived` on the result names each field that was filled and its source,
+`{"keyspace": "config@b9c84839..."}`. It is absent on a result whose readings recorded every field. A
+filled value equal to a recorded one is the same identity, so the reps of one rundef are still one
+result; a merge of two writes keeps the union of what each filled.
 
 `workload` is the cell id the harness gave the workload, with the scenario's non-identity markers
 stripped: `mixed-rw`'s trailing `-tiering`, and `perf matrix`'s swept `-p<n>` and `-iot<n>` segments.
@@ -101,6 +118,7 @@ result that ran on it references it: written into each result instead, the binar
 | `key_names` | The key names the scenario config writes itself, `{"prefixes": [...], "index_digits": n}` or null (`keynames.py`). The identifier scan reads it back. |
 | `sampling` | The per-second sampling of a result whose reps carry series: the `sources` it read and the `cpu` its thread took. Absent on a result that was not sampled. |
 | `series_file` | `series.json`, the file beside this one holding the series of the reps marked `series: true`. Absent when no rep has series. |
+| `derived` | Each identity field the readings did not record, and where its value was filled from (`config@<sha>`, `default@<sha>` or `unrecorded`). Absent when every field was recorded. |
 
 A rep is:
 
@@ -311,8 +329,9 @@ with the index and every result inlined, for a viewer that serves one file with 
 `check <layout root>` reads a whole layout and reports:
 
 - every result file is `vpb-result/2` with exactly its own fields, and sits at `<its rundef fingerprint>/result.json`;
-- its cell's identity holds only fields its scenario declares, in the spec's order, and its key is the
-  key of its scenario and identity;
+- its cell's identity holds every field its scenario declares and no other, in the spec's order, and
+  its key is the key of its scenario and identity; its `derived`, when it is there, names fields of
+  that identity and agrees with it on which of them are `unrecorded`;
 - its rundef's fingerprint is the fingerprint of its cell, its binary, its host and its inputs, and its
   inputs hold only declared inputs;
 - its reps are numbered 1..n, each with `rep`, `t` and `ok`, `why` set exactly when `ok` is false, a

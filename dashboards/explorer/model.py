@@ -34,6 +34,9 @@ NOISY_PCT = 5
 # the absolute part of a throughput bar: the lower of ABS_OPS ops/s and this share of A
 ABS_REL = 0.01
 ABS_OPS = 5000
+# the value of an identity field nothing the run recorded determines (derive.py). It is a value like any
+# other, so those reps are a cell of their own and never silently join a cell that knows what it ran.
+UNRECORDED = "unrecorded"
 # reps carry these; everything else on a rep is a metric value
 REP_KEYS = ("rep", "t", "ok", "why", "data_set", "series", "series_match")
 # shortcut: a float is hashed as its shortest decimal, which Python and JS spell alike only below 1e16; a
@@ -100,7 +103,8 @@ def fields_for(scenario: str, spec: Dict[str, Any] = None) -> List[str]:
     return list((rows.get(scenario) or rows["default"])["fields"])
 
 
-def _at(src: Any, path: str) -> Any:
+def at(src: Any, path: str) -> Any:
+    """The value a dotted path names in a source, or None."""
     v = src
     for k in path.split("."):
         if not isinstance(v, dict):
@@ -132,7 +136,7 @@ def identity(
         v = None
         for p in paths[f]:
             name, _, rest = p.partition(".")
-            v = _at(sources.get(name), rest)
+            v = at(sources.get(name), rest)
             if v is not None:
                 break
         out[f] = v

@@ -11,7 +11,7 @@ same benchmark land on the same cell key and the same rundef fingerprint.
 import re
 from typing import Any, Dict, List, Optional
 
-from . import model, store
+from . import derive, model, store
 
 # A scenario's non-identity markers in a cell id: they name server settings, not the workload, so the cell id
 # with one stripped is the workload both readings share (mixed-rw: the data tiering variant of a workload).
@@ -126,29 +126,42 @@ def result(
     reproduce: Optional[str] = None,
     key_names: Optional[Dict[str, Any]] = None,
     sampling: Optional[Dict[str, Any]] = None,
-    fields: Optional[List[str]] = None,
     config_inline: Optional[Dict[str, Any]] = None,
+    vpb: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """One cell reading as a result, with its binary, host and config added to the batch.
 
     cell is the harness's own description of the cell (`id`, `command`, `command_line`, `shape`, `mix`,
-    `pipeline`, `clients`, `keyspace`); fields narrows the identity, which is how a converted scenario drops a
-    field its data records for only some of its cells.
+    `pipeline`, `clients`, `keyspace`). Every identity field the scenario declares is part of the cell: one
+    the reading does not state is filled from the run's own config or the runner's default at the harness
+    commit, and `derived` says from which (`derive.py`).
     """
+    inline = (
+        config_inline
+        if config_inline is not None
+        else (config_entry or {}).get("inline")
+    )
     ident = model.identity(
         scenario,
         sources(
             scenario,
             cell,
-            config=(
-                config_inline
-                if config_inline is not None
-                else (config_entry or {}).get("inline")
-            ),
+            config=inline,
             setup=setup,
             server_config=server_config,
         ),
-        fields=fields,
+    )
+    ident, derived = derive.fill(
+        scenario,
+        cell,
+        ident,
+        config_entry=(
+            config_entry if config_inline is None else {"inline": config_inline}
+        ),
+        harness_sha=harness,
+        vpb=vpb,
+        setup=setup,
+        server_config=server_config,
     )
     c = model.cell(scenario, ident)
     config_key = batch.add_blob("config", config_entry) if config_entry else None
@@ -174,6 +187,7 @@ def result(
         reproduce=reproduce,
         key_names=key_names,
         sampling=sampling,
+        derived=derived,
     )
 
 

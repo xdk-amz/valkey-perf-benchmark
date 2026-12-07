@@ -24,7 +24,8 @@
    "paths": [
     "cell.shape.size",
     "config.item_size",
-    "config.value_size"
+    "config.value_size",
+    "config.data_size"
    ]
   },
   {
@@ -60,7 +61,8 @@
     "cell.keyspace",
     "config.keyspace",
     "config.keys",
-    "config.preload_keys"
+    "config.preload_keys",
+    "config.keyspacelen"
    ]
   },
   {

@@ -18,8 +18,12 @@ DOC_KEYS = {
     "reproduce",
     "key_names",
 }
-# sampling and series_file are there only on a result that was sampled, and one whose series sit beside it
-DOC_OPTIONAL = ("sampling", "series_file")
+# sampling and series_file are there only on a result that was sampled, and one whose series sit beside it;
+# derived only on one whose cell holds a field the reading did not record (derive.py)
+DOC_OPTIONAL = ("sampling", "series_file", "derived")
+# where a derived identity value came from: the run's own config, the runner default at that commit, or
+# nothing that could determine it
+DERIVED_SOURCE = re.compile(r"^(?:config|default)(?:@[0-9a-f]{40})?$|^unrecorded$")
 CELL_KEYS = {"key", "scenario", "identity", "label"}
 RUNDEF_KEYS = {"fingerprint", "cell", "binary", "host", "inputs"}
 SAMPLING_KEYS = {"sources", "cpu"}
@@ -98,9 +102,35 @@ def _check_sampling(sampling: Any, name: str) -> List[str]:
     return errors
 
 
+def _check_derived(derived: Any, ident: Any, name: str) -> List[str]:
+    """derived: where each identity field the reading did not record was filled from. Every field it names is
+    an identity field of the cell, and a field it reads as unrecorded holds that value in the identity.
+    """
+    if derived is None:
+        return []
+    if not isinstance(derived, dict) or not derived:
+        return [f"{name}: derived is not the fields that were filled and where from"]
+    errors = []
+    for f, src in sorted(derived.items()):
+        if not isinstance(ident, dict) or f not in ident:
+            errors.append(
+                f"{name}: derived names {f}, which is not a field of the cell"
+            )
+            continue
+        if not isinstance(src, str) or not DERIVED_SOURCE.match(src):
+            errors.append(f"{name}: derived.{f} {src!r} is not where a value came from")
+        elif (src == model.UNRECORDED) != (ident[f] == model.UNRECORDED):
+            errors.append(
+                f"{name}: derived.{f} and cell.identity.{f} disagree on whether it is "
+                f"{model.UNRECORDED}"
+            )
+    return errors
+
+
 def _check_cell(c: Any, name: str) -> List[str]:
-    """The cell: its scenario, the identity fields that scenario declares (a converted scenario may declare
-    fewer, never more, and keeps the spec's order), and the key those two hash to."""
+    """The cell: every identity field its scenario declares, in the spec's order, and the key those two hash
+    to. No field is left out: one a run file did not record is filled or reads as unrecorded (derive.py).
+    """
     errors = _keys(c, CELL_KEYS, f"{name} cell")
     if errors:
         return errors
@@ -110,13 +140,11 @@ def _check_cell(c: Any, name: str) -> List[str]:
     if not isinstance(ident, dict) or not ident:
         return [f"{name}: cell.identity is not the scenario's identity fields"]
     declared = model.fields_for(c["scenario"])
-    extra = [f for f in ident if f not in declared]
-    if extra:
+    if list(ident) != declared:
         errors.append(
-            f"{name}: cell.identity {extra} are not identity fields of {c['scenario']}"
+            f"{name}: cell.identity is not the identity fields of {c['scenario']}, "
+            f"in the spec's order"
         )
-    elif list(ident) != [f for f in declared if f in ident]:
-        errors.append(f"{name}: cell.identity is not in the spec's field order")
     if not KEY.match(str(c["key"])):
         errors.append(f"{name}: cell.key is not {model.KEY_HEX} hex")
     elif not errors and c["key"] != model.cell_key(c["scenario"], ident):
@@ -277,6 +305,7 @@ def check_doc(
         return errors
     errors += _check_rundef(doc["rundef"], doc["cell"]["key"], name, blobs)
     errors += _check_sampling(doc.get("sampling"), name)
+    errors += _check_derived(doc.get("derived"), doc["cell"]["identity"], name)
     if doc["reproduce"] is not None and not isinstance(doc["reproduce"], str):
         errors.append(f"{name}: reproduce is not one command")
     try:

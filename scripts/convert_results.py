@@ -12,11 +12,13 @@ Without `--out` it converts the checkout in place: the old `data/<data set>/` fo
 go, `data/<rundef fingerprint>/` folders and the three blob folders take their place. Nothing is committed and
 nothing is pushed.
 
-Two things the old files hold are dropped, and the run says so as it converts:
+Every identity field a scenario declares is part of its cells. A field an old run file did not write down is
+filled from the run's own scenario config, or from the runner's default, at the VPB commit the run recorded
+(`derive.py`); `derived` on the result says which field was filled and from where. A field nothing determines
+reads `"unrecorded"`, and those reps are a cell of their own; the converter lists the files.
 
-- a field a scenario records for some but not all of its cells leaves that scenario's identity. A null there
-  says the run file did not record it, not that the cell ran without it, so keeping it would split one rundef's
-  reps into two results. The converter prints one line per dropped field.
+One thing the old files hold is dropped, and the run says so as it converts:
+
 - the run itself: its id and file name, its session and session id, its start and finish (each rep carries its
   own time), its order, its fingerprint hash, the cells' own ids, families and bases, and the redirect map.
   The rundef fingerprint names the result, and `data_set` on each rep says which published data set it came in.
@@ -36,7 +38,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from dashboards.explorer import cells, model, reading, store  # noqa: E402
+from dashboards.explorer import cells, derive, model, reading, store  # noqa: E402
 
 OLD_RESULT_SCHEMA = "vpb-result"
 OLD_SERIES_SCHEMA = "vpb-series"
@@ -83,7 +85,7 @@ def effective_setup(run: Dict[str, Any], c: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def rep_values(rep: Dict[str, Any]) -> Dict[str, Any]:
-    """A rep's metric values. `pair` goes with the sitting it grouped reps into, so it is not one."""
+    """A rep's metric values. `pair` only grouped reps the old format kept together, so it is not one."""
     return {
         k: v
         for k, v in model.rep_metrics(rep).items()
@@ -139,32 +141,19 @@ def readings(runs: List[Tuple[Path, Dict[str, Any]]]) -> List[Dict[str, Any]]:
     return out
 
 
-def dropped_fields(
-    rows: List[Dict[str, Any]],
-) -> Dict[Tuple[str, str], Tuple[int, int]]:
-    """(scenario, field) -> (readings that record it, readings of the scenario), for every field a scenario
-    records for some but not all of its cells. Those leave that scenario's identity."""
-    have: Dict[Tuple[str, str], List[int]] = collections.defaultdict(lambda: [0, 0])
-    for r in rows:
-        ident = model.identity(r["scenario"], r["sources"])
-        for f, v in ident.items():
-            have[(r["scenario"], f)][0] += v is not None
-            have[(r["scenario"], f)][1] += 1
-    return {k: tuple(v) for k, v in have.items() if 0 < v[0] < v[1]}
-
-
 def convert(
     runs: List[Tuple[Path, Dict[str, Any]]],
+    vpb: Optional[derive.Vpb] = None,
 ) -> Tuple[store.Batch, Dict[str, Any]]:
     """Every run file's cells as results, with the binaries, hosts and configs they reference."""
     rows = readings(runs)
-    dropped = dropped_fields(rows)
     batch = store.Batch()
+    filled: Dict[Tuple[str, str, str], int] = collections.Counter()
+    unrecorded: Dict[Tuple[str, str], set] = collections.defaultdict(set)
     docs = []
     collisions: Dict[str, set] = collections.defaultdict(set)
     for r in rows:
         run, c, scenario = r["run"], r["cell"], r["scenario"]
-        fields = [f for f in model.fields_for(scenario) if (scenario, f) not in dropped]
         reps = [
             cells.rep(
                 i + 1,
@@ -197,8 +186,12 @@ def convert(
             reproduce=run.get("reproduce"),
             key_names=run.get("key_names"),
             sampling=run.get("sampling"),
-            fields=fields,
+            vpb=vpb,
         )
+        for f, src in (doc.get("derived") or {}).items():
+            filled[(scenario, f, src)] += 1
+            if src == model.UNRECORDED:
+                unrecorded[(scenario, f)].add(str(r["path"]))
         collisions[doc["cell"]["key"]].add(reading.workload(scenario, c["id"]))
         docs.append(doc)
     bad = {k: v for k, v in collisions.items() if len(v) > 1}
@@ -222,7 +215,11 @@ def convert(
         kind: {k: v for k, v in values.items() if k in keep[kind]}
         for kind, values in batch.blobs.items()
     }
-    return batch, {"dropped": dropped, "readings": len(rows)}
+    return batch, {
+        "filled": dict(filled),
+        "unrecorded": {k: sorted(v) for k, v in unrecorded.items()},
+        "readings": len(rows),
+    }
 
 
 def main(argv=None) -> int:
@@ -237,6 +234,13 @@ def main(argv=None) -> int:
         type=Path,
         default=None,
         help="write the new layout here instead of converting the checkout in place",
+    )
+    ap.add_argument(
+        "--vpb-repo",
+        type=Path,
+        default=Path(__file__).resolve().parents[1],
+        help="a checkout of VPB, read at each run's own harness commit to fill the identity fields the run "
+        "file did not record (default: this checkout)",
     )
     ap.add_argument(
         "--dry-run",
@@ -260,10 +264,14 @@ def main(argv=None) -> int:
         runs.append((f, doc))
     if not runs:
         raise SystemExit(f"no run files under {data}")
-    batch, how = convert(runs)
+    batch, how = convert(runs, derive.Vpb(a.vpb_repo))
     print(f"read {len(runs)} run files, {how['readings']} cell readings")
-    for (sc, f), (n, total) in sorted(how["dropped"].items()):
-        print(f"dropped from {sc} identity: {f} (recorded for {n} of {total} readings)")
+    for (sc, f, src), n in sorted(how["filled"].items()):
+        print(f"filled {sc} {f} from {src}: {n} readings")
+    for (sc, f), paths in sorted(how["unrecorded"].items()):
+        print(f"{sc} {f} is unrecorded in {len(paths)} files:")
+        for q in paths:
+            print(f"    {q}")
     for f, kind in skipped:
         print(f"dropped {f.relative_to(a.repo)} ({kind})")
     out = a.out or data

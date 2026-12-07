@@ -200,19 +200,51 @@ def old_cell(cid, **over):
     return c
 
 
-def converted(tmp_path, *docs) -> store.Store:
+def converted(tmp_path, *docs, vpb=None) -> store.Store:
     data = tmp_path / "data" / "curated" / "x"
     data.mkdir(parents=True)
     for i, doc in enumerate(docs):
         doc["run"]["id"] = f"2026-12-01-x-{i:08d}"
         (data / f"{doc['run']['id']}.json").write_text(json.dumps(doc, indent=1))
     out = subprocess.run(
-        [sys.executable, str(CONVERT), "--repo", str(tmp_path)],
+        [sys.executable, str(CONVERT), "--repo", str(tmp_path)]
+        + (["--vpb-repo", str(vpb)] if vpb else []),
         capture_output=True,
         text=True,
     )
     assert out.returncode == 0, out.stdout + out.stderr
     return store.read(tmp_path / "data")
+
+
+def vpb_at(d: Path, files) -> tuple:
+    """A VPB checkout holding those files at one commit, and that commit, which is what a run file's
+    harness sha names and what the converter reads a config out of."""
+    repo = d / "vpb"
+    repo.mkdir(parents=True)
+    for rel, doc in files.items():
+        f = repo / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(doc, indent=1))
+    git = lambda *a: subprocess.run(
+        ["git", "-C", str(repo), *a], check=True, capture_output=True, text=True
+    )
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "T")
+    git("add", "-A")
+    git("commit", "-qm", "configs")
+    return repo, git("rev-parse", "HEAD").stdout.strip()
+
+
+def with_config(doc, path, sha):
+    """A run file whose cells name a config by path in the VPB repo, at that harness commit."""
+    entry = {"path": path, "inline": None}
+    key = model.key(entry)
+    doc["run"]["configs"] = {key: entry}
+    doc["run"]["harness"] = {"repo": "valkey-io/valkey-perf-benchmark", "sha": sha}
+    for c in doc["cells"]:
+        c["config"] = key
+    return doc
 
 
 def test_a_tiering_pair_is_one_cell_and_two_rundefs(tmp_path):
@@ -278,17 +310,82 @@ def test_the_converted_data_carries_no_run_session_or_pair(layout):
         assert word not in text, word
 
 
-def test_a_field_recorded_for_only_some_cells_leaves_the_identity(tmp_path):
-    """A null would say the file did not record it, not that the cell ran without it."""
+def test_a_cell_holds_every_identity_field_its_scenario_declares(layout):
+    """No identity field is ever left out: a field a run file did not record is filled or reads as
+    unrecorded, so a cell key always stands for the same set of fields."""
+    st = store.read(layout)
+    for doc in st.results.values():
+        assert list(doc["cell"]["identity"]) == model.fields_for(
+            doc["cell"]["scenario"]
+        )
+        assert None not in doc["cell"]["identity"].values()
+
+
+def test_a_keyspace_a_file_did_not_record_comes_from_its_config_at_its_commit(tmp_path):
+    """The reading ran with a keyspace whether the file wrote it down or not, so it is read back off the
+    config the run named, at the VPB commit the run recorded -- and a filled value equal to a recorded one
+    is the same identity, so the two readings are one result."""
+    repo, sha = vpb_at(
+        tmp_path, {"configs/arm.json": [{"keyspacelen": [1000], "clients": [200]}]}
+    )
+    recorded = with_config(
+        old_run("continuous", [old_cell("GET-d128-p1-c200")]), "configs/arm.json", sha
+    )
+    blank = with_config(
+        old_run("continuous", [old_cell("GET-d128-p1-c200", keyspace=None)]),
+        "configs/arm.json",
+        sha,
+    )
+    for i, r in enumerate(blank["cells"][0]["reps"]):
+        r["t"] = f"2026-12-02T10:{i:02d}:00+00:00"
+    st = converted(tmp_path, recorded, blank, vpb=repo)
+    assert len(st.results) == 1
+    doc = next(iter(st.results.values()))
+    assert doc["cell"]["identity"]["keyspace"] == 1000
+    assert [r["rep"] for r in doc["reps"]] == [1, 2, 3, 4]
+    assert doc["derived"] == {"keyspace": f"config@{sha}"}
+
+
+def test_a_default_the_runner_holds_at_that_commit_fills_the_field(tmp_path):
+    """A value the cell's own config leaves to the scenario's abstract base config is the runner's default
+    at that commit, and says so."""
+    repo, sha = vpb_at(
+        tmp_path,
+        {
+            "scenarios/x/configs/base.json": {"abstract": True, "keys": 7000},
+            "scenarios/x/configs/GET-d128-p1-c200.json": {"extends": "base"},
+        },
+    )
     st = converted(
         tmp_path,
-        old_run(
-            "mixed-rw",
-            [old_cell("a"), old_cell("b", keyspace=None)],
+        with_config(
+            old_run("continuous", [old_cell("GET-d128-p1-c200", keyspace=None)]),
+            "scenarios/x",
+            sha,
         ),
+        vpb=repo,
     )
-    for doc in st.results.values():
-        assert "keyspace" not in doc["cell"]["identity"]
+    doc = next(iter(st.results.values()))
+    assert doc["cell"]["identity"]["keyspace"] == 7000
+    assert doc["derived"] == {"keyspace": f"default@{sha}"}
+
+
+def test_a_keyspace_nothing_determines_is_a_cell_of_its_own(tmp_path):
+    """A run file that records no keyspace and no harness commit leaves nothing to read it off, so those
+    reps are their own cell instead of joining one that knows what it ran."""
+    blank = old_run("continuous", [old_cell("GET-d128-p1-c200", keyspace=None)])
+    blank["run"]["harness"] = {"repo": "valkey-io/valkey-perf-benchmark", "sha": None}
+    st = converted(
+        tmp_path, old_run("continuous", [old_cell("GET-d128-p1-c200")]), blank
+    )
+    assert len(st.results) == 2
+    by_keyspace = {d["cell"]["identity"]["keyspace"]: d for d in st.results.values()}
+    assert sorted(map(str, by_keyspace)) == ["1000", "unrecorded"]
+    assert by_keyspace[model.UNRECORDED]["derived"] == {"keyspace": model.UNRECORDED}
+    assert "derived" not in by_keyspace[1000]
+    assert (
+        by_keyspace[model.UNRECORDED]["cell"]["key"] != by_keyspace[1000]["cell"]["key"]
+    )
 
 
 # ---------- the layout ----------
@@ -372,7 +469,7 @@ def test_a_result_out_of_its_folder_is_an_error(layout, tmp_path):
     [
         (
             lambda d: d["cell"]["identity"].update(maxmemory="1g"),
-            "are not identity fields",
+            "is not the identity fields of",
         ),
         (lambda d: d["cell"].update(key="0" * 12), "is not the key of its scenario"),
         (lambda d: d["rundef"].update(fingerprint="0" * 64), "does not match its cell"),
@@ -727,3 +824,49 @@ def test_the_site_serves_every_page_the_templates_hold(layout, tmp_path):
     site.write_site(st, out, cells.METRICS, series_source="site")
     for p in site.pages():
         assert (out / p).is_file()
+
+
+def test_every_page_names_the_vpb_commit_it_was_built_from(layout, tmp_path):
+    """The footer is how a reader of the published site knows which explorer read the data."""
+    st = store.read(layout)
+    out = tmp_path / "site"
+    site.write_site(st, out, cells.METRICS, series_source="site")
+    repo, sha = site.pin()
+    for p in site.pages():
+        page = (out / p).read_text(encoding="utf-8")
+        assert f'href="https://github.com/{repo}/commit/{sha}"' in page, p
+        assert page.count('class="pin"') == 1, p
+    inline = tmp_path / "inline"
+    site.write_site(st, inline, cells.METRICS, series_source="site", inline=True)
+    assert sha[:9] in (inline / "compare.html").read_text(encoding="utf-8")
+
+
+def test_the_key_names_a_config_declares_pass_build_check_and_publish(tmp_path):
+    """A config that writes keys of its own declares them, and the declaration travels with the results it
+    wrote, so the identifier scan passes them wherever it reads them."""
+    declared = {"prefixes": ["t:", "g:"], "index_digits": 12}
+    local = tmp_path / "local"
+    batch = written(local)
+    batch.results[0]["key_names"] = declared
+    batch.results[0]["reproduce"] = "OBJECT ENCODING t:000000000678"
+    store.write(local, batch)
+    assert cli.main(["check", str(local)]) == 0
+    for flags in ([], ["--inline"]):
+        site_out = tmp_path / f"site{len(flags)}"
+        assert cli.main(["build", str(local), "--out", str(site_out), *flags]) == 0
+    repo = results_repo(tmp_path)
+    assert (
+        publish.publish(
+            [local], "baseline-continuous-keys-2026-12-01", repo, push=False
+        )["commit"]
+        is not None
+    )
+    # without the declaration the same key name reads as a cloud account id and is refused
+    plain = tmp_path / "plain"
+    bare = written(plain)
+    bare.results[0]["reproduce"] = "OBJECT ENCODING t:000000000678"
+    store.write(plain, bare)
+    with pytest.raises(publish.PublishError):
+        publish.publish(
+            [plain], "baseline-continuous-keys-2026-12-02", repo, push=False
+        )

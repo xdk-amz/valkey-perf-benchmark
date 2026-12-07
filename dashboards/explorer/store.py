@@ -82,9 +82,14 @@ def result_doc(
     reproduce: Optional[str] = None,
     key_names: Optional[Dict[str, Any]] = None,
     sampling: Optional[Dict[str, Any]] = None,
+    derived: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """A result file: the cell, the rundef, every rep of that rundef and the pooled metrics of them
-    (`model.result`). cell and rundef come from `model.cell` and `model.rundef`."""
+    (`model.result`). cell and rundef come from `model.cell` and `model.rundef`.
+
+    derived names each identity field the reading did not record and where its value was filled from
+    (`derive.py`), so a reader can tell a value the run wrote down from one read back off its config.
+    """
     doc = {
         "schema": RESULT_SCHEMA,
         "cell": {**cell, "label": label(cell)},
@@ -97,6 +102,8 @@ def result_doc(
     }
     if sampling:
         doc["sampling"] = dict(sampling)
+    if derived:
+        doc["derived"] = dict(derived)
     return finish(doc)
 
 
@@ -175,6 +182,9 @@ def merge(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
     out["key_names"] = old.get("key_names") or new.get("key_names")
     if new.get("sampling") and not out.get("sampling"):
         out["sampling"] = copy.deepcopy(new["sampling"])
+    both = {**(new.get("derived") or {}), **(old.get("derived") or {})}
+    if both:
+        out["derived"] = both
     return finish(out)
 
 
