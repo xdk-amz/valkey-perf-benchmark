@@ -1,4 +1,4 @@
-/* Compare template: the #4959 report's rows (bar band, pair dots, median diamond, change at the right) */
+/* Compare template: one panel per metric (bar band, change diamond, each side's reps) */
 :root { --cband: oklch(91% 0.004 260); --cband-edge: oklch(60% 0.01 260); --pairdot: oklch(55% 0.01 260); }
 @media (prefers-color-scheme: dark) { :root { --cband: oklch(30% 0.006 260); --cband-edge: oklch(55% 0.01 260);
   --pairdot: oklch(66% 0.01 260); } }
@@ -70,3 +70,13 @@ table.tally tr.total th, table.tally tr.total td { font-weight: 650; border-bott
 .control input[type=number] { border: 1px solid var(--ink-2); background: var(--paper); padding: 4px 8px; border-radius: 2px; width: 7rem; font-size: var(--step-0); }
 .notice.pooled { border-left-color: var(--worse); }
 .notice.pooled p { font-weight: 600; }
+
+/* one panel per metric: the outcome line, the change against the bar, and the two sides */
+.panel .outcome { margin: 0 0 var(--s2); font-size: var(--step--1); }
+.panel .outcome .sw { vertical-align: -1px; }
+svg.dots .zero { stroke: var(--ink-2); stroke-width: 1; }
+svg.dots .axis { stroke: var(--ink-2); stroke-width: 1; }
+svg.dots .tick { fill: var(--mute); font-size: 10px; }
+table.sides { margin-top: var(--s2); width: 100%; }
+table.sides th[scope=row] { width: 2.5rem; }
+table.sides .sub { color: var(--mute); font-weight: 400; }

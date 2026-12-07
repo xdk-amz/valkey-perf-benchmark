@@ -1,14 +1,18 @@
-"""The UI schema's conformance test: dashboards/explorer/ui/schema.json names every element the five pages
-draw, and the pages name each element where they create it (data-ui).
+"""The UI schema's conformance test: dashboards/explorer/ui/schema.json names every element the six pages draw,
+and the pages name each element where they create it (data-ui).
 
-The site is built from the run files in tests/fixtures/explorer, with the derived runs below for the states the
-published fixtures do not hold (per-second series, two sessions in one cell, a scenario whose cells no dimension
-tells apart, a run nothing shares a cell with), served on the loopback address and walked in a headless browser
-by tests/schema_ui.js. The check in that file is the one that matters: every data-ui the pages draw is a schema
-key, and no visible text sits outside a named element.
+The site is built here, from tests/fixtures/explorer/model-results.json through dashboards/explorer/model.py, so
+the UI is tested against the new layout alone: data/index.json, one data/<rundef>/result.json per result, and a
+series file beside the results that carry per-second series. The derived results below hold the states the
+fixture does not: a second binary of one cell (Over commits), another host shape (not comparable), a result with
+one rep (invalid), a result that measured nothing, and a result whose file the site does not serve (the load
+error). The site is served on the loopback address and walked in a headless browser by tests/schema_ui.js; the
+check in that file is the one that matters: every data-ui the pages draw is a schema key, and no visible text
+sits outside a named element.
 """
 
 import copy
+import gzip
 import json
 import os
 import shutil
@@ -21,36 +25,27 @@ from urllib.parse import quote
 
 import pytest
 
-from dashboards.explorer import schema, site
-from test_explorer import (
-    BASE,
-    BASE_ID,
-    CI1,
-    CI1_ID,
-    CI9,
-    CI9_ID,
-    HERE,
-    PR,
-    PR_ID,
-    as_build,
-    load,
-    renamed,
-    split_run,
-    with_section_series,
-    with_series,
-)
+from dashboards.explorer import model
 
-SCHEMA_PATH = Path(site.__file__).resolve().parent / "ui" / "schema.json"
-PAGES = ("Single run", "Compare", "History", "Cells over time", "Scenarios")
+HERE = Path(__file__).resolve().parent
+EXPLORER = Path(model.__file__).resolve().parent
+WEB = EXPLORER / "web"
+SCHEMA_PATH = EXPLORER / "ui" / "schema.json"
+FIXTURE = HERE / "fixtures" / "explorer" / "model-results.json"
+GZ = ".gz"
+
+PAGES = ("Cells", "Cell", "Result", "Compare", "Over commits", "Overlay")
 
 # Elements no state reaches, each with the reason. An entry here that the run DOES draw fails the test, so the
 # list cannot outlive its reason; it is empty, so every element the schema names is drawn.
 ALLOWANCE = {}
 
 # Pages an element names that no state of that page reaches, {<page>: {<element>: <the reason>}}. A page here
-# that DOES draw the element fails the test, so an entry cannot outlive its reason; it is empty, so every page an
-# element names is a page some state draws it on.
+# that DOES draw the element fails the test, so an entry cannot outlive its reason.
 PAGE_ALLOWANCE = {}
+
+# the result whose file the site does not serve: every page that opens it must show the Load Error
+GONE = "gone"
 
 
 def _playwright():
@@ -66,442 +61,438 @@ def _playwright():
     )
 
 
-# ---------- the runs the states need, derived from the fixtures ----------
-# a published data set, so one build's two runs are two sittings of the harness
-SCREEN_SET = "lineage-ui-setups-screen-2026-12-03"
-
-
-def _own_build(doc, run_id, sha, ref, scenario=None):
-    """A copy of a run as its own build, and its own scenario family when one is given."""
-    d = renamed(copy.deepcopy(doc), run_id)
-    d["run"]["build"].update(sha=sha, ref=ref)
-    if scenario:
-        d["run"]["scenario"] = scenario
-        for c in d["cells"]:
-            c["family"] = scenario
-    return schema.finish(d)
-
-
-def every_cell_sampled(doc):
-    """The series with_series gave the run's first cell, on every cell of it: any cell a state opens has a chart."""
-    src = [r.get("series") for r in doc["cells"][0]["reps"]]
-    for c in doc["cells"][1:]:
-        for i, r in enumerate(c["reps"]):
-            s = src[min(i, len(src) - 1)]
-            if s:
-                r["series"] = copy.deepcopy(s)
-    return schema.finish(doc)
-
-
-def two_sessions(doc, run_id):
-    """A copy of a run whose cells were each measured in two sessions, which the cell view lists."""
-    d = _own_build(doc, run_id, "9" * 40, "sessions")
-    for c in d["cells"]:
-        n = len(c["reps"])
-        for r in c["reps"][:n]:
-            e = copy.deepcopy(r)
-            e["rep"] = r["rep"] + n
-            e["pair"] = f"u900r{r['rep']}"
-            c["reps"].append(e)
-    return schema.finish(d)
-
-
-def flat_cells(doc, run_id):
-    """A run of a scenario whose cells carry nothing that tells them apart, so each is its own line."""
-    d = _own_build(doc, run_id, "f" * 40, "flat", "flat")
-    one = copy.deepcopy(d["cells"][0])
-    one.update(id="flat-1")
-    two = copy.deepcopy(one)
-    two.update(id="flat-2")
-    d["cells"] = [one, two]
-    return schema.finish(d)
-
-
-def on_shape(doc, run_id, sha):
-    """A run on another host shape: the same cells, server and client on c8g.metal-24xl."""
-    d = _own_build(doc, run_id, sha, "setups") if sha else renamed(copy.deepcopy(doc), run_id)  # fmt: skip
-    for side in ("server", "client"):
-        d["run"]["fingerprint"][side]["instance_type"] = "c8g.metal-24xl"
-    return schema.finish(d)
-
-
-def other_shape(doc, run_id, sha, instance="r7gd.4xlarge"):
-    """A build whose only run is on another host shape: nothing of it is comparable with a build that never ran
-    there, so Compare names its cells under Not comparable. It takes an existing branch, so the Scenarios page
-    has no new source to offer."""
-    d = _own_build(doc, run_id, sha, "setups")
-    for side in ("server", "client"):
-        d["run"]["fingerprint"][side]["instance_type"] = instance
-    return schema.finish(d)
-
-
-def docs():
-    ci = load(CI1)
-    sa = every_cell_sampled(
-        with_series(_own_build(ci, "ts-a", "a" * 40, "9.2.0"), "ts-a")
-    )
-    sb = every_cell_sampled(
-        with_series(as_build(ci, "ts-b", "e" * 40, 2.0), "ts-b", 2.0)
-    )
-    sect = every_cell_sampled(
-        with_section_series(_own_build(ci, "ts-sect", "c" * 40, "9.2.0"), "ts-sect")
-    )
-    # every rep of it carries series matched by rate, not recorded, so the match note is above the charts of
-    # whichever cell a state opens
-    for c in sect["cells"]:
-        for r in c["reps"]:
-            if r.get("series"):
-                r["series_match"] = "rate"
-    # a build measured on two setups whose cells are disjoint, against a build that ran only one of them: the
-    # other setup pairs with nothing, which is the state the Fingerprint section folds away. The two runs were
-    # published under two data sets, which changes nothing: a side is a build and takes every run of it.
-    set_cells = _own_build(ci, "ts-set", "1" * 40, "setups")
-    one = split_run(set_cells, "ts-set", lambda c: c["command"] == "set")
-    other = split_run(set_cells, "ts-get", lambda c: c["command"] != "set")
-    other["run"]["fingerprint"]["io_threads"] = 4  # its own setup, on the same hardware
-    other["run"]["data_set"] = SCREEN_SET
-    schema.finish(other)
+# ---------- the published layout, built from the fixture ----------
+def series_for(rep, phase_start=0.0):
+    """One rep's per-second series: the throughput and the memory it was sampled at, over the phases."""
+    t = [float(x) for x in range(-4, 16)]
     return {
-        "base": load(BASE),
-        "pr": load(PR),
-        "ci1": ci,
-        "ci9": load(CI9),
-        "sa": sa,
-        "sb": sb,
-        "sect": schema.finish(sect),
-        "set_only": one,
-        "other_setup": other,
-        # the same two builds on another host shape: Compare draws a comparison per shape, titled by it
-        "metal_a": on_shape(ci, "ts-metal-a", "1" * 40),
-        "metal_b": on_shape(
-            as_build(ci, "ts-metal-b", "2" * 40, 1.5), "ts-metal-b", None
-        ),
-        "set_other_build": split_run(
-            _own_build(ci, "ts-set2", "2" * 40, "setups"),
-            "ts-set2",
-            lambda c: c["command"] == "set",
-        ),
-        "solo": _own_build(ci, "ts-solo", "b" * 40, "solo", "solo"),
-        # a build measured only on another host shape: its cells are read on both sides and comparable on none
-        "r7gd": other_shape(ci, "ts-r7gd", "7" * 40),
-        "flat": flat_cells(ci, "ts-flat"),
-        "sessions": two_sessions(load(BASE), "ts-sessions"),
-        # its data file is taken off the site below: the run the pages cannot load
-        "gone": _own_build(ci, "ts-gone", "8" * 40, "gone", "gone"),
+        "t": t,
+        "phases": {"populate": -4.0, "warmup": -2.0, "run": phase_start},
+        "ops": [None if x < 0 else 900000 + 1000 * x + 500 * rep for x in t],
+        "used_memory": [1_000_000_000 + 1_000_000 * (x + 4) for x in t],
     }
 
 
-# ---------- the states, one per page view the schema describes ----------
-def states(d):
-    sets, cont = quote("set commands"), "continuous"
-    a_build = quote(f"valkey-io/valkey@{'1' * 40}", safe="")
-    b_build = quote(f"valkey-io/valkey@{'2' * 40}", safe="")
-    cell = d["sa"]["cells"][0]["id"]
-    sect_cell = d["sect"]["cells"][0]["id"]
-    single = f"index.html#repo=valkey-io/valkey&s={sets}&branch=unstable&run={BASE_ID}"
+def build_result(src, binaries, hosts, with_series=False):
+    """One result file (vpb-result/2) from a fixture row, through the model."""
+    ident = model.identity(src["scenario"], src["sources"])
+    cell = model.cell(src["scenario"], ident)
+    binary, host = binaries[src["binary"]], hosts[src["host"]]
+    rundef = model.rundef(cell["key"], binary, host, src["inputs"])
+    reps = copy.deepcopy(src["reps"])
+    if with_series:
+        for r in reps:
+            r["series"] = True
+            r["series_match"] = "exact"
+    pooled = model.result(reps)
+    doc = {
+        "schema": model.RESULT_SCHEMA,
+        "cell": cell,
+        "rundef": rundef,
+        "metrics": pooled["metrics"],
+        "missing": pooled["missing"],
+        "reps": reps,
+        "reproduce": "python -m scenario --scenarios commands --steps run",
+        "key_names": {"prefixes": ["k:"], "index_digits": 12},
+    }
+    if with_series:
+        doc["series_file"] = "series.json"
+    return doc
+
+
+def index_entry(doc):
+    """One result's entry in data/index.json: its rundef, its pooled metrics and how many reps it holds."""
+    pooled = model.result(doc["reps"])
+    return {
+        "rundef": doc["rundef"]["fingerprint"],
+        "cell": doc["rundef"]["cell"],
+        "binary": doc["rundef"]["binary"],
+        "host": doc["rundef"]["host"],
+        "inputs": doc["rundef"]["inputs"],
+        "metrics": doc["metrics"],
+        "missing": doc["missing"],
+        "reps": len(doc["reps"]),
+        "data_sets": pooled["data_sets"],
+        "series_file": doc.get("series_file"),
+    }
+
+
+def documents():
+    """Every result the states need, by name, and the binary and host blobs they reference."""
+    src = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    binaries, hosts = src["binaries"], src["hosts"]
+    rows = {r["name"]: r for r in src["results"]}
+    out = {}
+    # the fixture's own four: one cell with a tiering on/off pair, and one workload split by io-threads
+    out["tiering off"] = build_result(
+        rows["tiering off"], binaries, hosts, with_series=True
+    )
+    out["tiering on"] = build_result(
+        rows["tiering on"], binaries, hosts, with_series=True
+    )
+    out["io-threads 1"] = build_result(rows["io-threads 1"], binaries, hosts)
+    out["io-threads 9"] = build_result(rows["io-threads 9"], binaries, hosts)
+
+    # a second binary of the tiering-off rundef, so Over commits has two commits on one line
+    later = copy.deepcopy(rows["tiering off"])
+    later["binary"] = "b"
+    for i, r in enumerate(later["reps"]):
+        r["server_ops"] = 1_040_000 + 10_000 * i
+        r["t"] = f"2026-12-03T10:0{i}:00+00:00"
+    out["later binary"] = build_result(later, binaries, hosts)
+
+    # the same rundef on another host shape: a comparison against it is not comparable
+    shape = copy.deepcopy(rows["tiering off"])
+    shape["host"] = "b"
+    out["other shape"] = build_result(shape, binaries, hosts)
+
+    # one rep, so the medians rule has too few to read: invalid
+    thin = copy.deepcopy(rows["io-threads 1"])
+    thin["inputs"] = {**thin["inputs"], "load_generator": "valkey-benchmark 8.1.0"}
+    thin["reps"] = thin["reps"][:1]
+    out["one rep"] = build_result(thin, binaries, hosts)
+
+    # every rep failed, so the result measured nothing
+    void = copy.deepcopy(rows["io-threads 1"])
+    void["inputs"] = {**void["inputs"], "network_path": "loopback, one host"}
+    void["reps"] = [
+        {
+            "rep": 1,
+            "t": "2026-12-02T14:00:00+00:00",
+            "ok": False,
+            "why": "the server did not start",
+            "data_set": "official-ci",
+        },
+        {
+            "rep": 2,
+            "t": "2026-12-02T14:05:00+00:00",
+            "ok": False,
+            "why": "the server did not start",
+            "data_set": "official-ci",
+        },
+    ]
+    out["nothing measured"] = build_result(void, binaries, hosts)
+
+    # its result file is taken off the site below: the result the pages cannot load
+    missing = copy.deepcopy(rows["io-threads 9"])
+    missing["inputs"] = {**missing["inputs"], "harness": "4" * 40}
+    out[GONE] = build_result(missing, binaries, hosts)
+    return out, binaries, hosts
+
+
+def write_site(out: Path, docs, binaries, hosts):
+    """The site as site.py writes it: the pages and their code, the plain top-level files, and data/ gzipped."""
+    out.mkdir(parents=True, exist_ok=True)
+    data = out / "data"
+    data.mkdir(exist_ok=True)
+    (out / "templates").mkdir(exist_ok=True)
+    for name in (
+        "app.css",
+        "inflate.js",
+        "model.js",
+        "common.js",
+        "series.js",
+        "index.html",
+        "cell.html",
+        "result.html",
+        "compare.html",
+        "commits.html",
+        "overlay.html",
+    ):
+        text = (WEB / name).read_text(encoding="utf-8")
+        if name.endswith(".html"):
+            text += (
+                '<footer class="pin" data-ui="Built With Footer">Built with '
+                '<a href="https://github.com/valkey-io/valkey-perf-benchmark">valkey-io/valkey-perf-benchmark '
+                '<span class="mono">0123456789</span></a></footer>\n'
+            )
+        (out / name).write_text(text, encoding="utf-8")
+    for p in (WEB / "templates").iterdir():
+        shutil.copyfile(p, out / "templates" / p.name)
+    for name in ("metrics.json", "bars.json", "model-fields.json"):
+        shutil.copyfile(EXPLORER / name, out / name)
+
+    def put(path: Path, obj):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(gzip.compress(json.dumps(obj).encode("utf-8"), 9))
+
+    entries, cells = [], {}
+    for doc in docs.values():
+        fp = doc["rundef"]["fingerprint"]
+        put(data / fp / f"result.json{GZ}", doc)
+        if doc.get("series_file"):
+            reps = {
+                str(r["rep"]): series_for(r["rep"])
+                for r in doc["reps"]
+                if r.get("series")
+            }
+            put(
+                data / fp / f"series.json{GZ}",
+                {"schema": "vpb-series/2", "rundef": fp, "reps": reps},
+            )
+        entries.append(index_entry(doc))
+        cells[doc["cell"]["key"]] = doc["cell"]
+    put(
+        data / f"index.json{GZ}",
+        {
+            "schema": "vpb-index/1",
+            "cells": sorted(cells.values(), key=lambda c: (c["scenario"], c["key"])),
+            "binaries": {model.key(b): b for b in binaries.values()},
+            "hosts": {model.key(x): x for x in hosts.values()},
+            "results": entries,
+        },
+    )
+    return entries
+
+
+# ---------- the states, one per view the schema describes ----------
+def states(docs):
+    fp = {name: d["rundef"]["fingerprint"] for name, d in docs.items()}
+    cell = {name: d["rundef"]["cell"] for name, d in docs.items()}
+    tier, cont = quote("mixed-rw"), "continuous"
     return [
-        {"name": "single-run", "page": "Single run", "url": single, "do": []},
+        {"name": "cells", "page": "Cells", "url": "index.html#", "do": []},
         {
-            "name": "single-run-picker",
-            "page": "Single run",
-            "url": single,
-            "do": ["picker"],
+            "name": "cells-scenario",
+            "page": "Cells",
+            "url": f"index.html#s={tier}",
+            "do": [],
         },
         {
-            "name": "single-run-no-match",
-            "page": "Single run",
-            "url": single,
-            "do": ["nomatch"],
+            "name": "cells-field",
+            "page": "Cells",
+            "url": f"index.html#s={cont}&f.io_threads=9",
+            "do": [],
         },
         {
-            "name": "single-run-exact",
-            "page": "Single run",
-            "url": single,
-            "do": ["exact"],
+            "name": "cells-memory-tab",
+            "page": "Cells",
+            "url": "index.html#m=mem",
+            "do": [],
         },
         {
-            "name": "single-run-fields",
-            "page": "Single run",
-            "url": single,
+            "name": "cells-no-match",
+            "page": "Cells",
+            "url": "index.html#q=zzqq",
+            "do": [],
+        },
+        {
+            "name": "cell",
+            "page": "Cell",
+            "url": f"cell.html#c={cell['tiering off']}",
+            "do": [],
+        },
+        {
+            "name": "cell-picked",
+            "page": "Cell",
+            "url": f"cell.html#c={cell['tiering off']}",
+            "do": ["pick"],
+        },
+        {
+            "name": "cell-one-rundef",
+            "page": "Cell",
+            "url": f"cell.html#c={cell['io-threads 9']}",
+            "do": [],
+        },
+        {
+            "name": "cell-notice",
+            "page": "Cell",
+            "url": "cell.html#c=no-such-cell",
+            "do": [],
+        },
+        {
+            "name": "result",
+            "page": "Result",
+            "url": f"result.html#r={fp['tiering off']}",
+            "do": ["reps"],
+        },
+        {
+            "name": "result-fields",
+            "page": "Result",
+            "url": f"result.html#r={fp['tiering off']}",
             "do": ["fields"],
         },
         {
-            "name": "single-run-cell",
-            "page": "Single run",
-            "url": single,
-            "do": ["opencell", "stored"],
+            "name": "result-series",
+            "page": "Result",
+            "url": f"result.html#r={fp['tiering on']}",
+            "do": ["chart"],
         },
         {
-            "name": "single-run-no-data",
-            "page": "Single run",
-            "url": single + "&m=mem",
+            "name": "result-no-series",
+            "page": "Result",
+            "url": f"result.html#r={fp['io-threads 1']}",
             "do": [],
         },
         {
-            "name": "single-run-notice",
-            "page": "Single run",
-            "url": "index.html#run=no-such-run",
+            "name": "result-nothing-measured",
+            "page": "Result",
+            "url": f"result.html#r={fp['nothing measured']}",
             "do": [],
         },
         {
-            "name": "single-run-load-error",
-            "page": "Single run",
-            "url": "index.html#s=gone&run=ts-gone",
+            "name": "result-hidden-rep",
+            "page": "Result",
+            "url": f"result.html#r={fp['tiering off']}&hide=1",
+            "do": [],
+        },
+        {
+            "name": "result-notice",
+            "page": "Result",
+            "url": "result.html#r=no-such-result",
+            "do": [],
+        },
+        {
+            "name": "result-load-error",
+            "page": "Result",
+            "url": f"result.html#r={fp[GONE]}",
             "do": [],
             "net404": True,
         },
         {
-            "name": "single-run-series",
-            "page": "Single run",
-            "url": f"index.html#s={cont}&run=ts-a",
-            "do": ["opencell", "chart"],
-        },
-        {
-            "name": "single-run-sessions",
-            "page": "Single run",
-            "url": f"index.html#s={sets}&run=ts-sessions",
-            "do": ["opencell"],
-        },
-        # the sections run's series were matched by rate and carry the throttle rate, whose gaps mean something
-        {
-            "name": "single-run-sections",
-            "page": "Single run",
-            "url": f"index.html#s={cont}&run=ts-sect",
-            "do": ["opencell"],
-        },
-        {
             "name": "compare",
             "page": "Compare",
-            "url": f"compare.html#a={BASE_ID}&b={PR_ID}",
+            "url": f"compare.html#a={fp['tiering off']}&b={fp['tiering on']}",
             "do": [],
-        },
-        {
-            "name": "compare-config",
-            "page": "Compare",
-            "url": f"compare.html#a={BASE_ID}&b={PR_ID}",
-            "do": ["cfg"],
-        },
-        {
-            "name": "compare-cell",
-            "page": "Compare",
-            "url": f"compare.html#a={BASE_ID}&b={PR_ID}",
-            "do": ["opencell"],
-        },
-        # A holds a run of each of two data sets and of two host shapes: one comparison a shape, titled by it,
-        # and within a shape the setup that pairs with nothing is a fold of the Fingerprint section
-        {
-            "name": "compare-setups",
-            "page": "Compare",
-            "url": f"compare.html#a={a_build}&b={b_build}",
-            "do": ["only", "fields"],
-        },
-        # two builds with no host shape in common: every cell both read says which shapes, and no change
-        {
-            "name": "compare-not-comparable",
-            "page": "Compare",
-            "url": f"compare.html#a={a_build}&af={cont}"
-            f"&b={quote('valkey-io/valkey@' + '7' * 40, safe='')}&bf={cont}",
-            "do": [],
-        },
-        # the same link scoped to one data set a side: the scope is read and ignored, and the page says so
-        {
-            "name": "compare-scoped",
-            "page": "Compare",
-            "url": f"compare.html#a={a_build}&af={cont}&ad=official-ci"
-            f"&b={b_build}&bf={cont}&bd=official-ci",
-            "do": [],
-        },
-        {
-            "name": "compare-cell-series",
-            "page": "Compare",
-            "url": "compare.html#a=ts-a&b=ts-b",
-            "do": ["opencell", "chart"],
         },
         {
             "name": "compare-picker",
             "page": "Compare",
-            "url": f"compare.html#a={BASE_ID}&b={PR_ID}",
+            "url": f"compare.html#a={fp['tiering off']}&b={fp['tiering on']}",
             "do": ["picker"],
         },
         {
-            "name": "compare-cell-sections",
+            "name": "compare-no-match",
             "page": "Compare",
-            "url": "compare.html#a=ts-sect&b=ts-a",
-            "do": ["opencell"],
+            "url": f"compare.html#a={fp['tiering off']}&b={fp['tiering on']}",
+            "do": ["nomatch"],
         },
         {
-            "name": "compare-no-b",
+            "name": "compare-bar",
             "page": "Compare",
-            "url": "compare.html#a=ts-solo",
+            "url": f"compare.html#a={fp['tiering off']}&b={fp['tiering on']}&rel=40&abs=0",
             "do": [],
         },
-        # a link whose A is not in the published data: the page opens its default and says so
+        {
+            "name": "compare-commits",
+            "page": "Compare",
+            "url": f"compare.html#a={fp['tiering off']}&b={fp['later binary']}",
+            "do": [],
+        },
+        {
+            "name": "compare-not-comparable",
+            "page": "Compare",
+            "url": f"compare.html#a={fp['tiering off']}&b={fp['other shape']}",
+            "do": [],
+        },
+        {
+            "name": "compare-invalid",
+            "page": "Compare",
+            "url": f"compare.html#a={fp['io-threads 1']}&b={fp['one rep']}",
+            "do": [],
+        },
         {
             "name": "compare-notice",
             "page": "Compare",
-            "url": f"compare.html#a=no-such-run&b={PR_ID}",
+            "url": f"compare.html#a=no-such-result&b={fp['tiering on']}",
             "do": [],
         },
         {
             "name": "compare-load-error",
             "page": "Compare",
-            "url": f"compare.html#a=ts-gone&b={BASE_ID}",
+            "url": f"compare.html#a={fp[GONE]}&b={fp['io-threads 1']}",
             "do": [],
             "net404": True,
         },
         {
-            "name": "compare-no-common",
-            "page": "Compare",
-            "url": f"compare.html#a=ts-solo&b={BASE_ID}",
-            "do": [],
-        },
-        {
-            "name": "history",
-            "page": "History",
-            "url": f"history.html#b=valkey-io/valkey:unstable&s={sets}",
-            "do": ["fields"],
-        },
-        {
-            "name": "history-continuous",
-            "page": "History",
-            "url": f"history.html#b=valkey-io/valkey:unstable&s={cont}",
+            "name": "commits",
+            "page": "Over commits",
+            "url": f"commits.html#c={cell['tiering off']}",
             "do": ["tip"],
         },
         {
-            "name": "history-releases",
-            "page": "History",
-            "url": f"history.html#b={quote('valkey-io/valkey:*releases', safe='')}&s={cont}",
+            "name": "commits-one-point",
+            "page": "Over commits",
+            "url": f"commits.html#c={cell['io-threads 9']}",
             "do": [],
         },
         {
-            "name": "history-no-data",
-            "page": "History",
-            "url": f"history.html#b=valkey-io/valkey:unstable&s={sets}&m=mem",
+            "name": "commits-no-data",
+            "page": "Over commits",
+            "url": f"commits.html#c={cell['tiering off']}&m=mem",
             "do": [],
         },
         {
-            "name": "history-load-error",
-            "page": "History",
-            "url": "history.html#b=valkey-io/valkey:gone&s=gone",
+            "name": "commits-notice",
+            "page": "Over commits",
+            "url": "commits.html#c=no-such-cell",
             "do": [],
-            "net404": True,
-        },
-        # the same branch reached by a hash change, from a branch the page did draw
-        {
-            "name": "history-load-error-on-hash-change",
-            "page": "History",
-            "url": f"history.html#b=valkey-io/valkey:unstable&s={sets}",
-            "do": ["hashgone"],
-            "hash": "#b=valkey-io/valkey:gone&s=gone",
-            "net404": True,
         },
         {
-            "name": "cells-empty",
-            "page": "Cells over time",
-            "url": "cells.html#",
-            "do": ["runs", "picker"],
-        },
-        {
-            "name": "cells",
-            "page": "Cells over time",
-            "url": f"cells.html#c=ts-a/{quote(cell)}&c=ts-b/{quote(cell)}",
+            "name": "overlay",
+            "page": "Overlay",
+            "url": f"overlay.html#r={fp['tiering off']}&r={fp['tiering on']}",
             "do": ["chart"],
         },
         {
-            "name": "cells-sections",
-            "page": "Cells over time",
-            "url": f"cells.html#c=ts-sect/{quote(sect_cell)}",
+            "name": "overlay-one-hidden",
+            "page": "Overlay",
+            "url": f"overlay.html#r={fp['tiering off']}&r={fp['tiering on']}&hide={fp['tiering on']}",
             "do": [],
         },
         {
-            "name": "cells-load-error",
-            "page": "Cells over time",
-            "url": f"cells.html#c=ts-gone/{quote(cell)}",
-            "do": [],
-            "net404": True,
-        },
-        {
-            "name": "scenarios",
-            "page": "Scenarios",
-            "url": f"scenarios.html#s={cont}&src0.repo=valkey-io/valkey&src0.branch=9.2.0",
-            "do": ["runs"],
-        },
-        {
-            "name": "scenarios-two-sources",
-            "page": "Scenarios",
-            "url": f"scenarios.html#s={sets}&src0.repo=valkey-io/valkey&src0.branch=unstable"
-            "&src1.repo=valkey-io/valkey&src1.branch=set-member-ttl",
-            "do": [],
-        },
-        # every repository and branch with runs of the scenario is a source already, so Add source adds none
-        {
-            "name": "scenarios-every-source",
-            "page": "Scenarios",
-            "url": f"scenarios.html#s={cont}&src0.repo=valkey-io/valkey&src0.branch=unstable"
-            "&src1.repo=valkey-io/valkey&src1.branch=9.2.0"
-            "&src2.repo=valkey-io/valkey&src2.branch=setups",
-            "do": ["addsource"],
-        },
-        {
-            "name": "scenarios-one-line-per-cell",
-            "page": "Scenarios",
-            "url": "scenarios.html#s=flat",
+            "name": "overlay-no-series",
+            "page": "Overlay",
+            "url": f"overlay.html#r={fp['io-threads 1']}",
             "do": [],
         },
         {
-            "name": "scenarios-picker",
-            "page": "Scenarios",
-            "url": f"scenarios.html#s={cont}&src0.repo=valkey-io/valkey&src0.branch=9.2.0",
+            "name": "overlay-series-off",
+            "page": "Overlay",
+            "url": f"overlay.html#r={fp['tiering off']}&off=ops,used_memory",
+            "do": ["seriesall"],
+        },
+        {
+            "name": "overlay-empty",
+            "page": "Overlay",
+            "url": "overlay.html#",
             "do": ["picker"],
         },
         {
-            "name": "scenarios-load-error",
-            "page": "Scenarios",
-            "url": "scenarios.html#s=gone&src0.repo=valkey-io/valkey&src0.branch=gone",
+            "name": "overlay-load-error",
+            "page": "Overlay",
+            "url": f"overlay.html#r={fp[GONE]}",
             "do": [],
             "net404": True,
-        },
-        {
-            "name": "scenarios-sections",
-            "page": "Scenarios",
-            "url": f"scenarios.html#s={cont}&src0.repo=valkey-io/valkey"
-            "&src0.branch=9.2.0&src0.run=ts-sect",
-            "do": [],
         },
     ]
 
 
 @pytest.fixture(scope="module")
 def served(tmp_path_factory):
-    """The site built from the fixtures, served on the loopback address."""
+    """The site built from the fixture, served on the loopback address."""
     if not shutil.which("node") or not _playwright():
         pytest.skip("node or playwright-core not available")
     d = tmp_path_factory.mktemp("ui")
-    ds = docs()
-    for name, doc in ds.items():
-        assert schema.check_doc(doc, name) == [], name
-    metrics = json.loads(
-        (Path(site.__file__).resolve().parent / "metrics.json").read_text()
-    )["metrics"]
-    site.write_site(list(ds.values()), d / "site", metrics)
-    (
-        d / "site" / "data" / f"ts-gone.json{site.GZ}"
-    ).unlink()  # a manifest entry whose run file the site does not serve
+    docs, binaries, hosts = documents()
+    write_site(d / "site", docs, binaries, hosts)
+    gone = docs[GONE]["rundef"]["fingerprint"]
+    (d / "site" / "data" / gone / f"result.json{GZ}").unlink()
     srv = ThreadingHTTPServer(
         ("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(d / "site"))
     )
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        yield f"http://127.0.0.1:{srv.server_address[1]}", d, ds
+        yield f"http://127.0.0.1:{srv.server_address[1]}", d, docs
     finally:
         srv.shutdown()
 
 
 @pytest.fixture(scope="module")
 def report(served):
-    base, d, ds = served
+    base, d, docs = served
     sfile = d / "states.json"
-    sfile.write_text(json.dumps(states(ds)))
+    sfile.write_text(json.dumps(states(docs)))
     out = subprocess.run(
         [
             "node",
@@ -548,14 +539,16 @@ def test_each_element_is_drawn_on_the_pages_it_names(report):
     assert gaps == {p: sorted(v) for p, v in PAGE_ALLOWANCE.items()}
 
 
-def test_a_hash_change_the_page_cannot_render_replaces_the_view(report):
-    """History, on a branch it drew, sent to a branch whose run file the site does not serve: the page shows the
-    Load Error and the view it drew before is gone, as on a first load that fails."""
-    st = next(
-        s for s in report["states"] if s["state"] == "history-load-error-on-hash-change"
-    )
+def test_a_result_the_site_does_not_serve_replaces_the_view(report):
+    """The Result view, sent to a result whose file the site does not serve, shows the Load Error and no view."""
+    st = next(s for s in report["states"] if s["state"] == "result-load-error")
     assert "Load Error" in st["drawn"]
-    assert [n for n in ("History View", "History Graph") if n in st["drawn"]] == []
+    assert [n for n in ("Result Readings", "Reps Table") if n in st["drawn"]] == []
+
+
+def test_no_page_says_run_single_run_session_or_sitting(report):
+    """No rendered page text holds run, single run, session or sitting: the model has none of them."""
+    assert {s["state"]: s["banned"] for s in report["states"] if s.get("banned")} == {}
 
 
 def test_every_state_opened_what_it_names(report):

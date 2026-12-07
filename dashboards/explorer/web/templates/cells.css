@@ -1,14 +1,24 @@
-/* Cells over time: the page's own picker; the chips, sidebar and cards are the shared view in app.css */
-.masthead { position: static; } /* the chips and the picker can be tall: let them scroll away */
-/* Run: a dropdown of checkboxes, one per run that holds the cell */
-.runs { position: relative; }
-.runs .control-label { color: var(--mute); }
-.runs-pick > summary { list-style: none; cursor: pointer; border: 1px solid var(--ink-2); border-radius: 2px; padding: 4px 8px; min-width: 16rem;
-  font-size: var(--step-0); background: var(--paper); }
-.runs-pick > summary::-webkit-details-marker { display: none; }
-.runs-pick > summary::after { content: " \25be"; color: var(--mute); }
-.runs-pick[open] > fieldset { position: absolute; z-index: 4; top: 100%; left: 0; margin: 2px 0 0; padding: 4px 0; border: 1px solid var(--ink-2);
-  background: var(--paper); width: max-content; max-width: min(40rem, calc(100vw - 2 * var(--s3))); max-height: 20rem; overflow-y: auto;
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--ink) 14%, transparent); display: grid; }
-.runs-pick label { display: flex; gap: 6px; align-items: baseline; padding: 3px 8px; cursor: pointer; font-size: var(--step-0); }
-.runs-pick label:hover { background: var(--paper-2); }
+/* Cells, Cell, Result and Overlay: the filter row, the rundef columns and the pick bar. The chips, the series
+   sidebar and the cards are the shared view in app.css. */
+.masthead { position: static; } /* the filters and the chips can be tall: let them scroll away */
+.selectors#filters { flex-wrap: wrap; }
+
+/* the Cells index: one row per cell, its rundefs' medians in the last column */
+table.cells th[scope=row] { max-width: 28rem; }
+table.cells .medians { display: grid; gap: 2px; }
+table.cells .rundef-median { white-space: nowrap; }
+table.cells .sub { color: var(--mute); font-size: var(--step--1); }
+
+/* the Cell view: a column per rundef, a row per thing that differs */
+table.rundefs thead th { vertical-align: top; }
+table.rundefs .sub { display: block; color: var(--mute); font-size: var(--step--1); font-weight: 400; }
+table.rundefs tr.median td { font-variant-numeric: tabular-nums; }
+table.rundefs tr.grouphead th { background: var(--paper-2); font-size: var(--step--1); letter-spacing: 0.04em;
+  text-transform: uppercase; color: var(--mute); }
+table.rundefs td .mono { white-space: pre-wrap; }
+.pickbox { display: inline-flex; gap: 4px; align-items: baseline; font-weight: 400; font-size: var(--step--1); }
+.pickbar { display: flex; gap: var(--s2); align-items: baseline; flex-wrap: wrap; margin: var(--s2) 0; }
+.pickbar .sub { color: var(--mute); }
+
+/* the Result view: the keys of its binary, host and inputs on one row */
+.fps { display: flex; gap: var(--s2) var(--s3); flex-wrap: wrap; margin-top: var(--s2); }

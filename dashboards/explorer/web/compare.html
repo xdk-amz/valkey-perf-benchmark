@@ -13,27 +13,20 @@
   <div class="title">
     <h1 id="top" data-ui="Page Title">Valkey benchmark results: compare</h1>
     <span class="meta" id="meta" data-ui="Data Line">loading data</span>
-    <nav class="views" aria-label="Views" data-ui="Nav"><a data-ui="Nav Link" data-ui-of="index.html" href="index.html" target="_self">Single run</a> · <a data-ui="Nav Link" data-ui-of="compare.html" href="compare.html" target="_self" aria-current="page">Compare</a> · <a data-ui="Nav Link" data-ui-of="history.html" href="history.html" target="_self">History</a> · <a data-ui="Nav Link" data-ui-of="cells.html" href="cells.html" target="_self">Cells over time</a> · <a data-ui="Nav Link" data-ui-of="scenarios.html" href="scenarios.html" target="_self">Scenarios</a></nav>
+    <nav class="views" aria-label="Views" data-ui="Nav"><a data-ui="Nav Link" data-ui-of="index.html" href="index.html" target="_self">Cells</a> · <a data-ui="Nav Link" data-ui-of="compare.html" href="compare.html" target="_self" aria-current="page">Compare</a> · <a data-ui="Nav Link" data-ui-of="overlay.html" href="overlay.html" target="_self">Overlay</a></nav>
   </div>
-  <div class="selectors compare" role="group" aria-label="Series and bar">
-    <fieldset class="pick" id="pick-a" data-ui="Run Picker" data-ui-of="A"><legend>A</legend>
-      <label class="control" data-ui="Picker Level" data-ui-of="A slice"><span>A slice</span><select id="sel-a-slice"></select></label>
-    </fieldset>
-    <fieldset class="pick" id="pick-b" data-ui="Run Picker" data-ui-of="B"><legend>B</legend>
-      <label class="control" data-ui="Picker Level" data-ui-of="B slice"><span>B slice</span><select id="sel-b-slice"></select></label>
-      <p class="note" id="b-none" data-ui="No Shared Cell Note" hidden>No build shares cells with A.</p>
-    </fieldset>
+  <div class="selectors compare" role="group" aria-label="The two results and the bar">
+    <fieldset class="pick" id="pick-a" data-ui="Result Picker" data-ui-of="A"><legend>A</legend></fieldset>
+    <fieldset class="pick" id="pick-b" data-ui="Result Picker" data-ui-of="B"><legend>B</legend></fieldset>
     <fieldset class="pick bar" data-ui="Bar Controls"><legend>Bar</legend>
       <label class="control" data-ui="Bar Input" data-ui-of="relative"><span>Bar (%)</span><input type="number" id="bar-rel" min="0" step="0.5"></label>
-      <label class="control" data-ui="Bar Input" data-ui-of="absolute"><span>Bar (ns per call)</span><input type="number" id="bar-abs" min="0" step="5"></label>
+      <label class="control" data-ui="Bar Input" data-ui-of="absolute"><span>Bar</span><input type="number" id="bar-abs" min="0" step="5"></label>
     </fieldset>
   </div>
 </header>
 <main>
   <div id="out"></div>
 </main>
-<aside class="drawer" id="drawer" data-ui="Fingerprint Drawer" role="dialog" aria-label="Benchmark Fingerprint fields" hidden></aside>
-<script src="inflate.js"></script><script src="common.js"></script><script src="series.js"></script>
-<script src="templates/compare.js"></script>
+<script src="inflate.js"></script><script src="model.js"></script><script src="common.js"></script><script src="series.js"></script><script src="templates/compare.js"></script>
 </body>
 </html>

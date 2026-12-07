@@ -1,10 +1,11 @@
 /* The UI schema's conformance check: in every page and state, each element the page draws is one the schema
-   names (dashboards/explorer/ui/schema.json), no visible text sits outside a named element, and nothing throws.
+   names (dashboards/explorer/ui/schema.json), no visible text sits outside a named element, no visible text
+   holds a word the model does not have (run, single run, session, sitting), and nothing throws.
 
    usage: node tests/schema_ui.js <base url> <shots dir> <states json> <schema json>
    The states file is [{name, page, url, do: [<action>], hash, net404}]; the actions are the ones NEXT below,
-   and `hash` is the hash an action sets. A state with `net404` is one whose run file the site does not serve, so
-   the browser's own 404 is not an error there.
+   and `hash` is the hash an action sets. A state with `net404` is one whose result file the site does not serve,
+   so the browser's own 404 is not an error there.
    Writes a
    screenshot per state and prints a JSON report; exit 1 when a state breaks the schema. Used by
    tests/test_explorer_ui.py. */
@@ -23,7 +24,7 @@ fs.mkdirSync(shots, { recursive: true });
 /* every element the page draws, and every text node with ink in it that sits outside one; a hidden node shows
    nothing, so it is not stray */
 function conformance(names) {
-  const out = { unknown: [], stray: [], drawn: [], of: {} };
+  const out = { unknown: [], stray: [], drawn: [], of: {}, banned: [] };
   const seen = new Set();
   document.querySelectorAll("[data-ui]").forEach((e) => {
     const n = e.getAttribute("data-ui");
@@ -42,6 +43,8 @@ function conformance(names) {
     }
     return !!e.getClientRects().length;
   };
+  /* the words the model does not have: a page that still says one of them has a view or a term left over */
+  const BANNED = /\b(single\s+runs?|runs?|sessions?|sittings?)\b/i;
   const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let t = w.nextNode(); t; t = w.nextNode()) {
     if (!/\S/.test(t.nodeValue)) continue;
@@ -49,6 +52,11 @@ function conformance(names) {
     if (!p || p.tagName === "SCRIPT" || p.tagName === "STYLE") continue;
     if (!shown(p)) continue;
     if (!p.closest("[data-ui]")) out.stray.push(t.nodeValue.trim().slice(0, 60));
+    /* A value a publisher recorded is printed verbatim, always in the mono font (a pre, a code or .mono):
+       the ban is on the pages' OWN words, not on a config key or a rerun command the data carries. */
+    if (p.closest(".mono, pre, code")) continue;
+    const m = BANNED.exec(t.nodeValue);
+    if (m && out.banned.length < 8) out.banned.push(`${m[0]}: ${t.nodeValue.trim().slice(0, 60)}`);
   }
   return out;
 }
@@ -81,39 +89,38 @@ const ACTIONS = {
     }, null, { timeout: 10000 });
     return null;
   },
+  // the drawer of a rundef's declared fields: its binary, its host and its inputs
   fields: async (p) => {
-    const b = await p.$('[data-ui="Fingerprint Fields Button"]');
-    if (!b) return "the page has no fingerprint";
+    const b = await p.$('[data-ui="Declared Fields Button"]');
+    if (!b) return "the page names no declared fields";
     await b.click();
-    await p.waitForSelector('[data-ui="Fingerprint Fields Table"]', { timeout: 10000 });
+    await p.waitForSelector('[data-ui="Declared Fields Table"]', { timeout: 10000 });
     return null;
   },
-  exact: async (p) => {
-    const off = await open(p, '[data-ui="Exact Values Fold"]');
-    if (off) return off;
-    await p.waitForSelector('[data-ui="Exact Values Table"]', { timeout: 10000 });
+  // every rep of a result, with its time and the data set it came in
+  reps: async (p) => open(p, '[data-ui="Reps Table"]'),
+  // two rundefs of a cell picked, which is what opens Compare
+  pick: async (p) => {
+    const sel = '[data-ui="Rundefs Table"] input[type=checkbox]';
+    if ((await p.$$(sel)).length < 2) return "the cell has under two rundefs to pick";
+    /* the view redraws on a pick, so the second box is found again after the first click */
+    for (const i of [0, 1]) {
+      const boxes = await p.$$(sel);
+      await boxes[i].click();
+      await p.waitForTimeout(100);
+    }
+    await p.waitForFunction(() => {
+      const b = document.querySelector('[data-ui="Compare Picks"]');
+      return b && b.querySelector("a");
+    }, null, { timeout: 10000 });
     return null;
   },
-  // a cell: the first hit box of a panel, which opens its cell view
-  opencell: async (p) => {
-    const c = await p.$("[data-cell]");
-    if (!c) return "the page draws no cell to open";
-    await c.click();
-    await p.waitForSelector('[data-ui="Cell Title"]', { timeout: 10000 });
+  // every series back on, after a state that opened with some of them off
+  seriesall: async (p) => {
+    const b = await p.$('[data-ui="Series All None"] button');
+    if (!b) return "the page has no series picks";
+    await b.click();
     return null;
-  },
-  cfg: async (p) => {
-    const off = await open(p, '[data-ui="Config Fold"]');
-    if (off) return off;
-    await p.waitForSelector('[data-ui="Config Diff Table"]', { timeout: 10000 });
-    return null;
-  },
-  stored: async (p) => open(p, '[data-ui="Cell As Stored"]'),
-  runs: async (p) => open(p, '[data-ui="Runs Fold"]'),
-  only: async (p) => {
-    const a = await open(p, '[data-ui="Only On Side Fold"]');
-    const b = await open(p, '[data-ui="Setups Only One Side Fold"]');
-    return a && b ? `${a}; ${b}` : null;
   },
   // a time chart reads its values out at the second the arrow keys walk to
   chart: async (p) => {
@@ -129,7 +136,7 @@ const ACTIONS = {
   },
   // a point's own table, which only a hover or the focus shows
   tip: async (p) => {
-    const pt = await p.$('[data-ui="History Graph"] g.pt');
+    const pt = await p.$('[data-ui="Commits Graph"] g.pt');
     if (!pt) return "the page draws no point";
     await pt.hover();
     await p.waitForFunction(() => {
@@ -138,19 +145,12 @@ const ACTIONS = {
     }, null, { timeout: 10000 });
     return null;
   },
-  // The state's own `hash`, set the way a reader editing the address bar or going Back sets it. A hash whose run
-  // file the site does not serve must leave the Load Error in place of the view, never the view it drew before.
+  // The state's own `hash`, set the way a reader editing the address bar or going Back sets it. A hash whose
+  // result file the site does not serve must leave the Load Error in place of the view.
   hashgone: async (p, st) => {
     if (!st.hash) return "the state names no hash";
     await p.evaluate((x) => { location.hash = x; }, st.hash);
-    // the state's own test reads what the page drew, so a page that draws no error is reported, not thrown
     await p.waitForSelector('[data-ui="Load Error"]', { timeout: 10000 }).catch(() => null);
-    return null;
-  },
-  addsource: async (p) => {
-    const b = await p.$('[data-ui="Add Source"] button');
-    if (!b) return "the page has no Add source";
-    await b.click();
     return null;
   },
 };
@@ -195,13 +195,14 @@ const ACTIONS = {
       if (why) off.push(`${a}: ${why}`);
       await p.waitForTimeout(150);
     }
-    /* a state that asks for a run file the site does not serve expects the browser's own 404 */
+    /* a state that asks for a result file the site does not serve expects the browser's own 404 */
     const mine = st.net404 ? errs.filter((e) => !/Failed to load resource|404/.test(e)) : errs.slice();
     const c = await p.evaluate(conformance, names);
     await p.screenshot({ path: path.join(shots, `${st.name}.png`), fullPage: true });
     const wide = await p.evaluate(() => document.documentElement.scrollWidth > innerWidth + 2);
     const s = { state: st.name, page: st.page, errs: mine, unknown: c.unknown, stray: c.stray,
       elements: c.drawn.length, drawn: c.drawn, horizontal_scroll: wide };
+    if (c.banned.length) s.banned = c.banned;
     if (off.length) s.off = off;
     report.states.push(s);
     for (const n of c.drawn) {
@@ -212,7 +213,7 @@ const ACTIONS = {
     for (const [n, of] of Object.entries(c.of)) {
       report.of[n] = [...new Set([...(report.of[n] || []), ...of])].slice(0, 4);
     }
-    if (mine.length || c.unknown.length || c.stray.length) bad.push(s);
+    if (mine.length || c.unknown.length || c.stray.length || c.banned.length) bad.push(s);
     errs.length = 0;
   }
   await p.close();
@@ -224,7 +225,8 @@ const ACTIONS = {
       "the pages broke the schema in " +
         bad.map((s) => s.state).join(", ") +
         ": " +
-        JSON.stringify(bad.map((s) => ({ state: s.state, errs: s.errs, unknown: s.unknown, stray: s.stray.slice(0, 5) })))
+        JSON.stringify(bad.map((s) => ({ state: s.state, errs: s.errs, unknown: s.unknown, stray: s.stray.slice(0, 5),
+          banned: (s.banned || []).slice(0, 5) })))
     );
     process.exit(1);
   }

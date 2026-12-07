@@ -3,25 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Valkey benchmark results</title>
+<title>Valkey benchmark results: cells</title>
 <base target="_blank">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="templates/cells.css">
 </head>
 <body>
 <header class="masthead" data-ui="Masthead">
   <div class="title">
     <h1 id="top" data-ui="Page Title">Valkey benchmark results</h1>
     <span class="meta" id="meta" data-ui="Data Line">loading data</span>
-    <nav class="views" aria-label="Views" data-ui="Nav"><a data-ui="Nav Link" data-ui-of="index.html" href="index.html" target="_self" aria-current="page">Single run</a> · <a data-ui="Nav Link" data-ui-of="compare.html" href="compare.html" target="_self">Compare</a> · <a data-ui="Nav Link" data-ui-of="history.html" href="history.html" target="_self">History</a> · <a data-ui="Nav Link" data-ui-of="cells.html" href="cells.html" target="_self">Cells over time</a> · <a data-ui="Nav Link" data-ui-of="scenarios.html" href="scenarios.html" target="_self">Scenarios</a></nav>
+    <nav class="views" aria-label="Views" data-ui="Nav"><a data-ui="Nav Link" data-ui-of="index.html" href="index.html" target="_self" aria-current="page">Cells</a> · <a data-ui="Nav Link" data-ui-of="compare.html" href="compare.html" target="_self">Compare</a> · <a data-ui="Nav Link" data-ui-of="overlay.html" href="overlay.html" target="_self">Overlay</a></nav>
   </div>
-  <div class="selectors" role="group" aria-label="Run">
-    <div class="pick" id="pick-run" data-ui="Run Picker" data-ui-of="Single run"></div>
-  </div>
+  <div class="selectors" id="filters" role="group" aria-label="Narrow the cells" data-ui="Cells Filters"></div>
 </header>
 <main>
   <div id="out"></div>
 </main>
-<aside class="drawer" id="drawer" data-ui="Fingerprint Drawer" role="dialog" aria-label="Benchmark Fingerprint fields" hidden></aside>
-<script src="inflate.js"></script><script src="common.js"></script><script src="series.js"></script><script src="templates/single-run.js"></script>
+<script src="inflate.js"></script><script src="model.js"></script><script src="common.js"></script><script src="templates/cells-index.js"></script>
 </body>
 </html>

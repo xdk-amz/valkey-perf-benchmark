@@ -1,10 +1,10 @@
-/* Per-second series of a cell's reps (SCHEMA.md, a rep's series): one chart per series over time, shared by
-   Single run's cell view and Cells over time. Needs common.js. */
+/* Per-second series of a result's reps (SCHEMA.md, a rep's series): one chart per series over time, shared by
+   the Result view and Overlay. Needs common.js. */
 "use strict";
 
 // Every series a rep may carry, in the order the pages show them, by section. The same ids in the same order are
-// cells.py SERIES_IDS, which the run-file check validates against; SCHEMA.md names each one's source. A section
-// appears only when a cell on the page has data for one of its series.
+// cells.py SERIES_IDS, which the result-file check validates against; SCHEMA.md names each one's source. A
+// section appears only when a result on the page has data for one of its series.
 const SERIES_DEFS = [
   { id: "ops", group: "Throughput", name: "Throughput, as the server counts it", unit: "ops/s" },
   { id: "total_commands_s", group: "Throughput", name: "Commands processed", unit: "ops/s" },
@@ -59,12 +59,12 @@ const SERIES_DEFS = [
   { id: "server_set_p50_us", group: "Latency (server)", name: "Server SET time p50", unit: "µs" },
   { id: "server_set_p99_us", group: "Latency (server)", name: "Server SET time p99", unit: "µs" },
 ];
-const SERIES_NOTE = "0 s is the start of the measured run; the populate and warmup before it are negative. A counter is "
+const SERIES_NOTE = "0 s is the start of the measured phase; the populate and warmup before it are negative. A counter is "
   + "shown as its per-second rate, a gauge as it was read. Server command time is the time the server spent in each "
   + "command (LATENCY HISTOGRAM, interpolated in its power-of-2 buckets), not the client's latency. Values in memory are "
   + "the keys whose value is not in external storage (INFO). Tiering, Throttle, Spill Pipeline and Promotion need a "
   + "build with external storage on.";
-const PHASE_LABEL = { populate: "populate", after_populate: "after populate", warmup: "warmup", run: "run" };
+const PHASE_LABEL = { populate: "populate", after_populate: "after populate", warmup: "warmup", run: "measured" };
 
 // What a rep's series were matched to its readings by, where that was not recorded (SCHEMA.md, series_match;
 // cells.py SERIES_MATCHES holds the same values). "exact" and no value at all are recorded matches and say
@@ -74,19 +74,19 @@ const MATCH_NOTES = {
   "time-order": "Per-second series matched by sampling-time order, not recorded.",
   unmatched: "Per-second series not matched to a rep, not recorded: they are one of the cell's own reps.",
 };
-// The note for a set of cells whose series are drawn: a line per inferred match among the reps that carry
-// series, or null when every one of them was recorded. Every view that charts series goes through cellCharts or
-// cellTimeCharts below, which show it above their charts.
-function matchNote(cells) {
-  const marks = new Set((cells || []).filter(Boolean).flatMap((c) => c.reps).filter((r) => r.series).map((r) => r.series_match));
+// The note for a set of results whose series are drawn: a line per inferred match among the reps that carry
+// series, or null when every one of them was recorded. Every view that charts series goes through resultCharts
+// or resultTimeCharts below, which show it above their charts.
+function matchNote(docs) {
+  const marks = new Set((docs || []).filter(Boolean).flatMap((d) => d.reps).filter((r) => r.series).map((r) => r.series_match));
   const said = Object.keys(MATCH_NOTES).filter((k) => marks.has(k));
   return said.length ? said.map((k) => MATCH_NOTES[k]).join(" ") : null;
 }
 
-const hasSeries = (cell) => cell.reps.some((r) => r.series);
-const seriesIds = (cells) => SERIES_DEFS.filter((d) => cells.some((c) => c.reps.some((r) => r.series && r.series[d.id]))).map((d) => d.id);
+const hasSeries = (doc) => doc.reps.some((r) => r.series);
+const seriesIds = (docs) => SERIES_DEFS.filter((d) => docs.some((x) => x.reps.some((r) => r.series && r.series[d.id]))).map((d) => d.id);
 
-// one rep's line, on seconds from the start of its run phase
+// one rep's line, on seconds from the start of its measured phase
 function repLine(rep, id) {
   const s = rep.series;
   if (!s || !s[id]) return null;
@@ -94,10 +94,10 @@ function repLine(rep, id) {
   return { pts: s.t.map((t, i) => [t - r0, s[id][i]]).filter(([, v]) => v != null),
     phases: Object.entries(s.phases).map(([p, t]) => [p, t - r0]) };
 }
-// a cell's line: each valid rep's, their median at each whole second at least half of them reach, and the median
-// start of each phase
-function cellLine(cell, id) {
-  const reps = cell.reps.filter((r) => r.ok !== false).map((r) => repLine(r, id)).filter(Boolean);
+// a result's line: each valid rep's, their median at each whole second at least half of them reach, and the
+// median start of each phase
+function resultLine(doc, id) {
+  const reps = doc.reps.filter((r) => r.ok !== false).map((r) => repLine(r, id)).filter(Boolean);
   if (!reps.length) return null;
   const at = new Map();
   for (const l of reps) for (const [x, v] of l.pts) { const k = Math.round(x); if (!at.has(k)) at.set(k, []); at.get(k).push(v); }
@@ -106,7 +106,7 @@ function cellLine(cell, id) {
   for (const l of reps) for (const [p, x] of l.phases) { if (!ph.has(p)) ph.set(p, []); ph.get(p).push(x); }
   return { reps, med, phases: [...ph].map(([p, xs]) => [p, median(xs)]).sort((a, b) => a[1] - b[1]) };
 }
-// the median of a line over its run phase (x >= 0)
+// the median of a line over its measured phase (x >= 0)
 const runMedian = (pts) => { const vs = pts.filter(([x]) => x >= 0).map(([, v]) => v); return vs.length ? median(vs) : null; };
 
 // a value in its unit to p significant digits; bytes in the binary unit of at (default: the value itself)
@@ -156,7 +156,7 @@ function timeChart(def, lines, marks) {
   });
   for (const t of niceTicks(x0, x1, 7)) kids.push(svg("text", { class: "tick", x: X(t), y: TOP + PH + 14, "text-anchor": "middle" }, `${t}`));
   kids.push(svg("line", { class: "axis", x1: L, x2: W - R, y1: TOP + PH, y2: TOP + PH }));
-  kids.push(svg("text", { class: "atitle", x: L + (W - L - R) / 2, y: H - 3, "text-anchor": "middle" }, "seconds from the start of the run"));
+  kids.push(svg("text", { class: "atitle", x: L + (W - L - R) / 2, y: H - 3, "text-anchor": "middle" }, "seconds from the start of the measured phase"));
   // a phase mark per phase start; marks of several lines within a second of each other share one label
   const labelled = [];
   for (const m of marks) {
@@ -194,32 +194,28 @@ function timeChart(def, lines, marks) {
   return fig(svg("svg", { class: "tseries", viewBox: `0 0 ${W} ${H}`, width: "100%" }, kids), readout);
 }
 
-// a cell's charts: each rep thin, their median per second thick, its phase marks, under how its series were
+// a result's charts: each rep thin, their median per second thick, its phase marks, under how its series were
 // matched when that was inferred
-function cellCharts(cell) {
-  const note = matchNote([cell]);
-  const panels = h("div", { class: "panels" }, seriesIds([cell]).map((id) => {
-    const def = SERIES_DEFS.find((d) => d.id === id), l = cellLine(cell, id);
+function resultCharts(doc) {
+  const note = matchNote([doc]);
+  const panels = h("div", { class: "panels" }, seriesIds([doc]).map((id) => {
+    const def = SERIES_DEFS.find((d) => d.id === id), l = resultLine(doc, id);
     const lines = l ? [...l.reps.map((r) => ({ pts: r.pts, color: LINE_COLORS[0], thin: true })), { label: "median", pts: l.med, color: LINE_COLORS[0] }] : [];
     return timeChart(def, lines, l ? l.phases.map(([name, x]) => ({ name, x })) : []);
   }));
   return note ? h("div", {}, h("p", { class: "note", "data-ui": "Series Match Note" }, note), panels) : panels;
 }
-// the link to a set of cells over time: each named by its run and cell id, plus any more of that page's state
-const cellsHref = (keys, more) => `cells.html#${new URLSearchParams([...keys.map((k) => ["c", k]), ...(more || [])])}`;
-const cellKey = (runId, cellId) => `${runId}/${cellId}`;
+// ---------- the overlay view ----------
+// Overlay draws several results on one set of charts: a chip per result, the series as checkboxes, a card per
+// result and a chart per series. An item is { key: <rundef fingerprint>, label, color, doc }, or { missing } for
+// one with no line; off holds the series ids not shown and setOff(next) takes the new set.
+const LINES_NOTE = `Each line is a result's median over its reps per second. ${SERIES_NOTE}`;
 
-// ---------- the cells over time view ----------
-// Cells over time and Compare's cell view show the same thing for a set of cells: a chip per cell, the series as
-// checkboxes, a card per cell and a chart per series. A cell is { key: cellKey(run, cell), label, color, cell },
-// or { missing } for one with no line; off holds the series ids not shown and setOff(next) takes the new set.
-const LINES_NOTE = `Each line is a cell's median over its reps per second. ${SERIES_NOTE}`;
-
-// a chip: a checkbox that shows or hides the cell's line, the name the page gives it, and what it has no line for
-function cellChip(c, on, toggle, body, ...kids) {
-  return h("span", { class: "chip", style: `border-left-color: ${c.color}`, "data-ui": "Cell Chip", "data-ui-of": c.key },
+// a chip: a checkbox that shows or hides the result's line, the name the page gives it, and what it has no line for
+function resultChip(c, on, toggle, body, ...kids) {
+  return h("span", { class: "chip", style: `border-left-color: ${c.color}`, "data-ui": "Result Chip", "data-ui-of": c.key },
     h("label", {}, h("input", { type: "checkbox", checked: on && !c.missing, disabled: !!c.missing, onchange: toggle }), body,
-      c.missing ? h("span", { class: "sub" }, ` (${c.missing})`) : c.cell && !hasSeries(c.cell) ? h("span", { class: "sub" }, " (no per-second series)") : null),
+      c.missing ? h("span", { class: "sub" }, ` (${c.missing})`) : c.doc && !hasSeries(c.doc) ? h("span", { class: "sub" }, " (no per-second series)") : null),
     ...kids);
 }
 // a checkbox per series the cells have, by group, with All and None
@@ -231,22 +227,22 @@ function seriesPicks(ids, off, setOff) {
     h("label", {}, h("input", { type: "checkbox", checked: !off.has(d.id),
       onchange: (e) => { const n = new Set(off); e.target.checked ? n.delete(d.id) : n.add(d.id); setOff(n); } }), d.name))))];
 }
-// a card per cell: its throughput over its measured part
-function cellCards(cs) {
-  const xs = cs.map((c) => [c, cellLine(c.cell, "ops")]).filter(([, l]) => l);
+// a card per result: its throughput over its measured part
+function resultCards(cs) {
+  const xs = cs.map((c) => [c, resultLine(c.doc, "ops")]).filter(([, l]) => l);
   if (!xs.length) return null;
-  return h("div", { class: "cards" }, xs.map(([c, l]) => h("div", { class: "card", style: `border-top-color: ${c.color}`, "data-ui": "Cell Card", "data-ui-of": c.key },
-    h("div", { class: "big" }, seriesFmt(runMedian(l.med), "ops/s")), h("div", { class: "sub" }, `median ops/s over the run · ${c.label}`))));
+  return h("div", { class: "cards" }, xs.map(([c, l]) => h("div", { class: "card", style: `border-top-color: ${c.color}`, "data-ui": "Result Card", "data-ui-of": c.key },
+    h("div", { class: "big" }, seriesFmt(runMedian(l.med), "ops/s")), h("div", { class: "sub" }, `median ops/s over the measured phase · ${c.label}`))));
 }
-// one chart per series shown, a line per cell with its phase marks in the cell's colour, under how the cells'
-// series were matched where that was inferred
-function cellTimeCharts(cs, ids, off) {
+// one chart per series shown, a line per result with its phase marks in the result's colour, under how the
+// results' series were matched where that was inferred
+function resultTimeCharts(cs, ids, off) {
   const shown = ids.filter((id) => !off.has(id));
-  if (!cs.length || !shown.length) return h("p", { class: "note", "data-ui": "Empty Note" }, "None of the cells shown has per-second series.");
-  const note = matchNote(cs.map((c) => c.cell));
+  if (!cs.length || !shown.length) return h("p", { class: "note", "data-ui": "Empty Note" }, "None of the results shown has per-second series.");
+  const note = matchNote(cs.map((c) => c.doc));
   const panels = h("div", { class: "panels" }, shown.map((id) => {
     const def = SERIES_DEFS.find((d) => d.id === id);
-    const ls = cs.map((c) => [c, cellLine(c.cell, id)]).filter(([, l]) => l);
+    const ls = cs.map((c) => [c, resultLine(c.doc, id)]).filter(([, l]) => l);
     return timeChart(def, ls.map(([c, l]) => ({ label: c.label, color: c.color, pts: l.med })),
       ls.flatMap(([c, l]) => l.phases.map(([name, x]) => ({ name, x, color: c.color }))));
   }));
