@@ -1,12 +1,12 @@
 # Explorer
 
 Static views of VPB results: Single run, Compare and History (`TEMPLATES.md`), built
-from `vpb-result` run files (`SCHEMA.md`), one file per run. The site is plain
-HTML, CSS and JS with no library; the selection is in the URL.
+from `vpb-result/2` results (`SCHEMA.md`), one folder per rundef. The site is
+plain HTML, CSS and JS with no library; the selection is in the URL.
 
-Every VPB run writes its run files beside its `metrics.json`: `benchmark.py`
-in `<results>/<commit>/vpb-runs/`, `matrix_runner.py` in
-`<results>/<run>/vpb-runs/`. The writer is `vpb_result.py` at the repo root;
+Every VPB run writes its results beside its `metrics.json`: `benchmark.py`
+in `<results>/<commit>/vpb-results/`, `matrix_runner.py` in
+`<results>/<run>/vpb-results/`. The writer is `vpb_result.py` at the repo root;
 it reads the host, build and server facts every run carries. Its options on
 both runners:
 
@@ -45,13 +45,8 @@ with that build's server running as it will for the benchmark:
 python vpb_result.py server-facts server-facts.json --sha <commit> --host <server-ip> --port 6379 --peer <client-ip>
 ```
 
-Run files written without server facts or a pair id get them with `rewrite`,
-which writes each file again into a new directory; files of one build and
-fingerprint join:
-
-```
-python vpb_result.py rewrite out/ <run files of one rep> --server-facts server-facts.json --pair-id <pair id>
-```
+A later invocation of a rundef already written adds its reps to that result, so
+a run split over several invocations is one result per rundef either way.
 
 ## Views from a VPB run
 
@@ -62,24 +57,27 @@ python -m dashboards.explorer build results/ --out site/
 python3 -m http.server 8000 --bind 127.0.0.1 --directory site
 ```
 
-`build` takes run files, or directories it searches for them. `--inline`
-writes `index.html`, `compare.html` and `history.html` with the data, scripts and styles
-inlined, for a viewer that serves single files with no network. `--metrics`
-names the metric definitions (default `metrics.json` here).
+`build` takes a results layout: a results repo's `data/`, or the
+`vpb-results/` a runner wrote. `--inline` writes every page with the data,
+scripts and styles inlined, for a viewer that serves single files with no
+network. `--metrics` names the metric definitions (default `metrics.json`
+here).
 
 The site's data files are written gzipped, as `data/<name>.json.gz`, and the
 pages inflate them in the browser; `--series-source` says where a page reads a
-run's per-second series, the largest files of all: `raw` (the default) leaves
-them in the results repo and the manifest names each one on
+result's per-second series, the largest files of all: `raw` (the default) leaves
+them in the results repo and the index names each one on
 `raw.githubusercontent.com` at the commit the data is checked out at, `site`
-writes them beside the run files. `SCHEMA.md` has both.
+writes them beside the result files. `SCHEMA.md` has both.
 
 ```
-python -m dashboards.explorer check data/ --data-root data/ --metrics metrics.json
+python -m dashboards.explorer check data/ --metrics metrics.json
 ```
 
-checks the format, the fingerprint and the identifier scan, and with
-`--data-root` that each run sits at `data/<data set>/<run id>.json`.
+checks the format, every fingerprint, that each result sits at
+`<its rundef fingerprint>/result.json`, that the layout holds exactly the
+binaries, hosts and configs its results name, that `data/index.json` is the
+index of those results, and the identifier scan.
 
 Each page ends with the VPB commit it was built from.
 
@@ -94,12 +92,12 @@ level,
 "key_names": {"prefixes": ["k:", "u:"], "index_digits": 12}
 ```
 
-and the writer records the declaration as `run.key_names` in each run file. A
+and the writer records the declaration as `key_names` on each result. A
 prefix no one declared stays flagged, and a declared prefix that names an
-identifier (`account:`, `id:`, `owner:` ...) is refused. Run files written
-before the declaration get it with
-`python vpb_result.py rewrite out/ <run files> --key-names <config>`, which
-keeps their run ids.
+identifier (`account:`, `id:`, `owner:` ...) is refused. A config file sits
+apart from the results that name it, so the scan reads it with every
+declaration the layout holds. A 12-hex cell, binary, host or config key that
+happens to be all digits is passed as a key.
 
 ## Links
 
@@ -196,18 +194,19 @@ own count under its title.
 ## Publishing
 
 ```
-python -m dashboards.explorer publish --dataset <data set> --repo <results checkout> <run files...>
+python -m dashboards.explorer publish --dataset <data set> --repo <results checkout> <layout...>
 ```
 
-checks the run files as they will be published, with `run.data_set` set to the
-data set, and stops before writing anything when one fails the format, the
+checks the results as they will be published, with each rep's `data_set` set to
+the data set, and stops before writing anything when one fails the format, the
 fingerprint or the identifier scan (host ids, addresses, instance and account
-ids, local paths, private project names). It then brings the checkout up to
-its remote branch (fast-forward only), copies the files to
-`data/<data set>/<run id>.json`, commits with a sign-off, pushes that commit
-by its SHA to `--branch` (default `seed`, the branch the site is built from)
-and prints the explorer links to the runs. A run already published unchanged
-is skipped, and a different run under the same id is refused. `--no-push`
+ids, local paths, private project names). It then brings the checkout up to its
+remote branch (fast-forward only), merges each result's reps into the result at
+`data/<rundef fingerprint>/result.json`, rebuilds `data/index.json`, commits
+with a sign-off, pushes that commit by its SHA to `--branch` (default `seed`,
+the branch the site is built from) and prints the explorer links to the cells.
+A rep already in a result -- the same start, outcome and values -- is added no
+second time, so publishing the same results twice writes nothing. `--no-push`
 commits only.
 
 Data set names:
@@ -227,15 +226,19 @@ lowercase, with the date as `YYYY-MM-DD`, for example
 |---|---|
 | `cli.py` | `build`, `check`, `publish` |
 | `publish.py` | the publish to a results repo |
-| `schema.py` | the `vpb-result` checks |
-| `cells.py` | the metric definitions, the summary of a cell's reps, the merge of two writes of one run |
+| `schema.py` | the `vpb-result/2` checks, and the binary, host, config and index files |
+| `model.py`, `web/model.js`, `model-fields.json` | the model: the cell key, the rundef fingerprint, the pooling of a result's reps, the comparison of two results, and the spec both read |
+| `store.py` | the published layout: reading and writing it, merging a rundef's reps, and the index |
+| `reading.py` | one cell reading as the model holds it, which the writer and the converter both go through |
+| `cells.py` | the metric definitions, the series ids, and the rep builder |
 | `metrics.json` | the metric definitions: each metric's name, unit and comparison operator |
 | `bars.json` | the Compare page's default bars |
-| `fingerprint.py`, `fingerprint-fields.json` | the Benchmark Fingerprint and its field spec |
 | `site.py` | writes the site, or the inlined pages |
 | `idscan.py` | the identifier scan |
 | `keynames.py` | VPB's own key names, and the `key_names` declarations of keys a config writes itself |
 | `web/` | the pages: `common.js` and `app.css` shared, one script per template, `inflate.js` for a browser with no `DecompressionStream` |
 
-Tests: `tests/test_explorer.py` and `tests/test_vpb_result.py`; the template
-tests run the pages' own scripts in node through `tests/explorer_harness.js`.
+Tests: `tests/test_explorer_2a.py` (the format, the layout, the converter,
+publish and the site), `tests/test_vpb_result.py` (the writer) and
+`tests/test_explorer.py`, whose template tests run the pages' own scripts in
+node through `tests/explorer_harness.js`.

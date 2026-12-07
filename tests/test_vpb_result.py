@@ -18,7 +18,7 @@ import pytest
 import benchmark
 import matrix_runner
 import vpb_result
-from dashboards.explorer import cells, cli, fingerprint, idscan, schema
+from dashboards.explorer import cells, cli, idscan, model, reading, schema, store
 from process_metrics import MetricsProcessor
 from scenarios import lib
 
@@ -134,8 +134,9 @@ def invocations(cfg):
 
 
 def emit(path, cfg, facts=None, invs=None):
+    """(the batch of results one invocation of cfg writes, the invocations it was built from)."""
     invs = invs if invs is not None else invocations(cfg)
-    doc = vpb_result.benchmark_run(
+    batch = vpb_result.benchmark_results(
         cfg,
         invs,
         data_set="official-ci",
@@ -143,156 +144,53 @@ def emit(path, cfg, facts=None, invs=None):
         config=vpb_result.harness_config(cfg, cfg["scenario_model"]["path"]),
         facts=copy.deepcopy(facts or FACTS),
     )
-    return doc, invs
+    return batch, invs
 
 
-def nulls(run):
-    return [k for k, v in fingerprint.fields(run).items() if v is None]
+def nulls(batch, doc):
+    """The facts of a result that no source could fill: the binary's, the host's and its inputs'."""
+    fp = doc["rundef"]["fingerprint"]
+    binary = batch.blobs["binary"][doc["rundef"]["binary"]]
+    host = batch.blobs["host"][doc["rundef"]["host"]]
+    out = [k for k, v in binary.items() if v is None]
+    out += [
+        f"{side}.{k}"
+        for side in ("server", "client")
+        for k, v in host[side].items()
+        if v is None
+    ]
+    out += [k for k, v in doc["rundef"]["inputs"].items() if v is None]
+    return out
 
 
-@pytest.mark.parametrize("name", CONFIGS)
-def test_every_scenario_config_writes_one_run_with_every_fact(name, tmp_path):
-    for cfg in load(name):
-        doc, invs = emit(name, cfg)
-        assert doc["schema"] == "vpb-result" and schema.check_doc(doc, name) == []
-        assert nulls(doc["run"]) == []
-        # the config is named by its path in the harness, with no inline copy; every cell names it
-        s, _, c = name.partition("/")
-        ((key, conf),) = doc["run"]["configs"].items()
-        assert conf == {"path": f"scenarios/{s}/configs/{c}.json", "inline": None}
-        assert {x["config"] for x in doc["cells"]} == {key}
-        f = vpb_result.write_run(tmp_path / name, doc, merge=False)
-        assert f.parent.name == "vpb-runs" and f.name == doc["run"]["id"] + ".json"
-        assert list(idscan.scan(f)) == []
-        assert len(doc["cells"]) == len(invs), "one cell per compiled scenario"
-        fp = doc["run"]["fingerprint"]
-        assert (fp["io_threads"], fp["cores"], fp["pinning"]) == (
-            4,
-            4,
-            "server CPUs 0-3, client CPUs 4-7",
-        )
-        assert (
-            doc["run"]["id"].startswith("2026-11-19-") and SHA[:9] in doc["run"]["id"]
-        )
-        assert doc["run"]["reproduce"].count("python benchmark.py") == 1
-        assert doc["run"]["build"]["source_date_epoch"] == 1795031192
+def one(batch, cell_id=None):
+    """One result of a batch: the only one, or the one whose workload is cell_id."""
+    if cell_id is None:
+        assert len(batch.results) == 1, [d["cell"]["label"] for d in batch.results]
+        return batch.results[0]
+    want = [d for d in batch.results if d["cell"]["identity"]["workload"] == cell_id]
+    assert len(want) == 1, cell_id
+    return want[0]
 
 
-def test_a_fact_the_host_cannot_report_is_null():
-    cfg = load("write-read/sampler-smoke")[0]
-    facts = copy.deepcopy(FACTS)
-    facts["server_host"]["cpu_microcode"] = None
-    facts["build_info"]["args"] = None
-    doc, _ = emit("sampler-smoke.json", cfg, facts)
-    assert schema.check_doc(doc, "x") == []
-    assert nulls(doc["run"]) == ["build_args", "cpu_microcode"]
-
-
-def test_set_scenarios_keep_shape_mix_and_server_throughput():
-    cfg = load("set-commands/smoke")[0]
-    doc, _ = emit("set-commands-smoke.json", cfg)
-    c = next(x for x in doc["cells"] if x["id"] == "intset512.exp_half.sismember.P1")
-    assert (c["family"], c["command"], c["mix"], c["pipeline"]) == (
-        "set commands (smoke)",
-        "sismember",
-        "exp_half",
-        1,
-    )
-    assert c["shape"] == {
-        "type": "set",
-        "encoding": "intset",
-        "size": 512,
-        "size_unit": "members",
-    }
-    assert (
-        c["metrics"]["server_ops"]["median"] == 900.0
-        and c["reps"][0]["server_ops"] == 900.0
-    )
-
-
-def test_mixed_scenario_sums_clients_and_keeps_both_commands():
-    cfg = benchmark.load_configs("mixed-rw", "@nightly")[0]
-    doc, _ = emit("tiering.json", cfg)
-    c = next(x for x in doc["cells"] if x["id"] == "zipf80-tier")
-    assert c["base"] == "zipf80"
-    assert (c["clients"], c["command_line"], c["metrics"]["ops"]["median"]) == (
-        200,
-        "SET | GET",
-        2000.0,
-    )
-
-
-def test_failed_invocation_is_a_missing_cell_and_a_later_one_fills_it():
-    cfg = load("write-read/sampler-smoke")[0]
-    proc = MetricsProcessor(SHA, False, False, "t", None, None, None, None)
-    s = cfg["test_groups"][0]["scenarios"][0]
-    bad = proc.build_base_metadata(s["test"], 64, 1, 4, duration=15)
-    bad.update(status="failed", error="No results")
-    one, _ = emit(
-        "sampler-smoke.json", cfg, invs=[{"scenario": s, "group": 1, "rows": [bad]}]
-    )
-    c = one["cells"][0]
-    assert (c["metrics"], c["missing"], c["reps"][0]["ok"], c["reps"][0]["why"]) == (
-        {},
-        "No results",
-        False,
-        "No results",
-    )
-    both, _ = emit(
-        "sampler-smoke.json",
-        cfg,
-        invs=[
-            {"scenario": s, "group": 1, "rows": [bad]},
-            {"scenario": s, "group": 1, "rows": rows_for(proc, s)},
-        ],
-    )
-    c = both["cells"][0]
-    assert (
-        c["missing"],
-        c["metrics"]["ops"]["median"],
-        [r["rep"] for r in c["reps"]],
-    ) == (None, 1000.0, [1, 2])
-
-
-def test_write_joins_a_later_invocation_of_the_same_run(tmp_path):
-    cfg = load("write-read/sampler-smoke")[0]
-    doc, _ = emit("sampler-smoke.json", cfg)
-    p1 = vpb_result.write_run(tmp_path, doc)
-    p2 = vpb_result.write_run(tmp_path, copy.deepcopy(doc))
-    assert p1 == p2 and len(list((tmp_path / "vpb-runs").glob("*.json"))) == 1
-    merged = json.loads(p1.read_text())
-    assert schema.check_doc(merged, "merged") == []
-    assert all([r["rep"] for r in c["reps"]] == [1, 2] for c in merged["cells"])
-    other = copy.deepcopy(FACTS)
-    other["io_threads"] = 8  # another setup: another run, another file
-    p3 = vpb_result.write_run(tmp_path, emit("sampler-smoke.json", cfg, other)[0])
-    assert p3 != p1 and len(list((tmp_path / "vpb-runs").glob("*.json"))) == 2
-
-
+CHECKOUT = {"unstable": ("valkey-io/valkey", "unstable"),
+            "candidate": ("o/valkey", "a-candidate-branch")}  # fmt: skip
 BUILDS = (("unstable", "a" * 40), ("candidate", "b" * 40))
-# what each build's checkout said: its origin repository and the branch it was on (vpb_result.server_build)
-CHECKOUT = {
-    "unstable": ("valkey-io/valkey", "unstable"),
-    "candidate": ("xdk-amz/valkey", "a-candidate-branch"),
-}
 
 
-def matrix_docs(
+def matrix_batch(
     io_threads=None,
     rows_extra=None,
     checkout=CHECKOUT,
     repository=None,
     ref=None,
     cpus_per_io_thread=False,
-    per_io_thread_runs=False,
     reps_so_far=None,
-    session_id=None,
+    no_hosts=False,
 ):
-    """The run files of one matrix session. cpus_per_io_thread: the server takes a CPU per io thread, as a
-    matrix run does, so the pinning and cores follow a cell's io-threads. per_io_thread_runs: write the
-    session's cells in one call per io-threads value, the files published data was split into. reps_so_far:
-    keep only the first N reps of every cell, what an incremental save part way through a run holds.
-    session_id: the id a driver gives the session its shards are part of (--session-id).
+    """(the batch of one matrix session, its cells). cpus_per_io_thread: the server takes a CPU per io thread,
+    as a matrix run does, so the pinning and cores follow a cell's io-threads. reps_so_far: keep only the first
+    N reps of every cell, what an incremental save part way through a run holds.
     """
     cfg = matrix_runner.load("command-throughput", "@iot4-p1")
     cells_ = [c for g in cfg["test_groups"] for c in g["scenarios"]]
@@ -300,14 +198,14 @@ def matrix_docs(
         c["io_threads"] = n
 
     def built(label):
-        repo, ref = checkout.get(label, (None, None))
+        repo, ref_ = checkout.get(label, (None, None))
         return {"info": FACTS["build_info"], "time": "2026-11-19T10:00:00+00:00",
-                "repo": repo, "ref": ref}  # fmt: skip
+                "repo": repo, "ref": ref_}  # fmt: skip
 
-    def row(c, label, sha, rep, slot=None):
+    def row(c, label, sha, rep):
         return {"scenario_id": c["id"], "build": label, "commit": sha, "run": rep, "status": "ok",
-                "timestamp": f"2026-11-19T10:{(slot if slot is not None else rep):02d}:00+00:00",
-                "server_ops_s": 1000.0 + rep, "generator_ops_s": 990.0, "window_order_slot": slot,
+                "timestamp": f"2026-11-19T10:{rep:02d}:00+00:00",
+                "server_ops_s": 1000.0 + rep, "generator_ops_s": 990.0,
                 "p50_ms": 0.3, "p99_ms": 0.9, "p999_ms": None, "window_server_build": built(label),
                 "window_server_config": {"io-threads": str(c["io_threads"])}, **(rows_extra or {})}  # fmt: skip
 
@@ -318,7 +216,8 @@ def matrix_docs(
         for rep in (1, 2, 3)
     ]
     manifest = {
-        "vpb_hosts": {"server": HOST, "server_cpus": "0-63", "generators": [FACTS["client_host"]]},
+        "vpb_hosts": {} if no_hosts else
+        {"server": HOST, "server_cpus": "0-63", "generators": [FACTS["client_host"]]},
         "memtier": "memtier_benchmark 2.5.2", "valkey_benchmark": "valkey-benchmark 9.0.0", "reps": 3,
     }  # fmt: skip
     if reps_so_far is not None:
@@ -327,222 +226,169 @@ def matrix_docs(
         c["id"]: f"0-{c['io_threads'] - 1}" if cpus_per_io_thread else "1-6"
         for c in cells_
     }
-    write = lambda cs: vpb_result.matrix_runs(  # noqa: E731
-        cfg, cs, [r for r in rows if r["scenario_id"] in {c["id"] for c in cs}],
-        manifest, data_set="community", repository=repository, ref=ref,
-        server_cpus=server_cpus, client_cpus="16-31",
-        network="network, separate hosts", session_id_=session_id)  # fmt: skip
-    if not per_io_thread_runs:
-        return write(cells_), cells_
-    docs = []
-    for n in sorted({c["io_threads"] for c in cells_}):
-        docs += write([c for c in cells_ if c["io_threads"] == n])
-    return docs, cells_
+    batch = vpb_result.matrix_results(
+        cfg, cells_, rows, manifest, data_set="community", repository=repository,
+        ref=ref, server_cpus=server_cpus, client_cpus="16-31",
+        network="network, separate hosts")  # fmt: skip
+    return batch, cells_
 
 
-def test_matrix_run_writes_one_file_per_build_and_fingerprint():
-    docs, cells_ = matrix_docs()
-    # the build names the repository and branch its checkout was cloned from, not the --build label
-    assert sorted(d["run"]["build"]["ref"] for d in docs) == [
-        "a-candidate-branch",
-        "unstable",
+def check(batch, name="x"):
+    """Every result of a batch against the format, with the batch's own binaries and hosts."""
+    return [
+        e for d in batch.results for e in schema.check_doc(d, name, None, batch.blobs)
     ]
-    assert sorted(d["run"]["build"]["repo"] for d in docs) == [
-        "valkey-io/valkey",
-        "xdk-amz/valkey",
+
+
+# ---------- what one invocation writes
+
+
+@pytest.mark.parametrize("name", CONFIGS)
+def test_every_scenario_config_writes_results_with_every_fact(name, tmp_path):
+    for cfg in load(name):
+        batch, invs = emit(name, cfg)
+        assert batch.results, name
+        assert check(batch, name) == []
+        for doc in batch.results:
+            # every fact a run reads is filled, and every result names a cell, a binary and a host
+            assert nulls(batch, doc) == [], (name, doc["cell"]["label"])
+            assert doc["cell"]["key"] and doc["rundef"]["fingerprint"]
+            assert doc["reps"] and {r["data_set"] for r in doc["reps"]} == {
+                "official-ci"
+            }
+        # one result per cell the invocations measured
+        assert len(batch.results) == len({d["cell"]["key"] for d in batch.results})
+        assert vpb_result.write_results(tmp_path / name.replace("/", "-"), batch)
+
+
+def test_a_fact_the_host_cannot_report_is_null():
+    facts = copy.deepcopy(FACTS)
+    facts["server_host"] = dict(HOST, nic=None, cpu_microcode=None)
+    facts["load_generator"] = None
+    batch, _ = emit("sampler-smoke.json", load("write-read/sampler-smoke")[0], facts)
+    doc = batch.results[0]
+    assert sorted(nulls(batch, doc)) == [
+        "load_generator",
+        "server.cpu_microcode",
+        "server.nic",
     ]
-    for d in docs:
-        assert schema.check_doc(d, d["run"]["id"]) == []
-        assert nulls(d["run"]) == []
-        assert len(d["cells"]) == len(cells_)
-    d = next(x for x in docs if x["run"]["build"]["ref"] == CHECKOUT["candidate"][1])
-    assert "candidate" in d["run"]["id"] and "xdk-amz/valkey" in d["run"]["reproduce"]
-    c = next(x for x in d["cells"] if x["id"] == "iot4-p1-hget")
-    assert (
-        c["family"],
-        c["command"],
-        c["clients"],
-        c["metrics"]["server_ops"]["median"],
-    ) == ("perf matrix", "hget", 512, 1002.0)
-    assert c["shape"] == {
-        "type": "hash",
-        "encoding": None,
-        "size": 10,
-        "size_unit": "members",
-    }
-    assert [r["pair"] for r in c["reps"]] == ["r1", "r2", "r3"] and "p999_ms" not in c[
-        "metrics"
-    ]
-    fp = d["run"]["fingerprint"]
-    assert (
-        fp["io_threads"],
-        fp["cores"],
-        fp["load_generator"],
-        fp["server"]["instance_type"],
-    ) == (4, 6, "memtier_benchmark 2.5.2", "r7g.2xlarge")
-    assert (d["run"]["started"], d["run"]["finished"]) == (
-        "2026-11-19T10:01:00+00:00",
-        "2026-11-19T10:03:00+00:00",
-    )
+    assert check(batch) == []
 
 
-def test_a_matrix_session_is_one_run_per_build_whatever_its_cells_io_threads():
-    # the sweep a perf matrix runs: a cell's io-threads, and the server CPUs that follow them, are its own
-    docs, cells_ = matrix_docs(io_threads=[4, 4, 8] + [4] * 20, cpus_per_io_thread=True)
-    assert len(docs) == 2  # one per build, holding every cell
-    for d in docs:
-        assert schema.check_doc(d, d["run"]["id"]) == []
-        assert [c["id"] for c in d["cells"]] == [c["id"] for c in cells_]
-    # Compare pairs cell by cell, so both sides hold the same cells
-    a, b = docs
-    assert {c["id"] for c in a["cells"]} == {c["id"] for c in b["cells"]}
+def test_a_failed_invocation_is_a_result_with_no_metric_and_a_later_one_fills_it(
+    tmp_path,
+):
+    cfg = load("write-read/sampler-smoke")[0]
+    invs = invocations(cfg)
+    for inv in invs:
+        for row in inv["rows"]:
+            row["status"] = "failed"
+            row["error"] = "the server at 10.0.0.5 went away"
+    batch, _ = emit("sampler-smoke.json", cfg, invs=invs)
+    doc = batch.results[0]
+    assert doc["metrics"] == {} and doc["missing"]
+    # the address is never written out
+    assert "10.0.0.5" not in json.dumps(doc)
+    assert "<server-ip>" in doc["reps"][0]["why"]
+    assert check(batch) == []
+    vpb_result.write_results(tmp_path, batch)
+    # a later invocation that worked joins the same result
+    good, _ = emit("sampler-smoke.json", cfg)
+    for d in good.results:
+        for r in d["reps"]:
+            r["t"] = "2026-11-19T12:00:00Z"
+        store.finish(d)
+    vpb_result.write_results(tmp_path, good)
+    st = store.read(tmp_path / vpb_result.RESULTS_DIR)
+    joined = st.results[doc["rundef"]["fingerprint"]]
+    assert len(joined["reps"]) == len(doc["reps"]) * 2
+    assert joined["metrics"] and joined["missing"] is None
 
 
-def test_a_matrix_sessions_cells_keep_the_io_threads_they_ran_at():
-    docs, cells_ = matrix_docs(io_threads=[4, 4, 8] + [4] * 20, cpus_per_io_thread=True)
-    d = docs[0]
-    fp = d["run"]["fingerprint"]
-    # no value every cell has: the run's are null and every cell carries its own
-    assert (fp["io_threads"], fp["pinning"], fp["cores"]) == (None, None, None)
-    want = {c["id"]: c["io_threads"] for c in cells_}
-    assert {c["id"]: c["setup"]["io_threads"] for c in d["cells"]} == want
-    eight = next(c for c in d["cells"] if c["setup"]["io_threads"] == 8)
-    four = next(c for c in d["cells"] if c["setup"]["io_threads"] == 4)
-    assert eight["setup"]["cores"] == 8 and four["setup"]["cores"] == 4
-    assert eight["setup"]["pinning"] == "server CPUs 0-7, client CPUs 16-31"
-    # the server settings still split the same way: io-threads is one of them too
-    assert eight["server_config"]["io-threads"] == "8"
-    assert "io-threads" not in (fp["server_config"] or {})
+def test_a_second_invocation_of_one_rundef_joins_its_reps(tmp_path):
+    cfg = load("write-read/sampler-smoke")[0]
+    batch, _ = emit("sampler-smoke.json", cfg)
+    vpb_result.write_results(tmp_path, batch)
+    again, _ = emit("sampler-smoke.json", cfg)
+    for d in again.results:
+        for r in d["reps"]:
+            r["t"] = "2026-11-19T13:00:00Z"
+        store.finish(d)
+    vpb_result.write_results(tmp_path, again)
+    st = store.read(tmp_path / vpb_result.RESULTS_DIR)
+    assert len(st.results) == len(batch.results)
+    for doc in st.results.values():
+        assert [r["rep"] for r in doc["reps"]] == list(range(1, len(doc["reps"]) + 1))
+    assert cli.main(["check", str(tmp_path / vpb_result.RESULTS_DIR)]) == 0
 
 
-def test_matrix_cells_that_share_their_io_threads_keep_them_in_the_run():
-    docs, _ = matrix_docs()
-    for d in docs:
-        fp = d["run"]["fingerprint"]
-        assert (fp["io_threads"], fp["cores"]) == (4, 6)
-        assert all("setup" not in c for c in d["cells"])
+def test_the_results_carry_no_run_session_or_pair(tmp_path):
+    batch, _ = emit("sampler-smoke.json", load("write-read/sampler-smoke")[0])
+    vpb_result.write_results(tmp_path, batch)
+    for f in sorted((tmp_path / vpb_result.RESULTS_DIR).rglob("*.json")):
+        doc = json.loads(f.read_text(encoding="utf-8"))
+        for word in ("run", "session", "session_id", "pair", "order", "id"):
+            assert word not in doc, (f, word)
 
 
-def test_regroup_joins_the_files_of_a_matrix_session_split_by_io_threads():
-    """Published data: a session written as one file per io-threads value joins into one run per build."""
-    split, cells_ = matrix_docs(
-        io_threads=[4, 4, 8] + [4] * 20,
-        cpus_per_io_thread=True,
-        per_io_thread_runs=True,
-    )
-    assert len(split) == 4  # two builds at two io-threads values each
-    for ref in ("unstable", "a-candidate-branch"):
-        parts = [d for d in split if d["run"]["build"]["ref"] == ref]
-        assert len({vpb_result.group_key(d["run"]) for d in parts}) == 1
-        doc = vpb_result.regroup(parts)
-        assert schema.check_doc(doc, doc["run"]["id"]) == []
-        assert {c["id"] for c in doc["cells"]} == {c["id"] for c in cells_}
-        assert {c["setup"]["io_threads"] for c in doc["cells"]} == {4, 8}
-        # the joined run takes a new id, so the ids of the files it replaces redirect to it
-        assert doc["run"]["id"] not in {d["run"]["id"] for d in parts}
+# ---------- what a matrix session writes
 
 
-def one_config_at(io_threads, session):
-    """A leg of one mixed-rw config in a session, its server at io_threads."""
-    cfg = load("mixed-rw/zipf80")[0]
-    f = copy.deepcopy(FACTS)
-    f["io_threads"] = io_threads
-    f["server_cpus"] = f"0-{io_threads - 1}"
-    f["server_config"] = dict(f["server_config"], **{"io-threads": str(io_threads)})
-    return vpb_result.benchmark_run(
-        cfg,
-        invocations(cfg),
-        data_set="community",
-        build=BUILD,
-        config=vpb_result.harness_config(cfg, cfg["scenario_model"]["path"]),
-        facts=f,
-        session=session,
-    )
+def test_a_matrix_session_writes_one_result_per_build_and_cell(tmp_path):
+    batch, cells_ = matrix_batch()
+    assert len(batch.results) == len(cells_) * len(BUILDS)
+    assert check(batch) == []
+    assert len(batch.blobs["binary"]) == len(BUILDS)
+    assert len(batch.blobs["host"]) == 1
+    vpb_result.write_results(tmp_path, batch, merge=False)
+    assert cli.main(["check", str(tmp_path / vpb_result.RESULTS_DIR)]) == 0
 
 
-def test_regroup_refuses_one_cell_measured_on_two_setups():
-    """A CI run of one config at io-threads 1 and at 9 is two runs, not one cell's reps."""
-    session = "2026-12-01T21:00:00+00:00"
-    a, b = one_config_at(1, session), one_config_at(9, session)
-    assert vpb_result.group_key(a["run"]) == vpb_result.group_key(b["run"])
-    with pytest.raises(ValueError, match="two setups"):
-        vpb_result.regroup([a, b])
+def test_a_matrix_cell_keeps_the_io_threads_it_ran_at():
+    batch, cells_ = matrix_batch(io_threads=[1, 9], cpus_per_io_thread=True)
+    by_io = {}
+    for d in batch.results:
+        by_io.setdefault(d["cell"]["identity"]["io_threads"], []).append(d)
+    assert {1, 9} <= set(by_io)
+    # io-threads is an identity field, and the CPUs that follow it are an input
+    for n, docs in by_io.items():
+        for d in docs:
+            assert d["rundef"]["inputs"]["setup"]["cores"] == n
 
 
-def test_every_build_of_a_matrix_session_carries_the_session_it_was_made_in():
-    docs, _ = matrix_docs()
-    session = docs[0]["run"]["session"]
-    # one id for both builds, derived from when the session started, so a reader sees one sitting
-    assert len(docs) == 2 and {d["run"]["session"] for d in docs} == {session}
-    assert {d["run"]["session_id"] for d in docs} == {"s20261119t100100z-5440"}
-    assert vpb_result.session_id(session) == "s20261119t100100z-5440"
+def test_a_matrix_result_carries_the_memory_readings():
+    mem = vpb_result.memory_reading(
+        [{"used_memory": "1000", "used_memory_rss": "3000", "allocator_allocated": "1100",
+          "allocator_resident": "2900", "mem_fragmentation_ratio": "2.73"}], "run",
+    )  # fmt: skip
+    batch, _ = matrix_batch(rows_extra=mem)
+    assert check(batch) == []
+    for d in batch.results:
+        assert d["reps"][0]["mem_run_used_memory"] == 1000
+        assert d["metrics"]["mem_run_mem_fragmentation_ratio"]["median"] == 2.73
 
 
-def test_every_shard_of_one_driver_session_carries_the_id_it_was_given():
-    """A sitting sharded over hosts is invocations of its own, each with its own start: the driver names the
-    session, and every shard's run files carry that id."""
-    driven = "s20261119t095500z-0a1c"
-    first, _ = matrix_docs(session_id=driven)
-    second, _ = matrix_docs(
-        session_id=driven, io_threads=[8] * 23, cpus_per_io_thread=True
-    )
-    assert len(first + second) == 4
-    assert {d["run"]["session_id"] for d in first + second} == {driven}
-    # the shards ran on different setups, so they are their own runs under one session
-    assert len({d["run"]["fingerprint"]["hash"] for d in first + second}) == 4
-    for d in first + second:
-        assert schema.check_doc(d, d["run"]["id"]) == []
-
-
-def test_a_run_whose_session_is_not_known_carries_no_session_id():
-    assert vpb_result.session_id(None) is None and vpb_result.session_id("") is None
-    docs, _ = matrix_docs(rows_extra={"timestamp": None})
-    for d in docs:
-        assert d["run"]["session"] is None and "session_id" not in d["run"]
-        assert schema.check_doc(d, d["run"]["id"]) == []
-
-
-def test_matrix_rotation_reps_keep_the_rotation_pair_ids():
-    docs, _ = matrix_docs()
-    assert all("order" not in d["run"] for d in docs)
-    for d in docs:
-        assert all(
-            [r["pair"] for r in c["reps"]] == ["r1", "r2", "r3"] for c in d["cells"]
-        )
-
-
-def test_matrix_partial_save_of_a_cell_with_one_rep_so_far(tmp_path):
-    """The incremental save a runner makes part way through a run: a cell whose later rotations have not run
-    yet is written with the reps it has, and they keep the pair ids the finished run gives them.
-    """
-    partial, cells_ = matrix_docs(reps_so_far=1)
-    first = cells_[0]["id"]
-    by_build = lambda docs, label: next(  # noqa: E731
-        d for d in docs if d["run"]["build"]["ref"] == CHECKOUT[label][1]
-    )
-    one = by_build(partial, "unstable")
-    cell = next(c for c in one["cells"] if c["id"] == first)
-    assert [r["pair"] for r in cell["reps"]] == ["r1"]
-    assert schema.check_doc(one, one["run"]["id"]) == []
-    data = published(tmp_path / "data", partial)
-    assert cli.main(["check", str(data), "--data-root", str(data)]) == 0
-    # the same cell once its later rotations have run: the first rep keeps the pair id it was written with
-    full, _ = matrix_docs()
-    done = next(c for c in by_build(full, "unstable")["cells"] if c["id"] == first)
-    assert [r["pair"] for r in done["reps"]] == ["r1", "r2", "r3"]
+def test_a_matrix_save_part_way_through_a_run_holds_the_reps_so_far(tmp_path):
+    batch, _ = matrix_batch(reps_so_far=1)
+    for d in batch.results:
+        assert len(d["reps"]) == 1
+    assert check(batch) == []
+    vpb_result.write_results(tmp_path, batch, merge=False)
+    full, _ = matrix_batch()
+    vpb_result.write_results(tmp_path, full, merge=False)
+    st = store.read(tmp_path / vpb_result.RESULTS_DIR)
+    assert {len(d["reps"]) for d in st.results.values()} == {3}
 
 
 def test_matrix_rows_without_server_facts_leave_those_facts_null():
-    docs, _ = matrix_docs(
-        rows_extra={"window_server_build": None, "window_server_config": None}
-    )
-    run = docs[0]["run"]
-    assert {"server_config", "build_version", "build_binary_sha256"} <= set(nulls(run))
-    assert schema.check_doc(docs[0], "x") == []
-    # a build no checkout could name is not written at all
-    assert (run["build"]["repo"], run["build"]["ref"]) == (None, None)
-    with pytest.raises(ValueError, match="build's repo"):
-        vpb_result.check_build(run)
+    """A host that reported nothing is every fact null, and a result of it still checks out."""
+    host = reading.host({}, {})
+    assert set(host) == {"server", "client"}
+    assert all(v is None for side in host.values() for v in side.values())
+    batch, _ = matrix_batch(no_hosts=True)
+    for d in batch.results:
+        assert batch.blobs["host"][d["rundef"]["host"]] == host
+    assert check(batch) == []
 
 
 # ---------- host facts
@@ -805,28 +651,6 @@ def test_boot_options_drop_devices_paths_and_addresses():
     assert vpb_result.boot_options(line) == "ro mitigations=off isolcpus=4-7"
 
 
-def test_check_rejects_host_identifier_keys():
-    doc, _ = emit(
-        "sampler-smoke.json",
-        load("write-read/sampler-smoke")[0],
-    )
-    for bad in (
-        "hostname",
-        "instance_id",
-        "private_ip",
-        "availability_zone",
-        "mac_address",
-    ):
-        d = copy.deepcopy(doc)
-        d["run"]["fingerprint"]["server_config"][bad] = "x"
-        assert any(
-            "names a host identifier" in e for e in schema.check_doc(d, "x")
-        ), bad
-    d = copy.deepcopy(doc)
-    d["cells"][0]["reps"][0]["hostname"] = "x"
-    assert schema.check_doc(d, "x")
-
-
 def test_idscan_flags_macs_uuids_zones_and_cloud_hostnames(tmp_path):
     f = tmp_path / "x.json"
     f.write_text('{"a": "0a:1b:2c:3d:4e:5f", "b": "12345678-aaaa-4bbb-8ccc-1234567890ab", "c": "us-east-1a", '
@@ -957,47 +781,6 @@ def test_a_build_info_file_that_says_nothing_usable_is_ignored(tmp_path, caplog)
     )
 
 
-def test_the_matrix_flags_name_the_build_no_other_source_can(tmp_path):
-    docs, _ = matrix_docs(checkout={}, repository="o/valkey", ref="my-branch")
-    for d in docs:
-        assert (d["run"]["build"]["repo"], d["run"]["build"]["ref"]) == (
-            "o/valkey",
-            "my-branch",
-        )
-        assert schema.check_doc(d, d["run"]["id"]) == []
-        assert vpb_result.write_run(tmp_path, d).exists()
-    # build.ref is no fingerprint field: the same run under another branch keeps its id
-    other, _ = matrix_docs(checkout={}, repository="o/valkey", ref="other-branch")
-    assert [d["run"]["id"] for d in other] == [d["run"]["id"] for d in docs]
-    # and the checkout still wins over the flags
-    docs, _ = matrix_docs(repository="o/valkey", ref="my-branch")
-    assert sorted(d["run"]["build"]["ref"] for d in docs) == [
-        "a-candidate-branch",
-        "unstable",
-    ]
-
-
-def test_a_matrix_run_no_source_can_name_is_not_written(tmp_path):
-    docs, _ = matrix_docs(checkout={})
-    for d in docs:
-        assert (d["run"]["build"]["repo"], d["run"]["build"]["ref"]) == (None, None)
-        with pytest.raises(ValueError, match="build's repo, ref"):
-            vpb_result.write_run(tmp_path, d)
-    assert not (tmp_path / "vpb-runs").exists()
-
-
-def test_a_run_whose_build_is_not_identified_is_not_written(tmp_path):
-    cfg = load("write-read/sampler-smoke")[0]
-    doc, _ = emit("sampler-smoke.json", cfg)
-    for key in ("repo", "ref"):
-        bad = copy.deepcopy(doc)
-        bad["run"]["build"][key] = None
-        with pytest.raises(ValueError, match=f"build's {key}"):
-            vpb_result.write_run(tmp_path, bad)
-    assert not (tmp_path / "vpb-runs").exists()
-    assert vpb_result.write_run(tmp_path, doc).exists()
-
-
 # ---------- a server on a host the client cannot reach, and reps paired across builds
 INFO = {"os": "Linux 6.1.0 aarch64", "valkey_version": "9.0.0", "mem_allocator": "jemalloc-5.3.0",
         "arch_bits": "64", "process_id": "7", "executable": "/v/src/valkey-server"}  # fmt: skip
@@ -1097,163 +880,10 @@ def client_runner(tmp_path, monkeypatch, runs=1, **info):
 
 
 def written(tmp_path):
-    (f,) = (tmp_path / "vpb-runs").glob("*.json")
-    return json.loads(f.read_text())
-
-
-def test_client_run_takes_the_remote_servers_facts_from_its_file(tmp_path, monkeypatch):
-    e = entry()  # before client_runner stubs the host reads
-    r, cfg = client_runner(tmp_path, monkeypatch, server_facts={SHA: e})
-    s = cfg["test_groups"][0]["scenarios"][0]
-    proc = MetricsProcessor(SHA, False, False, "t", None, None, None, None)
-    r._write_result_records(
-        [{"scenario": s, "group": 1, "rows": rows_for(proc, s), "pair": "p1.u.r1"}],
-        None,
-    )
-    doc = written(tmp_path)
-    fp, run = doc["run"]["fingerprint"], doc["run"]
-    assert schema.check_doc(doc, "x") == []
-    assert (
-        fp["server"] == e["host"]
-        and fp["pinning"] == "server CPUs 60-63, client CPUs 4-7"
-    )
-    assert (fp["cores"], fp["build"]["args"], fp["build"]["binary_sha256"]) == (
-        4,
-        ["BUILD_TLS=no"],
-        "f" * 64,
-    )
-    assert (
-        run["build"]["time"] == "2026-11-18T10:00:00Z"
-        and doc["cells"][0]["reps"][0]["pair"] == "p1.u.r1"
-    )
-    # no entry for the build: the run file is written with what INFO says
-    other = tmp_path / "other"
-    r, _ = client_runner(other, monkeypatch, server_facts={"a" * 40: e})
-    r._write_result_records(
-        [{"scenario": s, "group": 1, "rows": rows_for(proc, s)}], None
-    )
-    assert written(other)["run"]["fingerprint"]["server"]["cpu_model"] is None
-
-
-@pytest.mark.parametrize(
-    "runs,pairs", [(1, ["p1.u.r1"]), (2, ["p1.u.r1.1", "p1.u.r1.2"])]
-)
-def test_pair_id_names_the_reps_of_each_invocation(tmp_path, monkeypatch, runs, pairs):
-    r, cfg = client_runner(tmp_path, monkeypatch, runs=runs, pair_id="p1.u.r1")
-    s = cfg["test_groups"][0]["scenarios"][0]
-    proc = MetricsProcessor(SHA, False, False, "t", None, None, None, None)
-
-    def scenarios():
-        for n in range(1, runs + 1):
-            r.current_run = n
-            yield {
-                "scenario": s,
-                "group_id": 1,
-                "config_set": {},
-                "config_suffix": "default",
-            }
-
-    r.get_commit_time = lambda c: None
-    r._setup_profiling_and_metrics = lambda *a: (None, None, False)
-    r._finalize_metrics = lambda *a: None
-    r._iterate_test_groups_scenarios = scenarios
-    r._run_single_scenario = lambda *a: rows_for(proc, s)
-    r.run_benchmark_config()
-    assert [x["pair"] for x in written(tmp_path)["cells"][0]["reps"]] == pairs
-
-
-def test_rewrite_adds_server_facts_and_pairs_and_joins_one_build(tmp_path):
-    cfg = load("write-read/sampler-smoke")[0]
-    seen = vpb_result.server_side(
-        INFO, {"io-threads": "4"}, run=None, sha=SHA, instance_type="r7g.16xlarge"
-    )
-    facts = dict(
-        FACTS, server_host=seen["host"], server_cpus=None, build_info=seen["build_info"]
-    )
-    s = cfg["test_groups"][0]["scenarios"][0]
-    proc = MetricsProcessor(SHA, False, False, "t", None, None, None, None)
-    bad = proc.build_base_metadata(s["test"], 64, 1, 4, duration=15)
-    bad.update(status="failed", error="connect to 10.0.0.5:6379 refused")
-    files = []
-    for n, rows in ((1, rows_for(proc, s)), (2, [bad])):
-        doc, _ = emit(
-            "sampler-smoke.json",
-            cfg,
-            facts,
-            [{"scenario": s, "group": 1, "rows": rows}],
-        )
-        rep = doc["cells"][0]["reps"][0]
-        if "why" in rep:  # as a file written before errors were scrubbed says it
-            rep["why"] = "connect to 10.0.0.5 refused"
-        assert vpb_result.facts_of(doc["run"])["server_cpus"] is None
-        files.append(vpb_result.write_run(tmp_path / f"r{n}", doc))
-    sf = tmp_path / "server-facts.json"
-    sf.write_text(json.dumps({SHA: entry()}))
-    out = tmp_path / "out"
-    for n, f in enumerate(files, 1):
-        assert (
-            vpb_result.main(
-                [
-                    "rewrite",
-                    str(out),
-                    str(f),
-                    "--server-facts",
-                    str(sf),
-                    "--pair-id",
-                    f"p1.u.r{n}",
-                ]
-            )
-            == 0
-        )
-    doc = written(out)
-    fp = doc["run"]["fingerprint"]
-    assert (
-        schema.check_doc(doc, "x") == []
-        and list(idscan.scan(next((out / "vpb-runs").glob("*.json")))) == []
-    )
-    assert (
-        fp["server"] == entry()["host"]
-        and fp["pinning"] == "server CPUs 60-63, client CPUs 4-7"
-    )
-    assert (
-        doc["run"]["id"].endswith(fp["hash"][:8])
-        and doc["run"]["build"]["time"] == BUILD["time"]
-    )
-    reps = doc["cells"][0]["reps"]
-    assert [(x["rep"], x["pair"], x["ok"]) for x in reps] == [
-        (1, "p1.u.r1", True),
-        (2, "p1.u.r2", False),
-    ]
-    assert reps[1]["why"] == "connect to <server-ip> refused"
-    # a file whose build has no entry is refused, and nothing is written
-    sf.write_text(json.dumps({"a" * 40: entry()}))
-    with pytest.raises(SystemExit):
-        vpb_result.main(
-            [
-                "rewrite",
-                str(tmp_path / "none"),
-                str(files[0]),
-                "--server-facts",
-                str(sf),
-            ]
-        )
-    assert not (tmp_path / "none").exists()
-
-
-def test_facts_of_reads_back_the_facts_a_run_was_written_from():
-    doc, _ = emit(
-        "sampler-smoke.json",
-        load("write-read/sampler-smoke")[0],
-    )
-    # with the setup facts the run's cells share, which a run of mixed setups has null and its cells carry
-    assert vpb_result.facts_of(doc["run"]) == {
-        **FACTS,
-        "setup": {
-            "io_threads": 4,
-            "pinning": "server CPUs 0-3, client CPUs 4-7",
-            "cores": 4,
-        },
-    }
+    """(the layout the writer wrote under tmp_path, its one result)."""
+    st = store.read(tmp_path / vpb_result.RESULTS_DIR)
+    assert len(st.results) == 1, sorted(st.results)
+    return st, next(iter(st.results.values()))
 
 
 def test_server_facts_command_adds_one_build_to_the_file(tmp_path, monkeypatch):
@@ -1287,99 +917,6 @@ def test_server_facts_command_adds_one_build_to_the_file(tmp_path, monkeypatch):
         vpb_result.main(["server-facts", str(f), "--sha", "v9.0.0"])
 
 
-def test_source_date_epoch_is_an_integer_or_null():
-    cfg = load("write-read/sampler-smoke")[0]
-    doc, _ = emit("sampler-smoke.json", cfg)
-    for ok in (1795031192, None):
-        doc["run"]["build"]["source_date_epoch"] = ok
-        assert schema.check_doc(doc, "x") == []
-    doc["run"]["build"]["source_date_epoch"] = "1795031192"
-    assert schema.check_doc(doc, "x") == [
-        "x: run.build.source_date_epoch is not an integer"
-    ]
-
-
-def test_a_config_declares_its_key_names_and_the_run_file_records_them(tmp_path):
-    cfg = load("write-read/sampler-smoke")[0]
-    cfg["key_names"] = {"prefixes": ["t:"], "index_digits": 12}
-    benchmark.validate_config(cfg)
-    doc, _ = emit("sampler-smoke.json", cfg)
-    assert doc["run"]["key_names"] == {"prefixes": ["t:"], "index_digits": 12}
-    assert schema.check_doc(doc, "x") == []
-    plain, _ = emit(
-        "sampler-smoke.json",
-        load("write-read/sampler-smoke")[0],
-    )
-    assert plain["run"]["key_names"] is None
-    # not a fingerprint field: the same run either way
-    assert plain["run"]["fingerprint"]["hash"] == doc["run"]["fingerprint"]["hash"]
-    bad = dict(cfg, key_names={"prefixes": ["id:"]})
-    with pytest.raises(ValueError):
-        benchmark.validate_config(bad)
-
-
-def test_rewrite_adds_a_configs_key_names_and_keeps_the_run_id(tmp_path):
-    cfg = load("write-read/sampler-smoke")[0]
-    doc, _ = emit("sampler-smoke.json", cfg)
-    assert doc["run"]["key_names"] is None and schema.check_doc(doc, "x") == []
-    f = vpb_result.write_run(tmp_path / "in", doc)
-    conf = tmp_path / "config.json"
-    conf.write_text(json.dumps([dict(cfg, key_names={"prefixes": ["g:", "t:"]})]))
-    assert (
-        vpb_result.main(
-            ["rewrite", str(tmp_path / "out"), str(f), "--key-names", str(conf)]
-        )
-        == 0
-    )
-    (g,) = (tmp_path / "out" / "vpb-runs").glob("*.json")
-    out = json.loads(g.read_text())
-    assert out["run"]["id"] == doc["run"]["id"] and out["run"]["key_names"][
-        "prefixes"
-    ] == ["g:", "t:"]
-    conf.write_text(json.dumps([cfg]))
-    with pytest.raises(SystemExit):
-        vpb_result.main(
-            ["rewrite", str(tmp_path / "x"), str(f), "--key-names", str(conf)]
-        )
-
-
-def test_matrix_run_file_carries_the_memory_readings():
-    mem = vpb_result.memory_reading(
-        [{"used_memory": "1000", "used_memory_rss": "3000", "allocator_allocated": "1100",
-          "allocator_resident": "2900", "mem_fragmentation_ratio": "2.73"}], "run",
-    )  # fmt: skip
-    docs, _ = matrix_docs(rows_extra=mem)
-    for d in docs:
-        assert schema.check_doc(d, d["run"]["id"]) == []
-        c = d["cells"][0]
-        assert c["reps"][0]["mem_run_used_memory"] == 1000
-        assert c["metrics"]["mem_run_mem_fragmentation_ratio"]["median"] == 2.73
-
-
-def test_a_rep_carries_its_per_second_series_and_check_reads_it():
-    cfg = load("write-read/sampler-smoke")[0]
-    invs = invocations(cfg)
-    s = {"t0": "2026-12-02T10:00:00+00:00", "phases": {"populate": 0, "run": 2.0}}
-    invs[0]["series"] = dict(s, t=[0, 1.0, 2.0], ops=[None, 10, 20])
-    doc, _ = emit("sampler-smoke.json", cfg, invs=invs)
-    rep = doc["cells"][0]["reps"][0]
-    assert rep["series"]["ops"] == [None, 10, 20] and "series" not in cells.rep_metrics(
-        rep
-    )
-    assert schema.check_doc(doc, "x") == []
-    for bad, why in [
-        (
-            dict(s, t=[0, 1.0, 2.0], ops=[1, 2]),
-            "series ops is not a number or null per t",
-        ),
-        (dict(s, t=[0, 2.0, 1.0]), "series t does not rise"),
-        (dict(s, t=[0], qps=[1]), "series qps is not one of"),
-        ({"t": [0]}, "series needs t0, phases and t"),
-    ]:
-        rep["series"] = bad
-        assert any(why in e for e in schema.check_doc(doc, "x")), why
-
-
 def session_doc(name, maxmemory, session="2026-12-01T21:00:00+00:00"):
     """A scenario.py leg's run file: one config of mixed-rw in one session, its server at a maxmemory."""
     cfg = load(f"mixed-rw/{name}")[0]
@@ -1395,34 +932,6 @@ def session_doc(name, maxmemory, session="2026-12-01T21:00:00+00:00"):
         session=session,
     )
     return doc
-
-
-def test_one_session_on_one_build_is_one_run(tmp_path):
-    a, b = session_doc("zipf80", "0"), session_doc("zipf80-tiering", "1073741824")
-    vpb_result.write_run(tmp_path, a)
-    p = vpb_result.write_run(tmp_path, b)
-    (only,) = (tmp_path / "vpb-runs").glob("*.json")
-    doc = json.loads(only.read_text())
-    assert p == only and schema.check_doc(doc, "joined") == []
-    # the run holds both configs' cells; what they share is the run's, maxmemory each cell's own
-    assert {c["id"] for c in doc["cells"]} == {"zipf80", "zipf80-tiering"}
-    assert len(doc["run"]["configs"]) == 2
-    assert "maxmemory" not in doc["run"]["fingerprint"]["server_config"]
-    assert doc["run"]["fingerprint"]["server_config"]["io-threads"] == "4"
-    assert {c["id"]: c["server_config"] for c in doc["cells"]} == {
-        "zipf80": {"maxmemory": "0"},
-        "zipf80-tiering": {"maxmemory": "1073741824"},
-    }
-    # one command reruns both configs
-    assert (
-        "--config scenarios/mixed-rw/configs/zipf80.json,scenarios/mixed-rw/configs/zipf80-tiering.json"
-        in doc["run"]["reproduce"]
-    )
-    # another session is another run
-    vpb_result.write_run(
-        tmp_path, session_doc("zipf80", "0", "2026-12-02T09:00:00+00:00")
-    )
-    assert len(list((tmp_path / "vpb-runs").glob("*.json"))) == 2
 
 
 def regroup_module():
@@ -1444,55 +953,6 @@ def published(data: Path, docs):
     return data
 
 
-def test_regroup_runs_joins_published_split_files_and_redirects_their_ids(tmp_path):
-    split, cells_ = matrix_docs(
-        io_threads=[4, 4, 8] + [4] * 20,
-        cpus_per_io_thread=True,
-        per_io_thread_runs=True,
-        rows_extra={"series": None},
-    )
-    data = published(tmp_path / "data", split)
-    before, after = regroup_module().regroup_dir(data)
-    assert (before["community"], after["community"]) == (4, 2)
-    files = sorted((data / "community").glob("*.json"))
-    assert len(files) == 2
-    joined = {f.stem: json.loads(f.read_text()) for f in files}
-    for doc in joined.values():
-        assert schema.check_doc(doc, doc["run"]["id"]) == []
-        assert {c["id"] for c in doc["cells"]} == {c["id"] for c in cells_}
-        assert {c["setup"]["io_threads"] for c in doc["cells"]} == {4, 8}
-    moved = json.loads((data / schema.REDIRECTS_FILE).read_text())
-    assert moved["schema"] == schema.REDIRECTS
-    # every old id opens the run its cells are now part of
-    assert {d["run"]["id"] for d in split} == set(moved["runs"])
-    assert {t["run"] for t in moved["runs"].values()} == set(joined)
-    assert schema.check_redirects(moved, "redirects", joined) == []
-    # and the files pass the explorer's own check where they sit
-    assert cli.main(["check", str(data), "--data-root", str(data)]) == 0
-
-
-def test_regroup_runs_leaves_two_runs_of_one_cell_on_two_setups_apart(tmp_path):
-    """Published CI data: one config at io-threads 1 and at 9 in one session is two runs and stays two files."""
-    session = "2026-12-01T21:00:00+00:00"
-    docs = [one_config_at(1, session), one_config_at(9, session)]
-    data = published(tmp_path / "data", docs)
-    was = sorted(f.name for f in (data / "community").glob("*.json"))
-    before, after = regroup_module().regroup_dir(data)
-    assert (before["community"], after["community"]) == (2, 2)
-    assert sorted(f.name for f in (data / "community").glob("*.json")) == was
-    assert not (data / schema.REDIRECTS_FILE).exists()
-
-
-def test_regroup_runs_leaves_a_run_that_is_one_file_alone(tmp_path):
-    docs, _ = matrix_docs()
-    data = published(tmp_path / "data", docs)
-    was = sorted(f.name for f in (data / "community").glob("*.json"))
-    before, after = regroup_module().regroup_dir(data)
-    assert (before["community"], after["community"]) == (2, 2)
-    assert sorted(f.name for f in (data / "community").glob("*.json")) == was
-    assert not (data / schema.REDIRECTS_FILE).exists()
-
-
 def session_ids_module():
     """scripts/set_session_ids.py as a module."""
     path = Path(__file__).resolve().parent.parent / "scripts" / "set_session_ids.py"
@@ -1512,66 +972,6 @@ def published_in(doc, data_set, run_id, session):
     d["run"].update(data_set=data_set, id=run_id, session=session)
     d["run"].pop("session_id", None)
     return schema.finish(d)
-
-
-def test_set_session_ids_maps_the_gate_shards_to_one_certification_session(tmp_path):
-    """The published certification is 7 shards x 2 builds, started as each host pair came up over 80 minutes:
-    the data set is named in the script, so all 14 run files read as one session.
-    """
-    mod = session_ids_module()
-    one, _ = matrix_docs()
-    starts = ["21:01:33", "21:03:46", "21:06:00", "21:10:11", "21:14:30", "21:16:48", "22:23:11"]  # fmt: skip
-    docs = [
-        published_in(one[i], GATE_SET, f"gate-{n}-{i}", f"2026-12-02T{t}.642952+00:00")
-        for n, t in enumerate(starts)
-        for i in (0, 1)
-    ]
-    data = published(tmp_path / "data", docs)
-    applied = mod.set_session_ids(data)
-    assert list(applied) == [GATE_SET]
-    sessions = applied[GATE_SET]
-    assert list(sessions) == ["s20261202t210133z-d13d"]
-    assert len(sessions["s20261202t210133z-d13d"]) == 14
-    # the ids and file names they are published under never change
-    assert sorted(f.name for f in (data / schema.data_set_dir(GATE_SET)).glob("*.json")) == sorted(f"{d['run']['id']}.json" for d in docs)  # fmt: skip
-    for f in (data / schema.data_set_dir(GATE_SET)).glob("*.json"):
-        got = json.loads(f.read_text())
-        assert got["run"]["session_id"] == "s20261202t210133z-d13d"
-        assert schema.check_doc(got, got["run"]["id"]) == []
-
-
-def test_set_session_ids_splits_a_screen_from_the_reruns_published_with_it(tmp_path):
-    mod = session_ids_module()
-    one, _ = matrix_docs()
-    docs = [
-        published_in(one[0], SCREEN_SET, "screen-a", "2026-12-03T19:52:30+00:00"),
-        published_in(one[1], SCREEN_SET, "screen-b", "2026-12-03T19:52:30+00:00"),
-        published_in(one[0], SCREEN_SET, "rerun-a", "2026-12-03T21:38:06+00:00"),
-        published_in(one[1], SCREEN_SET, "rerun-b", "2026-12-03T21:38:06+00:00"),
-    ]
-    data = published(tmp_path / "data", docs)
-    was = {f.name: f.read_text() for f in (data / schema.data_set_dir(SCREEN_SET)).glob("*.json")}  # fmt: skip
-    # the dry run writes nothing and reports the grouping it would apply
-    assert mod.set_session_ids(data, dry_run=True) == {
-        SCREEN_SET: {
-            "s20261203t195230z-b1eb": ["screen-a", "screen-b"],
-            "s20261203t213806z-2f05": ["rerun-a", "rerun-b"],
-        }
-    }
-    assert {f.name: f.read_text() for f in (data / schema.data_set_dir(SCREEN_SET)).glob("*.json")} == was  # fmt: skip
-    mod.set_session_ids(data)
-    ids = {
-        f.stem: json.loads(f.read_text())["run"]["session_id"]
-        for f in (data / schema.data_set_dir(SCREEN_SET)).glob("*.json")
-    }
-    assert ids["screen-a"] == ids["screen-b"] and ids["rerun-a"] == ids["rerun-b"]
-    assert ids["screen-a"] != ids["rerun-a"]
-    # run again and nothing moves: the ids come from the runs' own session starts
-    mod.set_session_ids(data)
-    assert {
-        f.stem: json.loads(f.read_text())["run"]["session_id"]
-        for f in (data / schema.data_set_dir(SCREEN_SET)).glob("*.json")
-    } == ids
 
 
 def convert_module(data_dir):
@@ -1606,59 +1006,6 @@ def old_format(doc):
     return d
 
 
-def test_convert_carries_the_runs_recorded_order(tmp_path):
-    mod = convert_module(tmp_path)
-    old = old_format(session_doc("zipf80", "0"))
-    assert "order" not in mod.convert(copy.deepcopy(old))["run"]
-    old["run"]["order"] = {"scheme": "aba", "rounds": 3}
-    got = mod.convert(old)
-    assert got["run"]["order"] == {"scheme": "aba", "rounds": 3}
-    assert schema.check_doc(got, "converted") == []
-
-
-def test_the_order_of_one_run_joins_and_two_orders_do_not(tmp_path):
-    aba = {"scheme": "aba", "rounds": 3}
-    a, b = session_doc("zipf80", "0"), session_doc("zipf80-tiering", "1073741824")
-    for d in (a, b):
-        d["run"]["order"] = dict(aba)
-        schema.finish(d)
-    vpb_result.write_run(tmp_path, a)
-    vpb_result.write_run(tmp_path, b)
-    (only,) = (tmp_path / "vpb-runs").glob("*.json")
-    doc = json.loads(only.read_text())
-    assert doc["run"]["order"] == aba and schema.check_doc(doc, "joined") == []
-    c = session_doc("unif80", "0")
-    c["run"]["order"] = {"scheme": "aba", "rounds": 1}
-    schema.finish(c)
-    with pytest.raises(ValueError, match="different orders"):
-        vpb_result.regroup([a, c])
-
-
-def test_a_cell_id_under_another_config_is_written_apart(tmp_path):
-    a = session_doc("zipf80", "0")
-    b = copy.deepcopy(a)
-    ((key, conf),) = b["run"]["configs"].items()
-    conf = {"path": None, "inline": {"other": 1}}
-    k2 = cells.config_key(conf)
-    b["run"]["configs"] = {k2: conf}
-    for c in b["cells"]:
-        c["config"] = k2
-    schema.finish(b)
-    vpb_result.write_run(tmp_path, a)
-    vpb_result.write_run(tmp_path, b)
-    docs = [json.loads(f.read_text()) for f in (tmp_path / "vpb-runs").glob("*.json")]
-    assert len(docs) == 2 and all(schema.check_doc(d, "x") == [] for d in docs)
-
-
-def test_merge_reproduce_joins_configs():
-    a = "python scenario.py --scenario mixed-rw --config zipf80 --build u=../v"
-    b = "python scenario.py --scenario mixed-rw --config unif80 --build u=../v"
-    assert vpb_result.merge_reproduce(a, b) == a.replace("zipf80", "zipf80,unif80")
-    assert vpb_result.merge_reproduce(a, a) == a
-    c = "python other.py"
-    assert vpb_result.merge_reproduce(a, c) == f"{a}\n{c}"
-
-
 def fix_module():
     """scripts/fix_build_identity.py as a module."""
     path = Path(__file__).resolve().parent.parent / "scripts" / "fix_build_identity.py"
@@ -1668,31 +1015,148 @@ def fix_module():
     return mod
 
 
-def test_correcting_a_published_build_keeps_the_run_id_and_rewrites_its_hash():
+def test_check_rejects_host_identifier_keys():
+    batch, _ = emit("sampler-smoke.json", load("write-read/sampler-smoke")[0])
+    doc = batch.results[0]
+    for bad in (
+        "hostname",
+        "instance_id",
+        "private_ip",
+        "availability_zone",
+        "mac_address",
+    ):
+        d = copy.deepcopy(doc)
+        d["rundef"]["inputs"]["server_config"][bad] = "x"
+        assert any(
+            "names a host identifier" in e
+            for e in schema.check_doc(d, "x", None, batch.blobs)
+        ), bad
+    d = copy.deepcopy(doc)
+    d["reps"][0]["hostname"] = "x"
+    assert schema.check_doc(d, "x", None, batch.blobs)
+
+
+def test_the_matrix_flags_name_the_build_no_other_source_can(tmp_path):
+    batch, _ = matrix_batch(checkout={}, repository="o/valkey", ref="my-branch")
+    for binary in batch.blobs["binary"].values():
+        assert (binary["repo"], binary["ref"]) == ("o/valkey", "my-branch")
+    assert check(batch) == []
+    assert vpb_result.write_results(tmp_path, batch)
+    # the branch is a binary field, so the same cells under another branch are other rundefs
+    other, _ = matrix_batch(checkout={}, repository="o/valkey", ref="other-branch")
+    assert {d["rundef"]["fingerprint"] for d in other.results} & {
+        d["rundef"]["fingerprint"] for d in batch.results
+    } == set()
+    # and the checkout still wins over the flags
+    batch, _ = matrix_batch(repository="o/valkey", ref="my-branch")
+    assert sorted(b["ref"] for b in batch.blobs["binary"].values()) == [
+        "a-candidate-branch",
+        "unstable",
+    ]
+
+
+def test_a_matrix_run_no_source_can_name_is_not_written(tmp_path):
+    with pytest.raises(ValueError, match="build's repo, ref"):
+        matrix_batch(checkout={})
+    assert not (tmp_path / vpb_result.RESULTS_DIR).exists()
+
+
+def test_a_run_whose_build_is_not_identified_is_not_written(tmp_path):
     cfg = load("write-read/sampler-smoke")[0]
-    doc, _ = emit("sampler-smoke.json", cfg)
-    doc["run"]["build"].update(
-        repo="valkey-io/valkey", ref=SHA[:9], time=None, source_date_epoch=None
+    for key in ("repo", "ref", "sha"):
+        with pytest.raises(ValueError, match=f"build's {key}"):
+            vpb_result.benchmark_results(
+                cfg,
+                invocations(cfg),
+                data_set="official-ci",
+                build=dict(BUILD, **{key: None}),
+                config=vpb_result.harness_config(cfg, cfg["scenario_model"]["path"]),
+                facts=copy.deepcopy(FACTS),
+            )
+    assert not (tmp_path / vpb_result.RESULTS_DIR).exists()
+    batch, _ = emit("sampler-smoke.json", cfg)
+    assert vpb_result.write_results(tmp_path, batch)
+
+
+def test_client_run_takes_the_remote_servers_facts_from_its_file(tmp_path, monkeypatch):
+    e = entry()  # before client_runner stubs the host reads
+    r, cfg = client_runner(tmp_path, monkeypatch, server_facts={SHA: e})
+    s = cfg["test_groups"][0]["scenarios"][0]
+    proc = MetricsProcessor(SHA, False, False, "t", None, None, None, None)
+    r._write_result_records(
+        [{"scenario": s, "group": 1, "rows": rows_for(proc, s)}], None
     )
-    doc["run"]["reproduce"] = (
-        "git clone https://github.com/valkey-io/valkey-perf-benchmark vpb && "
-        "git clone https://github.com/valkey-io/valkey ../valkey"
+    st, doc = written(tmp_path)
+    fp = doc["rundef"]["fingerprint"]
+    assert schema.check_doc(doc, "x", None, st.blobs) == []
+    host, binary = st.host(fp), st.binary(fp)
+    setup = doc["rundef"]["inputs"]["setup"]
+    assert host["server"] == e["host"]
+    assert setup["pinning"] == "server CPUs 60-63, client CPUs 4-7"
+    assert (setup["cores"], binary["args"], binary["binary_sha256"]) == (
+        4,
+        ["BUILD_TLS=no"],
+        "f" * 64,
     )
-    doc["run"]["fingerprint"]["hash"] = fingerprint.compute(doc["run"])
-    was = (doc["run"]["id"], doc["run"]["fingerprint"]["hash"])
-    fix = fix_module()
-    changed = fix.correct(
-        doc, "o/valkey", "its-branch", "2026-12-01T13:13:54Z", 1796130834
+    assert binary["time"] == "2026-11-18T10:00:00Z"
+    # no entry for the build: the results are written with what INFO says
+    other = tmp_path / "other"
+    r, _ = client_runner(other, monkeypatch, server_facts={"a" * 40: e})
+    r._write_result_records(
+        [{"scenario": s, "group": 1, "rows": rows_for(proc, s)}], None
     )
-    b = doc["run"]["build"]
-    assert changed and (b["repo"], b["ref"], b["time"], b["source_date_epoch"]) == (
-        "o/valkey", "its-branch", "2026-12-01T13:13:54Z", 1796130834)  # fmt: skip
-    assert doc["run"]["id"] == was[0] and doc["run"]["fingerprint"]["hash"] != was[1]
-    assert doc["run"]["fingerprint"]["hash"] == fingerprint.compute(doc["run"])
-    assert schema.check_doc(doc, "corrected") == []
-    # the build's clone is renamed, the harness's is not
-    assert "github.com/o/valkey ../valkey" in doc["run"]["reproduce"]
-    assert "valkey-io/valkey-perf-benchmark vpb" in doc["run"]["reproduce"]
-    assert not fix.correct(
-        doc, "o/valkey", "its-branch", "2026-12-01T13:13:54Z", 1796130834
+    st2, doc2 = written(other)
+    assert st2.host(doc2["rundef"]["fingerprint"])["server"]["cpu_model"] is None
+
+
+def test_source_date_epoch_is_an_integer_or_null():
+    batch, _ = emit("sampler-smoke.json", load("write-read/sampler-smoke")[0])
+    binary = next(iter(batch.blobs["binary"].values()))
+    for ok in (1795031192, None):
+        doc = store.blob("binary", dict(binary, source_date_epoch=ok))
+        assert schema.check_blob("binary", doc, "x") == []
+    bad = store.blob("binary", dict(binary, source_date_epoch="1795031192"))
+    assert any(
+        "source_date_epoch is not an integer" in e
+        for e in schema.check_blob("binary", bad, "x")
     )
+
+
+def test_a_config_declares_its_key_names_and_the_results_record_them():
+    cfg = load("write-read/sampler-smoke")[0]
+    cfg["key_names"] = {"prefixes": ["t:"], "index_digits": 12}
+    benchmark.validate_config(cfg)
+    batch, _ = emit("sampler-smoke.json", cfg)
+    assert batch.results[0]["key_names"] == {"prefixes": ["t:"], "index_digits": 12}
+    assert check(batch) == []
+    plain, _ = emit("sampler-smoke.json", load("write-read/sampler-smoke")[0])
+    assert plain.results[0]["key_names"] is None
+    # a declaration is no part of the rundef: the same cells either way
+    assert {d["rundef"]["fingerprint"] for d in plain.results} == {
+        d["rundef"]["fingerprint"] for d in batch.results
+    }
+    with pytest.raises(ValueError):
+        benchmark.validate_config(dict(cfg, key_names={"prefixes": ["id:"]}))
+
+
+def test_a_rep_carries_its_per_second_series_and_check_reads_it():
+    cfg = load("write-read/sampler-smoke")[0]
+    invs = invocations(cfg)
+    s = {"t0": "2026-12-02T10:00:00+00:00", "phases": {"populate": 0, "run": 2.0}}
+    invs[0]["series"] = dict(s, t=[0, 1.0, 2.0], ops=[None, 10, 20])
+    batch, _ = emit("sampler-smoke.json", cfg, invs=invs)
+    rep = next(r for d in batch.results for r in d["reps"] if r.get("series"))
+    assert rep["series"]["ops"] == [None, 10, 20]
+    assert "series" not in cells.rep_metrics(rep)
+    assert check(batch) == []
+    for bad, why in [
+        (
+            dict(s, t=[0, 1.0, 2.0], ops=[1, 2]),
+            "series ops is not a number or null per t",
+        ),
+        (dict(s, t=[0, 2.0, 1.0]), "series t does not rise"),
+        (dict(s, t=[0], qps=[1]), "series qps is not one of"),
+        ({"t": [0]}, "series needs t0, phases and t"),
+    ]:
+        rep["series"] = bad
+        assert any(why in e for e in check(batch)), why

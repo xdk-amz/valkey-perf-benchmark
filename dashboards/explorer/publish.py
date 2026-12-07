@@ -1,12 +1,18 @@
-"""Publish run files to a results repo: check them, copy them to data/<data set>/<run id>.json in a local checkout,
-commit, and push the commit to the branch the site is built from.
+"""Publish results to a results repo: check them, merge them into data/<rundef fingerprint>/ in a local
+checkout, rebuild data/index.json, commit, and push the commit to the branch the site is built from.
 
-A run is checked as it will be published, with run.data_set set to the data set, so a file that fails the format,
-the fingerprint or the identifier scan (host ids, addresses, instance and account ids, local paths, private
-project names) stops the publish before anything is written. The checkout is first brought up to its remote
-branch, fast-forward only, and the push names the commit by its SHA, so a publish never overwrites the branch.
+Each rep the publish adds carries the data set it came in (`--dataset`), and its reps join the result already
+there: a rundef measured again is the same result with more reps, never a second result. A rep already in that
+result -- the same start, outcome and values -- is added no second time, so publishing the same files twice
+writes nothing.
+
+A result is checked as it will be published, so a file that fails the format, the fingerprint or the identifier
+scan (host ids, addresses, instance and account ids, local paths, private project names) stops the publish
+before anything is written. The checkout is first brought up to its remote branch, fast-forward only, and the
+push names the commit by its SHA, so a publish never overwrites the branch.
 """
 
+import copy
 import json
 import subprocess
 import tempfile
@@ -14,7 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode
 
-from . import cells, idscan, schema, series_file
+from . import cells, idscan, schema, series_file, store
 
 
 class PublishError(Exception):
@@ -32,55 +38,50 @@ def _text(doc: Dict[str, Any]) -> str:
     return json.dumps(doc, indent=1, ensure_ascii=False) + "\n"
 
 
-def prepare(
-    files: List[Path], data_set: str, metrics: Dict[str, Any]
-) -> List[Dict[str, Any]]:
-    """The run files as they will be published, each checked. Raises PublishError listing every problem."""
+def prepare(roots: List[Path], data_set: str, metrics: Dict[str, Any]) -> store.Batch:
+    """The results as they will be published -- every rep stamped with the data set -- each checked. Raises
+    PublishError listing every problem."""
     if not schema.NAMED_DATA_SET.match(data_set):
         raise PublishError(
             f"not a data set name: {data_set!r} (lineage-<lineage>-<node>-<screen|certify>-<date>, "
             "pr-<repo>-<number>-<date>, version-matrix-<span>-<date> or baseline-<scenario>-<label>-<date>, "
             "lowercase, date YYYY-MM-DD)"
         )
-    docs, errors, ids = [], [], {}
-    for f in files:
-        try:
-            doc = json.loads(Path(f).read_text(encoding="utf-8"))
-        except (OSError, ValueError) as e:
-            errors.append(f"{f}: {e}")
-            continue
-        if not schema.is_run_doc(doc):
-            errors.append(f"{f}: not a {schema.SCHEMA} run file")
-            continue
-        cells.with_reps(doc)
-        # a file already written with its series beside it: read as one run, written as two files again
-        series_file.join(doc, series_file.read_beside(Path(f), doc))
-        doc["run"]["data_set"] = data_set  # not a fingerprint field: the hash stands
-        rid = doc["run"]["id"]
-        if rid in ids:
-            errors.append(f"{f}: run id {rid} is also {ids[rid]}")
-        ids[rid] = str(f)
-        errors += schema.check_doc(doc, str(f), metrics)
-        with tempfile.TemporaryDirectory() as d:
-            # both files as they will be published: the run file and, when its reps have series, the series file
-            written, series = series_file.split(doc)
-            tmp = Path(d) / f"{rid}.json"
-            tmp.write_text(_text(written), encoding="utf-8")
-            errors += [h.replace(str(tmp), str(f)) for h in idscan.scan(tmp)]
-            if series is not None:
-                side = Path(d) / series_file.file_name(rid)
-                side.write_text(series_file.text(series), encoding="utf-8")
-                errors += [
-                    h.replace(str(side), f"{f} series") for h in idscan.scan(side)
-                ]
-        docs.append(doc)
+    batch = store.Batch()
+    errors: List[str] = []
+    seen: Dict[str, str] = {}
+    for root in roots:
+        st = store.read(root)
+        errors += st.errors
+        for kind, values in st.blobs.items():
+            for k, value in values.items():
+                batch.blobs.setdefault(kind, {})[k] = value
+        for fp, doc in store.pairs(st):
+            where = str(st.paths[fp])
+            if fp in seen:
+                errors.append(f"{where}: rundef {fp} is also {seen[fp]}")
+                continue
+            seen[fp] = where
+            doc = copy.deepcopy(doc)
+            for r in doc["reps"]:
+                r["data_set"] = data_set
+            store.finish(doc)
+            errors += schema.check_doc(doc, where, metrics, st.blobs)
+            with tempfile.TemporaryDirectory() as d:
+                for p in store.write_result(Path(d) / fp / store.RESULT_FILE, doc):
+                    errors += [
+                        h.replace(str(p), f"{where}{p.suffix}") for h in idscan.scan(p)
+                    ]
+            batch.add(doc)
+    if not batch.results:
+        errors.append(f"no results in {', '.join(map(str, roots))}")
     if errors:
         raise PublishError("\n".join(errors))
-    return docs
+    return batch
 
 
 def publish(
-    files: List[Path],
+    roots: List[Path],
     data_set: str,
     repo: Path,
     *,
@@ -90,7 +91,7 @@ def publish(
     metrics_path: Optional[Path] = None,
     site: str = "",
 ) -> Dict[str, Any]:
-    """Check, copy, commit and (with push) push. Returns what was done: the commit, the files, the run ids and
+    """Check, merge, commit and (with push) push. Returns what was done: the commit, the files, the rundefs and
     the explorer links (under site, the site's URL, when given)."""
     repo = Path(repo)
     metrics_path = metrics_path or (
@@ -98,7 +99,7 @@ def publish(
         if (repo / "metrics.json").exists()
         else cells.METRICS_PATH
     )
-    docs = prepare(files, data_set, cells.load_metrics(metrics_path))
+    batch = prepare(roots, data_set, cells.load_metrics(metrics_path))
     if _git(repo, "status", "--porcelain", "--untracked-files=no"):
         raise PublishError(f"{repo} has uncommitted changes")
     if _git(repo, "rev-parse", "--abbrev-ref", "HEAD") != branch:
@@ -106,59 +107,50 @@ def publish(
     if push:
         _git(repo, "fetch", "-q", remote, branch)
         _git(repo, "merge", "-q", "--ff-only", f"{remote}/{branch}")
-    folder = repo / "data" / schema.data_set_dir(data_set)
-    # a run id names one file in the whole repo: the site lists runs by id
-    elsewhere = {
-        f.stem: f for f in (repo / "data").rglob("*.json") if f.parent != folder
+    data = repo / "data"
+    before = store.read(data)
+    written = store.write(data, batch, merge_existing=True)
+    after = store.read(data)
+    errors = after.errors + [
+        e
+        for fp, doc in store.pairs(after)
+        for e in schema.check_doc(doc, str(after.paths[fp]), None, after.blobs)
+        + schema.check_location(doc, after.paths[fp], data)
+    ]
+    if errors:
+        _git(repo, "checkout", "--", "data")
+        _git(repo, "clean", "-qfd", "--", "data")
+        raise PublishError("\n".join(errors[:50]))
+    index = store.index(after)
+    (data / store.INDEX_FILE).write_text(
+        json.dumps(index, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    written.append(data / store.INDEX_FILE)
+    added = {
+        fp: len(after.results[fp]["reps"])
+        - len((before.results.get(fp) or {"reps": []})["reps"])
+        for fp in (d["rundef"]["fingerprint"] for d in batch.results)
     }
-    new, same = [], []
-    for doc in docs:
-        dst = folder / f"{doc['run']['id']}.json"
-        if doc["run"]["id"] in elsewhere:
-            raise PublishError(
-                f"run {doc['run']['id']} is already published as {elsewhere[doc['run']['id']].relative_to(repo)}"
-            )
-        # the reps' series go to <run id>.series.json beside the run file, which only the time charts fetch
-        written, series = series_file.split(doc)
-        if dst.exists():
-            if dst.read_text(encoding="utf-8") != _text(written):
-                raise PublishError(f"{dst} holds a different run with the same id")
-            same.append(dst)
-            if series is not None:
-                beside = folder / series_file.file_name(doc["run"]["id"])
-                if not beside.exists() or beside.read_text(
-                    encoding="utf-8"
-                ) != series_file.text(series):
-                    raise PublishError(
-                        f"{beside} does not hold this run's series; the run file is already published"
-                    )
-                same.append(beside)
-        else:
-            new.append((dst, written))
-            if series is not None:
-                new.append((folder / series_file.file_name(doc["run"]["id"]), series))
-    for dst, doc in new:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if series_file.is_series_doc(doc):
-            dst.write_text(series_file.text(doc), encoding="utf-8")
-            continue
-        dst.write_text(_text(doc), encoding="utf-8")
-        errors = schema.check_location(doc, dst, repo / "data")
-        if errors:
-            raise PublishError("\n".join(errors))
     out = {
         "data_set": data_set,
-        "runs": [d["run"]["id"] for d in docs],
-        "written": [str(p.relative_to(repo)) for p, _ in new],
-        "unchanged": [str(p.relative_to(repo)) for p in same],
+        "rundefs": sorted(added),
+        "reps_added": sum(n for n in added.values() if n > 0),
+        "written": sorted(str(p.relative_to(repo)) for p in set(written)),
         "commit": None,
         "pushed": False,
-        "links": links(docs, site),
+        "links": links(batch.results, site),
     }
-    if not new:
+    if not _git(repo, "status", "--porcelain", "--", "data"):
         return out
-    _git(repo, "add", "--", *[str(p.relative_to(repo)) for p, _ in new])
-    _git(repo, "commit", "-q", "-s", "-m", f"Publish {data_set}: {len(new)} run files")
+    _git(repo, "add", "--", "data")
+    _git(
+        repo,
+        "commit",
+        "-q",
+        "-s",
+        "-m",
+        f"Publish {data_set}: {len(batch.results)} results, {out['reps_added']} reps",
+    )
     sha = _git(repo, "rev-parse", "HEAD")
     out["commit"] = sha
     if push:
@@ -167,17 +159,15 @@ def publish(
     return out
 
 
-def links(runs: List[Dict[str, Any]], site: str = "") -> List[str]:
-    """Explorer links to the published runs: each run in Single run and, for two runs, the second against the
-    first in Compare."""
+def links(results: List[Dict[str, Any]], site: str = "") -> List[str]:
+    """Explorer links to the published results: each result's cell, and for two results of one cell the second
+    against the first in Compare."""
     base = site.rstrip("/") + "/" if site else ""
     out = [
-        f"{base}index.html#{urlencode({'s': d['cells'][0]['family'], 'run': d['run']['id']})}"
-        for d in runs
-        if d["cells"]
+        f"{base}cell.html#{urlencode({'c': k})}"
+        for k in dict.fromkeys(d["cell"]["key"] for d in results)
     ]
-    if len(runs) == 2:
-        out.append(
-            f"{base}compare.html#{urlencode({'a': runs[0]['run']['id'], 'b': runs[1]['run']['id']})}"
-        )
+    if len(results) == 2 and results[0]["cell"]["key"] == results[1]["cell"]["key"]:
+        a, b = (d["rundef"]["fingerprint"] for d in results)
+        out.append(f"{base}compare.html#{urlencode({'a': a, 'b': b})}")
     return out

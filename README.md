@@ -265,7 +265,7 @@ The Coefficient of Variation (CV) is useful for:
   - ✅ — CIs do not overlap, change is in the favorable direction (higher RPS or lower latency)
   - ❌ — CIs do not overlap, change is in the unfavorable direction
   - ➖ — CIs overlap, the difference cannot be distinguished from run-to-run noise
-  - ❔ — One or both sides have only a single run (n ≤ 1), so no CI can be computed
+  - ❔ — One or both sides have fewer than two reps (n ≤ 1), so no CI can be computed
 
 A large % change may still be marked ➖: if variance is high — the indicator reflects statistical confidence, not the magnitude of the change.
 
@@ -493,7 +493,7 @@ block the scenarios `benchmark.py` runs take (run-level, on with every source un
 `false`), into `<run>/timeseries/<build label>/<cell>/timeseries.jsonl`, one file per build and cell,
 which is the layout `scripts/convert_series.py` reads. The sampler covers the window only, never the
 preload or the warm-up, and its thread takes the highest CPU the host it samples from leaves free of
-the server's and the generators' ranges, which the run files record under `run.sampling`. It reads
+the server's and the generators' ranges, which each result records under `sampling`. It reads
 the server with valkey-py: a host without it runs unsampled.
 
 ```bash

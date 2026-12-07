@@ -65,9 +65,9 @@ def test_a_benchmark_row_carries_the_readings_into_the_run_file():
     assert vals["ops"] == 1000.0
 
 
-def test_the_run_file_check_accepts_the_metrics():
+def test_the_result_check_accepts_the_metrics():
     rep = cells.rep(
-        1, {"server_ops": 900.0, "mem_load_used_memory": 1000}, pair="p", t="t", ok=True
+        1, {"server_ops": 900.0, "mem_load_used_memory": 1000}, t="t", ok=True
     )
     assert rep["mem_load_used_memory"] == 1000
     assert "mem_load_used_memory" in schema.cells.METRICS

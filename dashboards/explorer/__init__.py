@@ -1,3 +1,3 @@
-"""Valkey benchmark explorer: the vpb-result run format, the Benchmark Fingerprint and the static site (Single run
-and Compare templates) built from the run files VPB writes. See README.md and TEMPLATES.md.
+"""Valkey benchmark explorer: the cell, rundef and result model (model.py), the vpb-result/2 format it is
+published in (SCHEMA.md) and the static site built from it. See README.md and TEMPLATES.md.
 """

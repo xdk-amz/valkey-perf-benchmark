@@ -8,8 +8,8 @@ names end in SEPARATOR and then the padded index, the only names whose index the
 id.
 
 A config that writes keys of its own (a dataset it loads, keys its post_commands read) declares them in
-``key_names``: {"prefixes": [...], "index_digits": n}. The writer records the declaration in each run file as
-run.key_names, and the scan passes that file's tokens that are a declared prefix and an index of that width. A
+``key_names``: {"prefixes": [...], "index_digits": n}. The writer records the declaration on each result as
+``key_names``, and the scan passes that file's tokens that are a declared prefix and an index of that width. A
 prefix nobody declared stays flagged, and a declared prefix is refused when one of its segments names an
 identifier (account:, id:, owner: ...), so a declaration cannot pass an account id.
 
@@ -66,7 +66,7 @@ DECLARATION_KEYS = {"prefixes", "index_digits"}
 
 
 def declaration(value: Any) -> Optional[Dict[str, Any]]:
-    """A config's or run file's key_names, checked: {"prefixes": [...], "index_digits": n}, or None when value is
+    """A config's or a result's key_names, checked: {"prefixes": [...], "index_digits": n}, or None when value is
     None. Raises ValueError for anything else."""
     if value is None:
         return None

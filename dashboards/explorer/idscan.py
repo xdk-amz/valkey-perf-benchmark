@@ -97,13 +97,44 @@ def _token(text: str, start: int, end: int) -> str:
 
 
 def declared_key_names(text: str):
-    """The key names a run file declares (run.key_names), or none for any other file or a declaration check
+    """The key names a result file declares (key_names), or none for any other file or a declaration check
     refuses, so an undeclared or bad prefix stays flagged."""
     try:
         doc = json.loads(text)
-        return [keynames.declaration(doc["run"].get("key_names"))]
+        return [keynames.declaration(doc["key_names"])]
     except (ValueError, TypeError, KeyError, AttributeError):
         return []
+
+
+# A cell, binary, host or config key is hex, and about one key in thirty is all digits, which reads like an
+# account id. These are the fields a key is the value of, so a key is passed and a 12-digit number anywhere
+# else is still flagged.
+MODEL_KEY_FIELDS = ("key", "cell", "binary", "host", "config")
+DIGITS = re.compile(r"^\d+$")
+
+
+def model_keys(value, field: str = "") -> set:
+    """Every all-digit model key in a parsed file: the value of one of MODEL_KEY_FIELDS, or a key of the
+    binary, host or config map of an index."""
+    out = set()
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k in ("binary", "host", "config") and isinstance(v, dict):
+                out |= {x for x in v if isinstance(x, str) and DIGITS.match(x)}
+            out |= model_keys(v, str(k))
+    elif isinstance(value, list):
+        for v in value:
+            out |= model_keys(v, field)
+    elif isinstance(value, str) and field in MODEL_KEY_FIELDS and DIGITS.match(value):
+        out.add(value)
+    return out
+
+
+def declared_keys(text: str) -> set:
+    try:
+        return model_keys(json.loads(text))
+    except (ValueError, TypeError):
+        return set()
 
 
 def read(path: Path) -> str:
@@ -115,16 +146,18 @@ def read(path: Path) -> str:
 
 def scan(path: Path, declared=None):
     """Every hit in a file. declared: the key name declarations its tokens may match; by default the file's own
-    run.key_names when it is a run file."""
+    key_names when it is a result file."""
     text = read(path)
     declared = declared_key_names(text) if declared is None else declared
+    keys = declared_keys(text)
     line = lambda pos: text.count("\n", 0, pos) + 1  # noqa: E731
     for name, rx in PATTERNS.items():
         for m in rx.finditer(text):
             if m.group(0) in ALLOW or ALLOW_RX.match(m.group(0)):
                 continue
-            if name == "cloud account id" and keynames.is_key_name(
-                _token(text, m.start(), m.end()), declared
+            if name == "cloud account id" and (
+                m.group(0) in keys
+                or keynames.is_key_name(_token(text, m.start(), m.end()), declared)
             ):
                 continue
             yield f"{path}:{line(m.start())}: {name}: {m.group(0)}"

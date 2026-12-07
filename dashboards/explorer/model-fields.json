@@ -14,15 +14,8 @@
    "field": "command",
    "name": "Command",
    "paths": [
-    "cell.command"
-   ]
-  },
-  {
-   "field": "data_type",
-   "name": "Data type",
-   "paths": [
-    "config.datatype",
-    "cell.shape.type"
+    "cell.command",
+    "cell.command_line"
    ]
   },
   {
@@ -84,7 +77,8 @@
    "field": "rw_mix",
    "name": "Read and write mix",
    "paths": [
-    "config.read_pct"
+    "config.read_pct",
+    "config.mix"
    ]
   },
   {
@@ -103,19 +97,12 @@
     "config.ttl_pct",
     "cell.mix"
    ]
-  },
-  {
-   "field": "dataset",
-   "name": "Dataset",
-   "paths": [
-    "config.dataset",
-    "cell.dataset"
-   ]
   }
  ],
  "cell_identity": {
   "default": {
    "source": "PLAN-44390d.md",
+   "note": "a scenario that declares no list of its own",
    "fields": [
     "workload",
     "command",
@@ -124,45 +111,43 @@
     "clients",
     "keyspace",
     "io_threads",
-    "ttl",
-    "dataset"
+    "ttl"
    ]
   },
   "continuous": {
    "scenario": "commands",
-   "source": "valkey-io/valkey-perf-benchmark#109",
+   "source": "valkey-io/valkey-perf-benchmark#109 a72ab677 scenarios/commands/run.py IDENTITY",
    "fields": [
     "workload",
     "command",
     "data_size",
+    "keyspace",
     "pipeline",
     "clients",
-    "keyspace",
-    "io_threads",
-    "dataset"
+    "io_threads"
    ]
   },
   "mixed-rw": {
    "scenario": "read-write",
-   "source": "valkey-io/valkey-perf-benchmark#109",
+   "source": "valkey-io/valkey-perf-benchmark#109 a72ab677 scenarios/read-write/run.py IDENTITY",
+   "note": "#109 names key_size keysize and rw_mix mix",
    "fields": [
     "workload",
-    "data_type",
+    "command",
     "data_size",
     "key_size",
+    "keyspace",
     "pipeline",
     "clients",
-    "keyspace",
-    "io_threads",
     "rw_mix",
     "zipfian",
     "ttl",
-    "dataset"
+    "io_threads"
    ]
   },
   "set commands": {
    "scenario": "set-commands",
-   "source": "valkey-io/valkey-perf-benchmark#109",
+   "source": "fork scenario; #109 a72ab677 declares no list for it",
    "fields": [
     "workload",
     "command",
@@ -171,22 +156,7 @@
     "clients",
     "keyspace",
     "io_threads",
-    "ttl",
-    "dataset"
-   ]
-  },
-  "search": {
-   "scenario": "search",
-   "source": "valkey-io/valkey-perf-benchmark#109",
-   "fields": [
-    "workload",
-    "command",
-    "data_size",
-    "pipeline",
-    "clients",
-    "keyspace",
-    "io_threads",
-    "dataset"
+    "ttl"
    ]
   },
   "perf matrix": {
@@ -198,8 +168,7 @@
     "pipeline",
     "clients",
     "keyspace",
-    "io_threads",
-    "dataset"
+    "io_threads"
    ]
   }
  },

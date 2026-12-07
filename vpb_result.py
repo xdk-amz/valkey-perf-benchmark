@@ -1,21 +1,21 @@
-"""Write a run's results as vpb-result run files (dashboards/explorer/SCHEMA.md), beside its metrics.json.
+"""Write a run's results as vpb-result files (dashboards/explorer/SCHEMA.md), beside its metrics.json.
 
 Every runner calls this module: benchmark.py and scenario.py, through ClientRunner, for the scenarios it runs,
-and matrix_runner.py for command-throughput cells. A run file holds one build on one setup with one config: one
-fingerprint. Its file is ``<results>/<commit or run name>/vpb-runs/<run id>.json``; a later invocation with the
-same fingerprint adds its reps to the same file. metrics.json is unchanged.
+and matrix_runner.py for command-throughput cells. One cell measured by one binary on one host with one set of
+inputs is one rundef, and every rep of that rundef is one result, in
+``<results>/<commit or run name>/vpb-results/<rundef fingerprint>/result.json``; a later invocation of the same
+rundef adds its reps to that result. The binaries, hosts and scenario configs the results reference sit beside
+them, one file each. metrics.json is unchanged.
 
 Every runner records the same facts, read at run time: the build (repository, ref, commit, commit time, and
 from the server's INFO its version and build settings, the binary's sha256 and VPB's make arguments), the
 server's settings (CONFIG GET), and for the server's host and the client's host the instance type, CPU model,
 microcode, topology, memory, NIC, virtualization, cgroup CPU limit, OS, kernel, boot options and kernel runtime
 settings (HOST_SCRIPT, run here or over ssh), plus io-threads, cores, pinning, network path, load generator and
-the harness commit. A fact a host cannot report is null. No host identifier is read into a run file.
+the harness commit. A fact a host cannot report is null. No host identifier is read into a result.
 
 A server on a host the client cannot ssh to has its facts read there at setup, one entry per build in a
 server-facts file (``python vpb_result.py server-facts``), which benchmark.py takes with --server-facts.
---pair-id pairs the reps of builds run back to back on one host pair. ``python vpb_result.py rewrite`` adds
-both to run files written without them.
 
 Standard library only, so matrix_runner.py stays runnable on a bench host's Python 3.9.
 """
@@ -36,9 +36,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from dashboards.explorer import cells, fingerprint, idscan, keynames, schema
+from dashboards.explorer import cells, idscan, keynames, reading, schema, store
 
-RUNS_DIR = "vpb-runs"
+RESULTS_DIR = "vpb-results"
 # what an installed binary that is not part of a checkout says it was built from, beside the binary
 BUILD_INFO_FILE = "build-info.json"
 HARNESS_REPO = "valkey-io/valkey-perf-benchmark"
@@ -73,6 +73,10 @@ MATRIX_SIZES = {
 
 # ---------------------------------------------------------------- host and server facts
 HOST_KEYS = schema.HOST_KEYS
+# the build facts of a binary, read off the server that ran it
+BUILD_FACT_KEYS = ("settings", "args", "binary_sha256")
+# a runner's own label for the sitting it is running, which no result file carries
+SESSION_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 PEER = re.compile(r"^[\w.:-]+$")
 # CPU implementer and part numbers (MIDR) of the Arm cores lscpu may not name
 ARM_PARTS = {
@@ -682,7 +686,7 @@ def read_server_facts(path) -> Dict[str, Dict[str, Any]]:
             "cpus": e["cpus"],
             "build_info": {
                 k: e["build_info"].get(k)
-                for k in ("version", "source_date_epoch", *schema.BUILD_FACT_KEYS)
+                for k in ("version", "source_date_epoch", *BUILD_FACT_KEYS)
             },
             "time": e["time"],
         }
@@ -743,29 +747,21 @@ def local_info(port: int, host: str = "127.0.0.1") -> Dict[str, str]:
 
 # ---------------------------------------------------------------- run facts
 def add_arguments(p, benchmark: bool = True) -> None:
-    """The options every runner takes for its run files. benchmark: also the options only benchmark.py takes
+    """The options every runner takes for its results. benchmark: also the options only benchmark.py takes
     (matrix_runner.py names its server host, reads its builds and pairs its reps itself).
     """
     p.add_argument(
         "--data-set",
         default="community",
         type=_data_set,
-        help="data set of the run files: official-ci, community, curated:<owner>, "
+        help="data set of the results: official-ci, community, curated:<owner>, "
         "fork:<owner>/<repo> or a published data set name (dashboards/explorer/README.md) "
         "(default community)",
     )
     p.add_argument(
-        "--session-id",
-        default=None,
-        type=_session_id,
-        help="id of the session these runs belong to, for the run files: a driver that shards one session "
-        "over several hosts gives every shard the same id, so a reader knows their runs are one sitting "
-        "(default: one derived from this invocation's session start). No host name or id in it",
-    )
-    p.add_argument(
         "--ref",
         default=None,
-        help="branch or tag the builds come from, for the run file, used only when neither the build's "
+        help="branch or tag the builds come from, for the results, used only when neither the build's "
         f"checkout (its own branch, or a branch at the commit) nor a {BUILD_INFO_FILE} beside the binary "
         "can say; else, on benchmark.py, a --commits value that is not a SHA",
     )
@@ -774,7 +770,7 @@ def add_arguments(p, benchmark: bool = True) -> None:
             "--server-ssh",
             default=None,
             help="ssh target of a server on another host, so its host facts and binary are read there "
-            "for the run file (a server on this host is read here)",
+            "for the results (a server on this host is read here)",
         )
         p.add_argument(
             "--server-instance-type",
@@ -789,13 +785,6 @@ def add_arguments(p, benchmark: bool = True) -> None:
             "(python vpb_result.py server-facts); its entry for the commit gives the server's host facts, CPUs, "
             "binary sha256 and make arguments",
         )
-        p.add_argument(
-            "--pair-id",
-            default=None,
-            type=_pair_id,
-            help="pair id of this invocation's reps, the same for every build run back to back on one host "
-            "pair, so each cell's reps pair up across those builds' run files (with --runs N: <id>.<run>)",
-        )
 
 
 def _data_set(value: str) -> str:
@@ -805,14 +794,10 @@ def _data_set(value: str) -> str:
 
 
 def _session_id(value: str) -> str:
-    if not schema.SESSION_ID.match(value):
+    """A runner's own label for the sitting it is running (scenario.py --session-id), which its summary.json
+    records and no result file carries."""
+    if not SESSION_ID.match(value):
         raise ValueError(f"not a session id: {value!r}")
-    return value
-
-
-def _pair_id(value: str) -> str:
-    if not PAIR_ID.match(value):
-        raise ValueError(f"not a pair id: {value!r}")
     return value
 
 
@@ -938,7 +923,7 @@ def build_ref(
     commit: str, ref: Optional[str], checkout: Optional[Path], sha: Optional[str] = None
 ) -> Optional[str]:
     """The branch a commit was taken from: the checkout's own branch (checkout_ref), else --ref, else the
-    commit argument when it names a branch or tag. None when nothing says, so the run file is not written.
+    commit argument when it names a branch or tag. None when nothing says, so no result is written.
     """
     branch = checkout_ref(local_run, str(checkout), sha or commit) if checkout else None
     if branch:
@@ -979,29 +964,9 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def session_id(session: Optional[str]) -> Optional[str]:
-    """The id of the session a run was made in, from when that session started: ``s<start, compact UTC>-<4 hex
-    of the start>``, such as ``s20261202t210133z-9b41``. Derived, so every run and both builds of one
-    invocation take the same id without being told it; the shards of one driver session run as invocations of
-    their own and take the driver's id from --session-id. Holds no host name or id. None for a run with no
-    session.
-    """
-    if not session:
-        return None
-    try:
-        t = datetime.fromisoformat(str(session).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    stamp = t.astimezone(timezone.utc).strftime("%Y%m%dt%H%M%Sz")
-    return f"s{stamp}-{hashlib.sha256(str(session).encode('utf-8')).hexdigest()[:4]}"
-
-
-def slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9.]+", "-", str(text).lower()).strip("-.") or "x"
-
-
 def setup_of(facts: Dict[str, Any]) -> Dict[str, Any]:
-    """A cell's setup facts (cells.SETUP_KEYS) from the facts it was measured with."""
+    """A reading's setup: its io-threads, which is an identity field, and the pinning and cores a
+    rundef's inputs hold."""
     return {
         "io_threads": facts.get("io_threads"),
         "pinning": pinning(facts.get("server_cpus"), facts.get("client_cpus")),
@@ -1009,307 +974,55 @@ def setup_of(facts: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def fingerprint_of(facts: Dict[str, Any]) -> Dict[str, Any]:
-    """The run-level fingerprint object (its hash is set by schema.finish). facts["setup"], when given, is the
-    setup facts every cell has with one value (cells.split_setup); each other cell carries its own.
-    """
-    b = facts["build_info"]
-    setup = facts["setup"] if facts.get("setup") is not None else setup_of(facts)
-    return {
-        "hash": None,
-        "build": {k: b.get(k) for k in schema.BUILD_FACT_KEYS},
-        "server": {k: facts["server_host"].get(k) for k in HOST_KEYS},
-        "client": {k: facts["client_host"].get(k) for k in HOST_KEYS},
-        "server_config": facts["server_config"],
-        "load_generator": facts["load_generator"],
-        "network_path": facts["network_path"],
-        "pinning": setup.get("pinning"),
-        "io_threads": setup.get("io_threads"),
-        "cores": setup.get("cores"),
-    }
+def binary_of(build: Dict[str, Any], facts: Dict[str, Any]) -> Dict[str, Any]:
+    """The binary a reading ran, from the build it names and the build facts read off the server."""
+    return reading.binary(build, facts.get("build_info") or {})
 
 
-def config_entry(config: Tuple[Optional[str], Any]) -> Tuple[str, Dict[str, Any]]:
-    """(its id, the run's configs entry) of a scenario config (harness_config)."""
-    entry = {"path": config[0], "inline": config[1]}
-    return cells.config_key(entry), entry
+def host_of(facts: Dict[str, Any]) -> Dict[str, Any]:
+    """The host a reading ran on, from the facts both sides reported."""
+    return reading.host(facts.get("server_host") or {}, facts.get("client_host") or {})
 
 
-def run_hash(run: Dict[str, Any]) -> str:
-    """The 8 hex a run's id ends in: of its fingerprint and its session, so two sessions on one setup are two runs."""
-    h = run["fingerprint"]["hash"]
-    if run.get("session"):
-        h = hashlib.sha256(f"{h} {run['session']}".encode("utf-8")).hexdigest()
-    return h[:8]
+def config_entry(config: Tuple[Optional[str], Any]) -> Dict[str, Any]:
+    """The config file of a scenario config (harness_config): its path in the harness repo, and the config
+    itself when the path does not say it all."""
+    return {"path": config[0], "inline": config[1]}
 
 
-def new_run_id(run: Dict[str, Any], id_parts: List[str]) -> str:
-    """'<started date>-<id parts>-<run hash>'."""
-    date = (run["started"] or now())[:10]
-    return "-".join([date, *map(slug, id_parts), run_hash(run)])[:128]
-
-
-def run_doc(
-    *,
-    run_id: Optional[str],
-    data_set: str,
+def read_result(
+    batch: store.Batch,
     scenario: str,
-    session: Optional[str],
+    cell: Dict[str, Any],
+    *,
     build: Dict[str, Any],
-    harness_: Dict[str, Any],
-    configs: Dict[str, Dict[str, Any]],
     facts: Dict[str, Any],
-    cells_: List[Dict[str, Any]],
-    reproduce: str,
-    started: Optional[str],
-    finished: Optional[str],
-    id_parts: List[str] = (),
+    config: Tuple[Optional[str], Any],
+    reps: List[Dict[str, Any]],
+    reproduce: Optional[str],
     key_names: Optional[Dict[str, Any]] = None,
     sampling: Optional[Dict[str, Any]] = None,
-    session_id_: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """A vpb-result run file. facts["server_config"] is the settings every cell shares; each cell carries its
-    config's id in configs and its own other settings. run_id None: new_run_id(id_parts). key_names: the config's
-    declaration of the key names it writes itself (keynames.declaration).
-    sampling: the per-second sampling of a run that was sampled, its sources and the CPU the sampler thread took.
-    session_id_: the session's id, the driver's own when it named one (--session-id), else session_id(session).
-    """
-    sid = session_id_ or session_id(session)
-    run = {
-        "id": run_id,
-        "data_set": data_set,
-        "scenario": scenario,
-        "session": session,
-        # absent in files written before it, and in a run whose session is not known
-        **({"session_id": sid} if sid else {}),
-        "started": started,
-        "finished": finished,
-        "build": {
-            "repo": build["repo"],
-            "ref": build["ref"],
-            "sha": build["sha"],
-            "time": build.get("time"),
-            "version": facts["build_info"].get("version"),
-            "source_date_epoch": facts["build_info"].get("source_date_epoch"),
-        },
-        "harness": {"repo": harness_["repo"], "sha": harness_["sha"]},
-        "configs": configs,
-        "fingerprint": fingerprint_of(facts),
-        "reproduce": reproduce,
-        "key_names": keynames.declaration(key_names),
-    }
-    if sampling:
-        run["sampling"] = dict(sampling)
-    doc = schema.finish({"schema": schema.SCHEMA, "run": run, "cells": cells_})
-    if run_id is None:
-        doc["run"]["id"] = new_run_id(doc["run"], id_parts)
-    return doc
-
-
-# ---------------------------------------------------------------- one run from several writes
-CONFIG_ARG = re.compile(r"--config (\S+)")
-
-
-def merge_reproduce(a: Optional[str], b: Optional[str]) -> Optional[str]:
-    """One command for two writes of a run: the same command once; two that differ only in --config, with both
-    configs; else each command on its own line."""
-    if not a or not b or a == b:
-        return a or b
-    ma, mb = CONFIG_ARG.search(a), CONFIG_ARG.search(b)
-    if (
-        ma
-        and mb
-        and CONFIG_ARG.sub("--config ?", a, 1) == CONFIG_ARG.sub("--config ?", b, 1)
-    ):
-        names = ",".join(dict.fromkeys(ma.group(1).split(",") + mb.group(1).split(",")))
-        return CONFIG_ARG.sub(lambda _: f"--config {names}", a, 1)
-    return a if b in a.split("\n") else f"{a}\n{b}"
-
-
-def merge_key_names(a: Optional[Dict[str, Any]], b: Optional[Dict[str, Any]]):
-    """The key names two writes of a run declare: every prefix of either, at the first's index width."""
-    if not a or not b or a == b:
-        return a or b
-    if a.get("index_digits") != b.get("index_digits"):
-        logging.warning(
-            f"key_names index widths differ: {a} and {b}, keeping the first"
-        )
-    return dict(a, prefixes=list(dict.fromkeys(a["prefixes"] + b["prefixes"])))
-
-
-# the fingerprint fields that split between a run and its cells, so two writes that differ only in them are
-# still one run: the server settings, and the setup facts a session can set per cell (cells.SETUP_KEYS, named
-# cpu_pinning in the fingerprint spec)
-PER_CELL_FIELDS = ("server_config", "io_threads", "cores", "cpu_pinning")
-
-
-def group_key(run: Dict[str, Any]) -> str:
-    """What makes two writes one run: the data set, the session (when it started and its id) and every
-    fingerprint field but the ones that split between the run and its cells (PER_CELL_FIELDS).
-    """
-    f = fingerprint.fields(run)
-    for k in PER_CELL_FIELDS:
-        f.pop(k, None)
-    return fingerprint.canonical(
-        {
-            "fields": f,
-            "session": run["session"],
-            "session_id": run.get("session_id"),
-            "data_set": run["data_set"],
-        }
-    )
-
-
-def canonical_order(run: Dict[str, Any]) -> str:
-    """A run's recorded order, for comparing two writes of one run. Reads published history: no run written
-    now records one."""
-    return fingerprint.canonical(run.get("order") or None)
-
-
-def cell_setup(run: Dict[str, Any], cell: Dict[str, Any]) -> Dict[str, Any]:
-    """A cell's whole setup: its run's facts, with the cell's own over them."""
-    return {
-        **{k: run["fingerprint"][k] for k in cells.SETUP_KEYS},
-        **(cell.get("setup") or {}),
-    }
-
-
-def regroup(docs: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """One run file of several writes of one run (group_key): every cell once, the reps of a cell in more than one
-    joined, the run's server settings and setup facts the ones every cell has with one value and each cell's own
-    the rest, the order they all ran in. One write keeps its id, several take new_run_id.
-    """
-    docs = sorted(docs, key=lambda d: d["run"]["started"] or "")
-    if len({group_key(d["run"]) for d in docs}) != 1:
-        raise ValueError("regroup: the writes are not of one run")
-    if len({canonical_order(d["run"]) for d in docs}) != 1:
-        raise ValueError("regroup: the writes ran in different orders")
-    seen: Dict[str, str] = {}
-    setups: Dict[str, Dict[str, Any]] = {}
-    for d in docs:
-        for c in d["cells"]:
-            if seen.setdefault(c["id"], c["config"]) != c["config"]:
-                raise ValueError(f"regroup: cell {c['id']} ran under two configs")
-            # one cell measured on two setups (a CI run at io-threads 1 and at 9) is two runs, not one cell's
-            # reps: a run holds every cell once
-            eff = cell_setup(d["run"], c)
-            if setups.setdefault(c["id"], eff) != eff:
-                raise ValueError(f"regroup: cell {c['id']} ran on two setups")
-    merged: List[Dict[str, Any]] = []
-    for d in docs:
-        shared = d["run"]["fingerprint"]["server_config"]
-        own = copy.deepcopy(d["cells"])
-        for c in own:
-            c["server_config"] = (
-                None
-                if shared is None and not c["server_config"]
-                else {**(shared or {}), **c["server_config"]}
-            )
-            # every cell carries its whole setup while the writes merge; split again below
-            c["setup"] = cell_setup(d["run"], c)
-        merged = cells.merge_cells(merged, own)
-    shared, own = cells.split_server_config([c["server_config"] for c in merged])
-    for c, o in zip(merged, own):
-        c["server_config"] = o
-    setup, own_setup = cells.split_setup([c["setup"] for c in merged])
-    for c, o in zip(merged, own_setup):
-        if o:
-            c["setup"] = o
-        else:
-            c.pop("setup", None)
-    run = copy.deepcopy(docs[0]["run"])
-    for d in docs[1:]:
-        r = d["run"]
-        run["configs"].update(r["configs"])
-        run["reproduce"] = merge_reproduce(run["reproduce"], r["reproduce"])
-        run["key_names"] = merge_key_names(run["key_names"], r["key_names"])
-    times = [d["run"]["started"] for d in docs if d["run"]["started"]]
-    ends = [d["run"]["finished"] for d in docs if d["run"]["finished"]]
-    run["started"] = min(times) if times else None
-    run["finished"] = max(ends) if ends else None
-    run["fingerprint"]["server_config"] = shared
-    for k in cells.SETUP_KEYS:
-        run["fingerprint"][k] = setup.get(k)
-    doc = schema.finish({"schema": schema.SCHEMA, "run": run, "cells": merged})
-    if len(docs) > 1:
-        b = run["build"]
-        doc["run"]["id"] = new_run_id(run, [run["scenario"], b["ref"], b["sha"][:9]])
-    return doc
-
-
-def facts_of(run: Dict[str, Any]) -> Dict[str, Any]:
-    """The facts a run file was written from, read back from its fingerprint."""
-    fp = run["fingerprint"]
-    m = PINNING.match(fp.get("pinning") or "")
-    cpus = [
-        None if not m or v == "not recorded" else v
-        for v in (m.groups() if m else (None, None))
-    ]
-    return {
-        "server_host": dict(fp["server"]),
-        "client_host": dict(fp["client"]),
-        "server_cpus": cpus[0],
-        "client_cpus": cpus[1],
-        "build_info": dict(
-            fp["build"],
-            version=run["build"].get("version"),
-            source_date_epoch=run["build"].get("source_date_epoch"),
-        ),
-        "server_config": fp["server_config"],
-        "load_generator": fp["load_generator"],
-        "network_path": fp["network_path"],
-        "io_threads": fp["io_threads"],
-        # the setup facts the run's cells share, read back as they stand: a run whose cells differ in one of
-        # them has it null here and in each cell's own setup
-        "setup": {k: fp[k] for k in cells.SETUP_KEYS},
-    }
-
-
-def rewrite(
-    doc: Dict[str, Any],
-    entry: Optional[Dict[str, Any]] = None,
-    pair: Optional[str] = None,
-    key_names: Optional[Dict[str, Any]] = None,
-    name: Optional[str] = None,
-) -> Dict[str, Any]:
-    """A run file written again (name: a word for its id after the family, such as the config it ran): with its server's facts from a server-facts entry, and with pair as the pair id of
-    its reps (<pair>.<rep> in a cell with several), and with key_names as its declared key names. Its fingerprint, and so its id, follow the new facts.
-    """
-    r = doc["run"]
-    facts = facts_of(r)
-    if entry:
-        facts = with_server_facts(facts, entry)
-    cells_ = copy.deepcopy(doc["cells"])
-    for c in cells_:
-        for x in c["reps"]:
-            if pair:
-                x["pair"] = pair if len(c["reps"]) == 1 else f"{pair}.{x['rep']}"
-            if x.get("why"):
-                x["why"] = cells.IPV4.sub("<server-ip>", x["why"])
-    build = dict(r["build"])
-    if not build.get("time") and entry:
-        build["time"] = entry["time"]
-    return run_doc(
-        run_id=None,
-        data_set=r["data_set"],
-        scenario=r["scenario"],
-        session=r["session"],
-        session_id_=r.get("session_id"),
-        build=build,
-        harness_=r["harness"],
-        configs=r["configs"],
-        facts=facts,
-        cells_=cells_,
-        reproduce=r["reproduce"],
-        started=r["started"],
-        finished=r["finished"],
-        id_parts=[
-            r["scenario"],
-            *([name] if name else []),
-            build["ref"],
-            build["sha"][:9],
-        ],
-        key_names=key_names if key_names is not None else r.get("key_names"),
+    """One cell's reps as a result, with its binary, host and config added to the batch. facts: ``server_host``,
+    ``client_host``, ``server_cpus``, ``client_cpus``, ``build_info``, ``server_config``, ``load_generator``,
+    ``network_path``, ``io_threads``."""
+    check_build(build)
+    return reading.result(
+        batch,
+        scenario,
+        cell,
+        binary_=binary_of(build, facts),
+        host_=host_of(facts),
+        config_entry=config_entry(config),
+        server_config=facts.get("server_config") or None,
+        setup=setup_of(facts),
+        load_generator=facts.get("load_generator"),
+        network_path=facts.get("network_path"),
+        harness=harness()["sha"],
+        reps=reps,
+        reproduce=reproduce,
+        key_names=key_names,
+        sampling=sampling,
     )
 
 
@@ -1320,7 +1033,7 @@ def _worst(rows, field) -> Optional[float]:
 
 
 # INFO memory fields every measured rep records twice: at the end of the load (mem_load_<field>) and at the end
-# of the measured run (mem_run_<field>), so a change in allocation shows in the run file beside ops/s.
+# of the measured run (mem_run_<field>), so a change in allocation shows in the result beside ops/s.
 MEMORY_FIELDS = (
     "used_memory",
     "used_memory_rss",
@@ -1478,13 +1191,12 @@ def keyspace(cfg: Dict[str, Any], sc: Dict[str, Any]) -> Optional[int]:
 
 
 def benchmark_cells(
-    cfg: Dict[str, Any], invocations: List[Dict[str, Any]], config_id: str
+    cfg: Dict[str, Any], invocations: List[Dict[str, Any]], data_set: str
 ) -> List[Dict[str, Any]]:
-    """The cells of benchmark.py invocations of one run, each with config_id, its config's id in the run's
-    configs, and no settings of its own (one write reads the server's settings once).
+    """The cells benchmark.py invocations measured, each with the reps it made of that cell.
 
-    invocations: one per scenario run, ``{"scenario", "group", "rows", "time", "pair", "rep"}``, with the metric
-    rows it wrote to metrics.json. Reps of a cell are numbered in order unless an invocation gives its own.
+    invocations: one per scenario run, ``{"scenario", "group", "rows", "time", "rep"}``, with the metric rows
+    it wrote to metrics.json. Reps of a cell are numbered in order unless an invocation gives its own.
     """
     out: Dict[str, Dict[str, Any]] = {}
     for inv in invocations:
@@ -1499,22 +1211,24 @@ def benchmark_cells(
             inv["rows"] if inv["scenario"].get("type") == "mixed" else inv["rows"][:1]
         )
         cell["clients"] = sum(int(r.get("clients") or 0) for r in rows)
-        cell.update(
-            keyspace=keyspace(cfg, inv["scenario"]), config=config_id, server_config={}
-        )
-        c = out.setdefault(cell["id"], dict(cell, metrics={}, reps=[], missing=None))
+        cell["keyspace"] = keyspace(cfg, inv["scenario"])
+        c = out.setdefault(cell["id"], dict(cell, reps=[]))
         n = inv.get("rep") or len(c["reps"]) + 1
         c["reps"].append(
             cells.rep(
                 n,
                 vals,
-                pair=inv.get("pair"),
                 t=inv.get("time"),
                 ok=ok,
                 why=why,
+                data_set=data_set,
                 series=inv.get("series"),
             )
         )
+    for c in out.values():  # a cell's reps are 1..n in its own result
+        for i, r in enumerate(sorted(c["reps"], key=lambda r: r["rep"])):
+            r["rep"] = i + 1
+        c["reps"].sort(key=lambda r: r["rep"])
     return list(out.values())
 
 
@@ -1530,7 +1244,7 @@ def benchmark_reproduce(h, b, config, rerun: str) -> str:
     )
 
 
-def benchmark_run(
+def benchmark_results(
     cfg: Dict[str, Any],
     invocations: List[Dict[str, Any]],
     *,
@@ -1539,37 +1253,31 @@ def benchmark_run(
     config: Tuple[Optional[str], Any],
     facts: Dict[str, Any],
     rerun: str = "",
-    run_id: Optional[str] = None,
     reproduce: Optional[str] = None,
-    session: Optional[str] = None,
-    session_id_: Optional[str] = None,
-) -> Dict[str, Any]:
-    """The run file of benchmark.py invocations of one build on one setup in one session (session: when the
-    harness sitting started; write_run joins the writes of one session; session_id_: the session's id, the
-    driver's own when it named one, else one derived from its start). facts: ``server_host``,
-    ``client_host``, ``server_cpus``, ``client_cpus``, ``build_info``, ``server_config``, ``load_generator``,
-    ``network_path``, ``io_threads``. reproduce replaces the benchmark.py command line (scenario.py runs give
-    their own)."""
-    h = harness()
-    times = [i["time"] for i in invocations if i.get("time")]
-    cid, entry = config_entry(config)
-    return run_doc(
-        run_id=run_id,
-        data_set=data_set,
-        scenario=family(cfg),
-        session=session,
-        session_id_=session_id_,
-        build=build,
-        harness_=h,
-        configs={cid: entry},
-        facts=facts,
-        cells_=benchmark_cells(cfg, invocations, cid),
-        reproduce=reproduce or benchmark_reproduce(h, build, config, rerun),
-        started=min(times) if times else None,
-        finished=now(),
-        id_parts=[family(cfg), build["ref"], build["sha"][:9]],
-        key_names=cfg.get("key_names"),
-    )
+) -> store.Batch:
+    """The results of benchmark.py invocations of one build on one setup: one per cell they measured, with the
+    binary, host and config they ran on. facts: ``server_host``, ``client_host``, ``server_cpus``,
+    ``client_cpus``, ``build_info``, ``server_config``, ``load_generator``, ``network_path``, ``io_threads``.
+    reproduce replaces the benchmark.py command line (scenario.py runs give their own).
+    """
+    batch = store.Batch()
+    line = reproduce or benchmark_reproduce(harness(), build, config, rerun)
+    docs = [
+        read_result(
+            batch,
+            family(cfg),
+            cell,
+            build=build,
+            facts=facts,
+            config=config,
+            reps=cell.pop("reps"),
+            reproduce=line,
+            key_names=cfg.get("key_names"),
+        )
+        for cell in benchmark_cells(cfg, invocations, data_set)
+    ]
+    reading.collect(batch, docs)
+    return batch
 
 
 # ---------------------------------------------------------------- matrix_runner.py
@@ -1605,7 +1313,7 @@ MATRIX_METRICS = {
 }
 
 
-def matrix_runs(
+def matrix_results(
     cfg: Dict[str, Any],
     cells_: List[Dict[str, Any]],
     rows: List[Dict[str, Any]],
@@ -1618,18 +1326,13 @@ def matrix_runs(
     client_cpus: Optional[str],
     network: str,
     sampling: Optional[Dict[str, Any]] = None,
-    session_id_: Optional[str] = None,
-) -> List[Dict[str, Any]]:
-    """The run files of a matrix run, one session: one per build, holding every cell that build ran. The server
-    settings and the setup facts (io-threads, pinning, cores) a run's cells do not all share are each cell's own;
-    a cell's generator and TLS are run-level facts, so cells that differ in them are in different runs.
+) -> store.Batch:
+    """The results of a matrix run: one per build and cell, with the binaries, hosts and config they ran on.
 
     manifest["vpb_hosts"] holds the server's and each generator host's facts (preflight), and each rep row its
-    server's build and CONFIG GET (run_rep). Reps of one cell made in the same rotation share a pair id.
-    server_cpus: cell id -> the server's CPUs; network: network_path() of the run; sampling: the run's per-second
-    sampling (sources and the sampler thread's CPU), None when it was not sampled. session_id_: the session's
-    id, the driver's own when it named one (--session-id), so every shard of one driver session shares it; else
-    one derived from this invocation's session start, which both builds' runs here take.
+    server's build and CONFIG GET (run_rep). server_cpus: cell id -> the server's CPUs; network:
+    network_path() of the run; sampling: the run's per-second sampling (sources and the sampler thread's CPU),
+    None when it was not sampled.
     """
     h = harness()
     fam = family(cfg)
@@ -1637,10 +1340,8 @@ def matrix_runs(
     server_host = vh.get("server") or dict.fromkeys(HOST_KEYS)
     gens = vh.get("generators") or []
     client_host = merge_hosts(gens) if gens else dict.fromkeys(HOST_KEYS)
-    # every cell's definition is in the run file, so a window run names its scenario, not its configs or set
+    # every cell's definition is in the config file, so a window run names its scenario, not its set
     config = harness_config(cfg, f"scenarios/{cfg['scenario_model']['scenario']}")
-    config_id, config_doc = config_entry(config)
-    session = min((r["timestamp"] for r in rows if r.get("timestamp")), default=None)
     versions = {
         "memtier": manifest.get("memtier") or None,
         "valkey-benchmark": manifest.get("valkey_benchmark") or None,
@@ -1650,7 +1351,8 @@ def matrix_runs(
     for r in rows:
         if r.get("scenario_id") in by_cell and r.get("commit"):
             reps_of.setdefault((r["build"], r["scenario_id"]), []).append(r)
-    runs: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    batch = store.Batch()
+    docs = []
     for (label, cid), reps in reps_of.items():
         spec = by_cell[cid]
         sha = reps[0]["commit"]
@@ -1668,7 +1370,7 @@ def matrix_runs(
             "server_cpus": server_cpus.get(cid),
             "client_cpus": client_cpus,
             "build_info": built.get("info")
-            or dict.fromkeys(("version", "source_date_epoch", *schema.BUILD_FACT_KEYS)),
+            or dict.fromkeys(("version", "source_date_epoch", *BUILD_FACT_KEYS)),
             "server_config": conf,
             "load_generator": versions.get(spec["generator"]),
             "network_path": network + (", TLS" if tls and "TLS" not in network else ""),
@@ -1677,117 +1379,63 @@ def matrix_runs(
         cell = dict(
             _matrix_cell(spec, fam),
             keyspace=spec["point"].get("keys"),
-            config=config_id,
-            server_config=conf,
-            setup=setup_of(
-                facts
-            ),  # its whole setup; split below into the run's and the cell's own
-            metrics={},
-            missing=None,
         )
-        cell["reps"] = [
-            cells.rep(
-                r["run"],
-                {
-                    **{
-                        m: r.get(f)
-                        for m, f in MATRIX_METRICS.items()
-                        if r.get(f) is not None
-                    },
-                    **{
-                        k: r[k]
-                        for k in cells.METRICS
-                        if k.startswith("mem_") and r.get(k) is not None
-                    },
-                },
-                pair=f"r{r['run']}",  # the rotation the rep belongs to
-                t=r.get("timestamp"),
-                ok=r.get("status") == "ok",
-                why=r.get("error") or r.get("status") or "invalid",
-            )
-            for r in sorted(reps, key=lambda r: r["run"])
-        ]
-        # one run per build and setup, the server settings and the per-cell setup facts left out of the key:
-        # they split between the run and its cells, so a build's cells are one run however they differ in them
-        key = (
-            label,
-            json.dumps(
-                dict(
-                    fingerprint_of(facts),
-                    server_config=None,
-                    **dict.fromkeys(cells.SETUP_KEYS),
-                ),
-                sort_keys=True,
-            ),
-        )
-        g = runs.setdefault(
-            key,
-            {
-                "label": label,
-                "sha": sha,
-                "time": built.get("time"),
-                # the repository and branch the build itself names (its checkout, else the build-info file
-                # beside its binary), never the --build label or a default; --repository and --ref are used
-                # only when neither of those could be read
-                "repo": built.get("repo") or repository,
-                "ref": built.get("ref") or ref,
-                "facts": facts,
-                "cells": [],
-                "t": [],
-            },
-        )
-        g["cells"].append(cell)
-        g["t"] += [r.get("timestamp") for r in reps if r.get("timestamp")]
-    out = []
-    sm = cfg["scenario_model"]
-    for g in runs.values():
-        shared, own = cells.split_server_config(
-            [c["server_config"] for c in g["cells"]]
-        )
-        for c, o in zip(g["cells"], own):
-            c["server_config"] = o
-        setup, own_setup = cells.split_setup([c["setup"] for c in g["cells"]])
-        for c, o in zip(g["cells"], own_setup):
-            if o:
-                c["setup"] = o
-            else:
-                c.pop("setup", None)
-        g["facts"] = dict(g["facts"], server_config=shared, setup=setup)
+        reps = sorted(reps, key=lambda r: r["run"])
+        build = {
+            "repo": built.get("repo") or repository,
+            # the repository and branch the build itself names (its checkout, else the build-info file beside
+            # its binary), never the --build label or a default; --repository and --ref are used only when
+            # neither of those could be read
+            "ref": built.get("ref") or ref,
+            "sha": sha,
+            "time": built.get("time"),
+        }
         reproduce = (
             f"git clone https://github.com/{h['repo']} vpb && cd vpb && git checkout {h['sha'] or '<harness commit>'}"
-            f" && git clone https://github.com/{g['repo']} ../valkey && git -C ../valkey checkout {g['sha']}"
-            f" && make -C ../valkey -j && python matrix_runner.py --scenario {sm['scenario']}"
-            f" --config {','.join(c['id'] for c in g['cells'])}"
-            f" --build {g['label']}={g['sha']}:../valkey/src/valkey-server --results-dir results"
+            f" && git clone https://github.com/{build['repo']} ../valkey && git -C ../valkey checkout {sha}"
+            f" && make -C ../valkey -j && python matrix_runner.py --scenario {cfg['scenario_model']['scenario']}"
+            f" --config {cid}"
+            f" --build {label}={sha}:../valkey/src/valkey-server --results-dir results"
             " --server-host <ssh target> --server-bind <server-ip> --target-ip <server-ip>"
             " --generator-hosts <ssh targets>"
         )
-        out.append(
-            run_doc(
-                run_id=None,
-                data_set=data_set,
-                scenario=fam,
-                session=session,
-                session_id_=session_id_,
-                build={
-                    "repo": g["repo"],
-                    "ref": g["ref"],
-                    "sha": g["sha"],
-                    "time": g["time"],
-                },
-                harness_=h,
-                configs={config_id: config_doc},
-                facts=g["facts"],
-                cells_=g["cells"],
+        docs.append(
+            read_result(
+                batch,
+                fam,
+                cell,
+                build=build,
+                facts=facts,
+                config=config,
+                reps=[
+                    cells.rep(
+                        i + 1,
+                        {
+                            **{
+                                m: r.get(f)
+                                for m, f in MATRIX_METRICS.items()
+                                if r.get(f) is not None
+                            },
+                            **{
+                                k: r[k]
+                                for k in cells.METRICS
+                                if k.startswith("mem_") and r.get(k) is not None
+                            },
+                        },
+                        t=r.get("timestamp"),
+                        ok=r.get("status") == "ok",
+                        why=r.get("error") or r.get("status") or "invalid",
+                        data_set=data_set,
+                    )
+                    for i, r in enumerate(reps)
+                ],
                 reproduce=reproduce,
-                started=min(g["t"]) if g["t"] else None,
-                finished=max(g["t"]) if g["t"] else None,
-                id_parts=[fam, g["label"], g["sha"][:9]],
                 key_names=cfg.get("key_names"),
                 sampling=sampling,
             )
         )
-    return out
+    reading.collect(batch, docs)
+    return batch
 
 
 def server_build(
@@ -1809,13 +1457,6 @@ def server_build(
 
 
 # ---------------------------------------------------------------- files
-def _check(path: Path, doc: Dict[str, Any]) -> None:
-    for e in schema.check_doc(doc, str(path)):
-        logging.warning(f"vpb-result: {e}")
-    for hit in idscan.scan(path):
-        logging.warning(f"vpb-result: {hit}")
-
-
 def _dump(path: Path, doc: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -1825,58 +1466,38 @@ def _dump(path: Path, doc: Dict[str, Any]) -> None:
     tmp.replace(path)
 
 
-def check_build(run: Dict[str, Any]) -> None:
-    """Raise when a run cannot say which repository, branch and commit its build came from. A run file names
+def check_build(build: Dict[str, Any]) -> None:
+    """Raise when a reading cannot say which repository, branch and commit its build came from. A result names
     what the build's checkout said; a build it cannot identify is not written at all."""
-    b = run.get("build") or {}
-    missing = [k for k in ("repo", "ref", "sha") if not b.get(k)]
+    missing = [k for k in ("repo", "ref", "sha") if not (build or {}).get(k)]
     if missing:
         raise ValueError(
-            f"run {run.get('id')}: the build's {', '.join(missing)} is not known "
+            f"the build's {', '.join(missing)} is not known "
             f"(its checkout's origin remote and branch, a {BUILD_INFO_FILE} beside its binary, "
-            "or --repository/--ref); no run file written"
+            "or --repository/--ref); no result written"
         )
 
 
-def write_run(results_dir: Path, doc: Dict[str, Any], merge: bool = True) -> Path:
-    """Write a run file to results_dir/vpb-runs/<run id>.json. With merge, a file there of the same run (the same
-    data set, session and setup: group_key) takes the new cells and reps (regroup), under the id the joined run
-    takes. A build the run cannot identify (check_build) raises; other problems are logged, never raised: the
-    run's metrics.json stands either way.
+def write_results(
+    results_dir: Path, batch: store.Batch, merge: bool = True
+) -> List[Path]:
+    """Write a batch to results_dir/vpb-results/, one folder per rundef. With merge, a result already there
+    takes the batch's reps as well; without it the batch's result replaces it. Problems are logged, never
+    raised: the run's metrics.json stands either way.
     """
-    check_build(doc["run"])
-    folder = Path(results_dir) / RUNS_DIR
-    old_path = None
-    if merge and folder.is_dir():
-        key = group_key(doc["run"])
-        for f in sorted(folder.glob("*.json")):
-            try:
-                old = json.loads(f.read_text(encoding="utf-8"))
-            except ValueError:
-                continue
-            if not schema.is_run_doc(old) or schema.check_doc(old, str(f)):
-                continue
-            if group_key(old["run"]) != key:
-                continue
-            try:
-                doc, old_path = regroup([old, doc]), f
-            except (
-                ValueError
-            ) as e:  # a cell id under another config or setup: its own run file
-                logging.warning(f"vpb-result: {e}, written apart")
-                # another setup is another fingerprint, so only a run of the same one needs the config in its id
-                if (folder / f"{doc['run']['id']}.json").exists():
-                    doc["run"][
-                        "id"
-                    ] = f"{doc['run']['id']}-{doc['cells'][0]['config'][:6]}"
-            break
-    path = folder / f"{doc['run']['id']}.json"
-    _dump(path, doc)
-    if old_path is not None and old_path != path:
-        old_path.unlink()
-    _check(path, doc)
-    logging.info(f"Wrote run {doc['run']['id']} ({len(doc['cells'])} cells) to {path}")
-    return path
+    root = Path(results_dir) / RESULTS_DIR
+    written = store.write(root, batch, merge_existing=merge)
+    for doc in batch.results:
+        path = store.result_path(root, doc["rundef"]["fingerprint"])
+        for e in schema.check_doc(doc, str(path), None, batch.blobs):
+            logging.warning(f"vpb-result: {e}")
+    for path in written:
+        for hit in idscan.scan(path):
+            logging.warning(f"vpb-result: {hit}")
+    logging.info(
+        f"Wrote {len(batch.results)} results ({sum(len(d['reps']) for d in batch.results)} reps) to {root}"
+    )
+    return written
 
 
 def loopback(target: str) -> bool:
@@ -1886,7 +1507,8 @@ def loopback(target: str) -> bool:
 # ---------------------------------------------------------------- command line
 def main(argv: Optional[List[str]] = None) -> int:
     p = argparse.ArgumentParser(
-        prog="vpb_result.py", description="Server facts and run files."
+        prog="vpb_result.py",
+        description="Server facts for the results a runner writes.",
     )
     sub = p.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser(
@@ -1903,77 +1525,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     f.add_argument(
         "--peer", default=None, help="the client's address, to pick the interface"
     )
-    w = sub.add_parser(
-        "rewrite",
-        help="write run files again into OUT_DIR/vpb-runs with their server facts and a pair id; files of one "
-        "build and fingerprint join",
-    )
-    w.add_argument("out", type=Path)
-    w.add_argument("runs", nargs="+", type=Path)
-    w.add_argument("--server-facts", default=None, type=Path)
-    w.add_argument("--pair-id", default=None, type=_pair_id)
-    w.add_argument(
-        "--name",
-        default=None,
-        type=_pair_id,
-        help="a word for the new ids after the family, such as the config the runs ran",
-    )
-    w.add_argument(
-        "--key-names",
-        default=None,
-        type=Path,
-        help="a config whose key_names declaration the run files get, for files written before they carried it",
-    )
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    if a.cmd == "server-facts":
-        if not SHA.match(a.sha):
-            p.error(f"not a full commit SHA: {a.sha}")
-        if a.peer and not PEER.match(a.peer):
-            p.error(f"not an address: {a.peer}")
-        facts = read_server_facts(a.file) if a.file.exists() else {}
-        facts[a.sha] = server_facts(
-            local_run, local_info(a.port, a.host), a.sha, tree=a.tree, peer=a.peer
-        )
-        _dump(a.file, facts)
-        return 0
-    try:
-        facts = read_server_facts(a.server_facts) if a.server_facts else None
-    except ValueError as e:
-        p.error(str(e))
-    declared = None
-    if a.key_names:
-        try:
-            cfg = json.loads(a.key_names.read_text(encoding="utf-8"))
-            found = {
-                json.dumps(keynames.declaration(c.get("key_names")), sort_keys=True)
-                for c in (cfg if isinstance(cfg, list) else [cfg])
-                if isinstance(c, dict) and c.get("key_names")
-            }
-        except (OSError, ValueError) as e:
-            p.error(f"{a.key_names}: {e}")
-        if len(found) != 1:
-            p.error(
-                f"{a.key_names}: needs one key_names declaration, found {len(found)}"
-            )
-        declared = json.loads(found.pop())
-    docs = []
-    for path in a.runs:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        if not schema.is_run_doc(doc):
-            p.error(f"{path}: not a {schema.SCHEMA} file")
-        cells.with_reps(doc)
-        entry = None
-        if facts is not None:
-            entry = facts.get(doc["run"]["build"]["sha"])
-            if entry is None:
-                p.error(f"{path}: {a.server_facts} has no entry for its commit")
-        try:
-            docs.append(rewrite(doc, entry, a.pair_id, declared, a.name))
-        except ValueError as e:
-            p.error(f"{path}: {e}")
-    for doc in docs:
-        write_run(a.out, doc)
+    if not SHA.match(a.sha):
+        p.error(f"not a full commit SHA: {a.sha}")
+    if a.peer and not PEER.match(a.peer):
+        p.error(f"not an address: {a.peer}")
+    facts = read_server_facts(a.file) if a.file.exists() else {}
+    facts[a.sha] = server_facts(
+        local_run, local_info(a.port, a.host), a.sha, tree=a.tree, peer=a.peer
+    )
+    _dump(a.file, facts)
     return 0
 
 

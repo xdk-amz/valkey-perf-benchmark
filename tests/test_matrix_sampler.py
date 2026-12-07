@@ -11,7 +11,8 @@ from unittest.mock import patch
 import pytest
 
 import matrix_runner
-from dashboards.explorer import schema
+import vpb_result
+from dashboards.explorer import schema, store
 from test_command_throughput import compile_with, tiny_profile  # noqa: F401
 
 LAYOUT = ["--server-layout", "main=1;io=2;other=67-79", "--generator-cpus", "16-95"]
@@ -170,10 +171,16 @@ def test_the_rows_land_where_convert_series_reads_them(
     assert [f.relative_to(r.out).as_posix() for f in files] == [
         f"timeseries/a/{cell['id']}/timeseries.jsonl"
     ]
-    # how convert_series matches a file to a run: the directory names one of the run's cells, and the
-    # rows' commit is the run's build
-    ids = {c["id"] for c in r.cells()}
-    assert convert_series.cell_of(files[0].parent.name, ids, {}) == cell["id"]
+    # how convert_series matches a file to a result: the directory's cell id gives the workload and the
+    # markers it sweeps, and the rows' commit is the result's binary
+    assert convert_series.swept_of(cell["id"]) == {
+        k: v
+        for k, v in (
+            ("pipeline", int(cell["pipeline"])),
+            ("io_threads", int(cell["io_threads"])),
+        )
+        if f"-{'p' if k == 'pipeline' else 'iot'}{v}" in cell["id"]
+    }
     assert convert_series.first_row(files[0])["commit"] == "1"
     # the rep the file holds, split the way convert_series splits reps
     assert len(convert_series.reps_of(convert_series.read_rows(files[0]))) == 1
@@ -251,14 +258,14 @@ def _run_file(r):
         }
     ]
     r.write_records()
-    paths = sorted((r.out / "vpb-runs").glob("*.json"))
-    assert len(paths) == 1
-    doc = json.loads(paths[0].read_text())
-    assert schema.check_doc(doc, paths[0].name) == []
+    st = store.read(r.out / vpb_result.RESULTS_DIR)
+    assert len(st.results) == 1, sorted(st.results)
+    fp, doc = store.pairs(st)[0]
+    assert schema.check_doc(doc, fp, None, st.blobs) == []
     return doc
 
 
-def test_the_run_file_records_the_sources_and_the_cpu(
+def test_the_result_records_the_sources_and_the_cpu(
     compile_with, monkeypatch, tmp_path
 ):
     r = runner(compile_with, tmp_path, argv=LAYOUT, io_threads=1)
@@ -267,10 +274,10 @@ def test_the_run_file_records_the_sources_and_the_cpu(
         "sources": ["disk", "latency_histogram", "process_cpu", "valkey_info"],
         "cpu": "15",
     }
-    assert _run_file(r)["run"]["sampling"] == r.sampling_record()
+    assert _run_file(r)["sampling"] == r.sampling_record()
 
 
-def test_a_run_file_records_the_sources_a_config_picks(
+def test_a_result_records_the_sources_a_config_picks(
     compile_with, monkeypatch, tmp_path
 ):
     r = runner(
@@ -278,12 +285,12 @@ def test_a_run_file_records_the_sources_a_config_picks(
         tmp_path,
         per_second_sampling={"sources": {"valkey_info": {}}, "cpu_range": "95"},
     )
-    assert _run_file(r)["run"]["sampling"] == {"sources": ["valkey_info"], "cpu": "95"}
+    assert _run_file(r)["sampling"] == {"sources": ["valkey_info"], "cpu": "95"}
 
 
-def test_a_run_that_does_not_sample_records_no_sampling(compile_with, tmp_path):
+def test_a_result_that_does_not_sample_records_no_sampling(compile_with, tmp_path):
     r = runner(compile_with, tmp_path, per_second_sampling=False)
-    assert "sampling" not in _run_file(r)["run"]
+    assert "sampling" not in _run_file(r)
 
 
 # ---------------------------------------------------------------- the config field

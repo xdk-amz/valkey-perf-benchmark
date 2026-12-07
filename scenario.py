@@ -14,7 +14,7 @@ that leg is left out and listed in summary.json.
 A cell is the configs that share a root config (the top of their extends chain) and sweep point, so they share a
 data set. Its legs are every build x every config of the cell, and each cell runs --reps rotations of its legs,
 rotation k starting with leg k mod n (matrix_runner.build_order); every rep starts the server, populates and
-warms up. Each leg writes metrics.json and its vpb-result run file under <results-dir>/<build>/<config>/;
+warms up. Each leg writes metrics.json and its vpb-result results under <results-dir>/<build>/<config>/;
 summary.json lists the order every rep ran in, its pair id and its directory.
 """
 
@@ -63,12 +63,12 @@ def parse_args(argv=None) -> argparse.Namespace:
         action="append",
         default=[],
         metavar="LABEL=REF",
-        help="the branch or tag a build is from, for its run file (default: the tree's branch)",
+        help="the branch or tag a build is from, for its results (default: the tree's branch)",
     )
     p.add_argument(
         "--client", required=True, help="the valkey-benchmark every leg runs"
     )
-    # --order is kept with its one choice because published run files' reproduce commands pass it
+    # --order is kept with its one choice because published results' reproduce commands pass it
     p.add_argument("--order", choices=("rotate",), default="rotate")
     p.add_argument(
         "--reps", type=int, default=3, help="rotations of every leg per cell"

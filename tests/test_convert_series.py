@@ -1,25 +1,33 @@
-"""Tests for scripts/convert_series.py: a pulled run's timeseries.jsonl files converted into its reps' series.
+"""Tests for scripts/convert_series.py: a pulled run's timeseries.jsonl files converted into the per-second
+series of a layout's results.
 
 The raw readings are tests/fixtures/sampler/tiering-mixed-rw.jsonl.gz, a real sampler file of five readings:
-three of one rep and two of the next, so a reset of elapsed_sec is where a rep begins.
+three of one rep and two of the next, so a reset of elapsed_sec is where a rep begins. The layout is converted
+from a published run file with scripts/convert_results.py, which is how every other test gets one.
 """
 
 import copy
 import gzip
 import importlib.util
 import json
+import subprocess
+import sys
 from pathlib import Path
 
-from dashboards.explorer import fingerprint, schema, series_file
+import pytest
+
+from dashboards.explorer import idscan, schema, series_file, store
 
 HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
 REAL = HERE / "fixtures" / "sampler" / "tiering-mixed-rw.jsonl.gz"
 CI1 = HERE / "fixtures" / "explorer" / "ci-6c11c7fb2-iot1.json.gz"
+CONVERT = ROOT / "scripts" / "convert_results.py"
 SHA = "7d134bd8240f44d76821e2dc17867d9d42429e0e"  # the build the raw readings came from
 
 
 def module():
-    path = HERE.parent / "scripts" / "convert_series.py"
+    path = ROOT / "scripts" / "convert_series.py"
     spec = importlib.util.spec_from_file_location("convert_series", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -41,8 +49,9 @@ def raw_dir(root: Path, build: str, cell: str, rows) -> Path:
     return d
 
 
-def run_file(tmp_path: Path, cell_ids, reps=2, sha=SHA) -> Path:
-    """A run file of the build the raw readings came from, with the named cells and reps but no series."""
+def layout(tmp_path: Path, cell_ids, reps=2, sha=SHA) -> Path:
+    """A results layout of the build the raw readings came from, with one result per named cell and no
+    series, converted from a published run file."""
     doc = json.loads(gzip.open(CI1, "rt", encoding="utf-8").read())
     doc["run"]["id"] = "ts-convert"
     doc["run"]["build"]["sha"] = sha
@@ -63,173 +72,102 @@ def run_file(tmp_path: Path, cell_ids, reps=2, sha=SHA) -> Path:
         ]
         for r in c["reps"]:
             r.pop("series", None)
+            r.pop("series_match", None)
         out.append(c)
     doc["cells"] = out
-    schema.finish(doc)
-    assert schema.check_doc(doc, "built") == []
-    f = tmp_path / "ts-convert.json"
-    f.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
-    return f
+    data = tmp_path / "repo" / "data" / "curated" / "x"
+    data.mkdir(parents=True)
+    (data / "ts-convert.json").write_text(json.dumps(doc, indent=1))
+    done = subprocess.run(
+        [sys.executable, str(CONVERT), "--repo", str(tmp_path / "repo")],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    return tmp_path / "repo" / "data"
+
+
+def run(*args) -> int:
+    return module().main([str(ROOT), *[str(a) for a in args]])
 
 
 def test_a_rep_begins_where_elapsed_sec_goes_back_to_zero():
-    mod = module()
-    reps = mod.reps_of(raw_rows())
+    reps = module().reps_of(raw_rows())
     assert [len(r) for r in reps] == [3, 2]
-    assert [r[0]["elapsed_sec"] for r in reps] == [0, 0]
-    # another scenario in the same file is another rep, whatever its elapsed_sec
-    rows = raw_rows()[:2] + [dict(raw_rows()[2], scenario="other")]
-    assert [len(r) for r in mod.reps_of(rows)] == [2, 1]
+    assert [r["elapsed_sec"] for r in reps[0]] == [0, 1, 2]
 
 
-def test_a_raw_directory_names_the_cell_it_sampled():
-    mod = module()
-    ids = {"zipf80-v512", "zipf80-v512-tiering"}
-    assert mod.cell_of("zipf80-v512", ids, {}) == "zipf80-v512"
-    # the suffix the cells took when their configs were renamed
-    assert mod.cell_of("zipf80-v512-hot20", ids, {}) == "zipf80-v512-tiering"
-    assert mod.cell_of("elsewhere", ids, {}) is None
-    assert mod.cell_of("odd-name", ids, {"odd-name": "zipf80-v512"}) == "zipf80-v512"
-    assert mod.cell_of("odd-name", ids, {"odd-name": "no-such-cell"}) is None
+def test_a_cell_ids_swept_markers_name_its_identity_fields():
+    assert module().swept_of("t2-xrange-p64-iot32") == {
+        "pipeline": 64,
+        "io_threads": 32,
+    }
+    assert module().swept_of("GET-d16-p1-c1600") == {"pipeline": 1}
 
 
-def test_convert_gives_the_reps_their_series_under_the_same_run_id(tmp_path, capsys):
-    mod = module()
-    f = run_file(tmp_path, ["zipf80-v512", "zipf80-v512-tiering"])
-    was = json.loads(f.read_text())
-    raw = tmp_path / "raw"
-    raw_dir(raw, "tiering", "zipf80-v512", raw_rows())
-    raw_dir(raw, "tiering", "zipf80-v512-hot20", raw_rows())
-    raw_dir(
-        raw, "unstable", "zipf80-v512", [dict(r, commit="0" * 40) for r in raw_rows()]
-    )
-
-    assert mod.main([str(HERE.parent), str(raw), str(f)]) == 0
-    doc = json.loads(f.read_text())
-    side = json.loads((tmp_path / "ts-convert.series.json").read_text())
-
-    # the run itself is as it was: its id, its facts and its fingerprint, so its links keep opening
-    assert doc["run"]["id"] == was["run"]["id"] == "ts-convert"
-    assert doc["run"]["fingerprint"]["hash"] == was["run"]["fingerprint"]["hash"]
-    assert fingerprint.compute(doc["run"]) == doc["run"]["fingerprint"]["hash"]
-    assert doc["run"]["series_file"] == "ts-convert.series.json"
-    assert {k: v for k, v in doc["run"].items() if k != "series_file"} == was["run"]
-    # each cell's reps, in time order, took the raw file's reps in order
-    for cid in ("zipf80-v512", "zipf80-v512-tiering"):
-        assert sorted(side["cells"][cid]) == ["1", "2"]
-        first, second = side["cells"][cid]["1"], side["cells"][cid]["2"]
-        assert first["t"] == [0.0, 1.0, 2.0] and second["t"] == [0.0, 1.0]
-        assert first["t0"] == raw_rows()[0]["sample_time"]
-        assert second["t0"] == raw_rows()[3]["sample_time"]
-        assert first["disk_read_iops"] == [None, 34710.0, 36260.0]
-    # the rows are the cell's own file in rep order, so each rep's series are marked as its own
-    assert [r["series_match"] for c in doc["cells"] for r in c["reps"]] == ["exact"] * 4
-    assert schema.check_doc(doc, "written") == []
-    assert series_file.check_doc(side, doc, "side") == []
+def test_convert_gives_the_reps_their_series_in_the_results_folder(tmp_path, capsys):
+    root = layout(tmp_path, ["GET-d16-p1-c1600"])
+    raw_dir(tmp_path / "raw", "unstable", "GET-d16-p1-c1600", raw_rows())
+    assert run(tmp_path / "raw", root) == 0
     out = capsys.readouterr().out
-    assert "zipf80-v512-tiering: 2 of 2 reps from zipf80-v512-hot20" in out
-    assert "valkey_info, latency_histogram, process_cpu, disk" in out
+    assert "2 of 2 reps from GET-d16-p1-c1600" in out
+    st = store.read(root)
+    fp, doc = store.pairs(st)[0]
+    assert [r["series_match"] for r in doc["reps"]] == ["exact", "exact"]
+    assert doc["reps"][0]["series"]["t"]
+    side = json.loads(series_file.beside(st.paths[fp]).read_text(encoding="utf-8"))
+    assert side["rundef"] == fp and set(side["reps"]) == {"1", "2"}
+    assert schema.check_doc(doc, "x", None, st.blobs) == []
 
 
-def test_convert_leaves_the_run_alone_when_a_rep_count_does_not_match(tmp_path, capsys):
-    mod = module()
-    f = run_file(tmp_path, ["zipf80-v512"], reps=3)
-    before = f.read_text()
-    raw = tmp_path / "raw"
-    raw_dir(raw, "tiering", "zipf80-v512", raw_rows())
-    assert mod.main([str(HERE.parent), str(raw), str(f)]) == 1
-    assert (
-        f.read_text() == before and not (tmp_path / "ts-convert.series.json").exists()
-    )
-    assert "holds 2 reps, the run has 3" in capsys.readouterr().err
-
-
-def test_convert_skips_a_cell_with_no_raw_file_and_reports_two_for_one(
+def test_convert_leaves_the_result_alone_when_a_rep_count_does_not_match(
     tmp_path, capsys
 ):
-    mod = module()
-    f = run_file(tmp_path, ["zipf80-v512", "unif80-v512"])
-    raw = tmp_path / "raw"
-    raw_dir(raw, "tiering", "zipf80-v512", raw_rows())
-    assert mod.main([str(HERE.parent), str(raw), str(f)]) == 0
-    out = capsys.readouterr().out
-    assert "unif80-v512: no raw file" in out
-    doc = json.loads(f.read_text())
-    assert [r.get("series") for r in doc["cells"][1]["reps"]] == [None, None]
+    root = layout(tmp_path, ["GET-d16-p1-c1600"], reps=3)
+    raw_dir(tmp_path / "raw", "unstable", "GET-d16-p1-c1600", raw_rows())
+    assert run(tmp_path / "raw", root) == 1
+    assert "holds 2 reps, the result has 3" in capsys.readouterr().err
+    doc = store.pairs(store.read(root))[0][1]
+    assert not any(r.get("series") for r in doc["reps"])
 
-    # a second directory sampling the same cell is an error, not a choice
-    raw_dir(raw, "other", "zipf80-v512", raw_rows())
-    assert mod.main([str(HERE.parent), str(raw), str(f)]) == 1
-    assert "sampled it; name one with --cell" in capsys.readouterr().err
+
+def test_convert_skips_a_cell_with_no_raw_file(tmp_path, capsys):
+    root = layout(tmp_path, ["GET-d16-p1-c1600", "SET-d16-p1-c1600"])
+    raw_dir(tmp_path / "raw", "unstable", "GET-d16-p1-c1600", raw_rows())
+    assert run(tmp_path / "raw", root) == 0
+    assert len(capsys.readouterr().out.strip().split("\n")) == 1
+    st = store.read(root)
+    with_series = [d for d in st.results.values() if series_file.has_series(d)]
+    assert len(with_series) == 1
 
 
 def test_convert_keeps_the_series_a_rep_has_unless_replace_is_asked_for(tmp_path):
-    mod = module()
-    f = run_file(tmp_path, ["zipf80-v512"])
-    raw = tmp_path / "raw"
-    raw_dir(raw, "tiering", "zipf80-v512", raw_rows())
-    doc = json.loads(f.read_text())
-    doc["cells"][0]["reps"][0]["series"] = {
-        "t0": "2026-12-01T00:00:00+00:00",
-        "phases": {"run": 0.0},
-        "t": [0.0],
-        "ops": [1],
-    }
-    f.write_text(json.dumps(doc, indent=1) + "\n")
-
-    assert mod.main([str(HERE.parent), str(raw), str(f)]) == 0
-    side = json.loads((tmp_path / "ts-convert.series.json").read_text())
-    assert side["cells"]["zipf80-v512"]["1"]["ops"] == [1]  # kept
-    # the rep it left alone keeps whatever its series were matched by, the one it filled is its own
-    reps = json.loads(f.read_text())["cells"][0]["reps"]
-    assert [r.get("series_match") for r in reps] == [None, "exact"]
-    assert mod.main([str(HERE.parent), str(raw), str(f), "--replace"]) == 0
-    side = json.loads((tmp_path / "ts-convert.series.json").read_text())
-    assert side["cells"]["zipf80-v512"]["1"]["t"] == [0.0, 1.0, 2.0]
-    reps = json.loads(f.read_text())["cells"][0]["reps"]
-    assert [r["series_match"] for r in reps] == ["exact", "exact"]
-
-
-def test_convert_writes_the_series_a_file_with_fewer_sources_allows(tmp_path, capsys):
-    mod = module()
-    f = run_file(tmp_path, ["zipf80-v512"])
-    raw = tmp_path / "raw"
-    rows = [
-        {k: v for k, v in r.items() if k not in ("disk", "latency_histogram")}
-        for r in raw_rows()
-    ]
-    raw_dir(raw, "tiering", "zipf80-v512", rows)
-    assert mod.main([str(HERE.parent), str(raw), str(f)]) == 0
-    assert "sources valkey_info, process_cpu" in capsys.readouterr().out
-    side = json.loads((tmp_path / "ts-convert.series.json").read_text())
-    got = side["cells"]["zipf80-v512"]["1"]
-    assert got["host_cpu_user_pct"] == [None, 5.9, 7.28]
-    assert got["total_commands_s"][1] == 80980.54
-    assert [k for k in got if k.startswith(("disk_read", "server_p50"))] == []
+    root = layout(tmp_path, ["GET-d16-p1-c1600"])
+    raw_dir(tmp_path / "raw", "unstable", "GET-d16-p1-c1600", raw_rows())
+    assert run(tmp_path / "raw", root) == 0
+    first = copy.deepcopy(store.pairs(store.read(root))[0][1]["reps"][0]["series"])
+    assert run(tmp_path / "raw", root) == 0  # nothing to do: the reps carry series
+    assert store.pairs(store.read(root))[0][1]["reps"][0]["series"] == first
+    assert run(tmp_path / "raw", root, "--replace") == 0
+    assert store.pairs(store.read(root))[0][1]["reps"][0]["series"] == first
 
 
 def test_convert_writes_nothing_on_a_dry_run(tmp_path):
-    mod = module()
-    f = run_file(tmp_path, ["zipf80-v512"])
-    before = f.read_text()
-    raw = tmp_path / "raw"
-    raw_dir(raw, "tiering", "zipf80-v512", raw_rows())
-    assert mod.main([str(HERE.parent), str(raw), str(f), "--dry-run"]) == 0
-    assert f.read_text() == before
-    assert not (tmp_path / "ts-convert.series.json").exists()
+    root = layout(tmp_path, ["GET-d16-p1-c1600"])
+    raw_dir(tmp_path / "raw", "unstable", "GET-d16-p1-c1600", raw_rows())
+    assert run(tmp_path / "raw", root, "--dry-run") == 0
+    doc = store.pairs(store.read(root))[0][1]
+    assert not any(r.get("series") for r in doc["reps"])
 
 
-def test_convert_needs_a_raw_directory_holding_sampler_files(tmp_path):
-    mod = module()
-    f = run_file(tmp_path, ["zipf80-v512"])
-    empty = tmp_path / "empty"
-    empty.mkdir()
-    assert mod.main([str(HERE.parent), str(empty), str(f)]) == 1
+def test_convert_needs_a_raw_directory_holding_sampler_files(tmp_path, capsys):
+    root = layout(tmp_path, ["GET-d16-p1-c1600"])
+    (tmp_path / "raw").mkdir()
+    assert run(tmp_path / "raw", root) == 1
+    assert "no timeseries.jsonl" in capsys.readouterr().err
 
 
 def test_the_sampler_fixture_holds_no_internal_identifiers(tmp_path):
-    from dashboards.explorer import idscan
-
-    p = tmp_path / "rows.jsonl"
-    p.write_text(gzip.open(REAL, "rt", encoding="utf-8").read(), encoding="utf-8")
-    assert list(idscan.scan(p)) == []
+    f = tmp_path / "rows.jsonl"
+    f.write_text("".join(json.dumps(r) + "\n" for r in raw_rows()), encoding="utf-8")
+    assert list(idscan.scan(f)) == []

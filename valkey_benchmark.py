@@ -87,7 +87,7 @@ def deep_merge(base: dict, override: dict) -> dict:
     return result
 
 
-# Lines of a failed command's stderr kept in its error, which becomes the run file's failure reason.
+# Lines of a failed command's stderr kept in its error, which becomes the rep's failure reason.
 STDERR_TAIL_LINES = 3
 
 
@@ -184,8 +184,8 @@ class ClientRunner:
         self.config_name = config_name
         self.module_commit = module_commit
         self.module_commit_timestamp = module_commit_timestamp
-        # Run facts for the run file (vpb_result.py): data_set, ref, config_path, server_local,
-        # server_type, server_ssh, server_facts (read_server_facts), pair_id. None writes no vpb-result file.
+        # Run facts for the results (vpb_result.py): data_set, ref, config_path, server_local, server_type,
+        # server_ssh, server_facts (read_server_facts). None writes no vpb-result file.
         self.result_info = result_info
         self.current_profiling_set = {"enabled": False}
         self.current_config_set = {}
@@ -458,7 +458,7 @@ class ClientRunner:
                 )
             except RuntimeError as e:
                 logging.warning(f"Populate attempt {attempt} failed: {e}")
-                # the reason goes into the run file, so it names the error, not the command line and its paths
+                # the reason goes into the rep, so it names the error, not the command line and its paths
                 last_error = (
                     stderr_tail(getattr(e, "stderr", None))[2:] or "exited nonzero"
                 )
@@ -516,8 +516,6 @@ class ClientRunner:
 
         metric_json = []
         invocations = []
-        pair_id = (self.result_info or {}).get("pair_id")
-        several = self._get_effective_runs() > 1
         for scenario_data in self._iterate_test_groups_scenarios():
             started = vpb_result.now()
             self.scenario_series = None
@@ -549,11 +547,6 @@ class ClientRunner:
                         "rows": rows,
                         "time": started,
                         "series": self.scenario_series,
-                        "pair": (
-                            f"{pair_id}.{self.current_run}"
-                            if pair_id and several
-                            else pair_id
-                        ),
                     }
                 )
 
@@ -562,7 +555,7 @@ class ClientRunner:
             try:
                 self._write_result_records(invocations, commit_time)
             except Exception:  # metrics.json is written; the records are extra
-                logging.exception("Could not write the run file")
+                logging.exception("Could not write the results")
 
     def _server_facts(self, sha: str) -> Optional[dict]:
         """The --server-facts entry of this build, when the server is on another host."""
@@ -574,7 +567,7 @@ class ClientRunner:
         return facts.get(sha)
 
     def _run_facts(self, sha: str, entry: Optional[dict] = None) -> dict:
-        """The host, build and setup facts of this run for its run file, read now: the server's INFO and
+        """The host, build and setup facts of this run for its results, read now: the server's INFO and
         CONFIG GET, the server's host (here, over --server-ssh, or from its --server-facts entry) and this
         client host.
         """
@@ -588,7 +581,7 @@ class ClientRunner:
                 server_info = {**client.info("server"), **client.info("memory")}
                 config = vpb_result.config_get(client.config_get, set_keys)
         except Exception as e:
-            logging.warning(f"Could not read the server's INFO for the run file: {e}")
+            logging.warning(f"Could not read the server's INFO for the results: {e}")
         local = bool(info.get("server_local"))
         ssh = info.get("server_ssh")
         run = (
@@ -638,7 +631,7 @@ class ClientRunner:
         return facts
 
     def _write_result_records(self, invocations: list, commit_time: str) -> None:
-        """Write this run's invocations to its run file, results_dir/vpb-runs/<run id>.json (vpb_result.py)."""
+        """Write this run's invocations as results, in results_dir/vpb-results/ (vpb_result.py)."""
         info = self.result_info
         sha = resolve_ref(self.commit_id, self.valkey_path)
         # the repository the build's own checkout was cloned from; --repository only when it cannot be read
@@ -649,7 +642,7 @@ class ClientRunner:
         if self.module_commit:
             rerun += ["--module <module> --module-path <module .so>"]
         entry = self._server_facts(sha)
-        doc = vpb_result.benchmark_run(
+        batch = vpb_result.benchmark_results(
             self.config,
             invocations,
             data_set=info.get("data_set") or "community",
@@ -665,11 +658,9 @@ class ClientRunner:
             facts=self._run_facts(sha, entry),
             rerun=" ".join(rerun),
             reproduce=info.get("reproduce"),
-            session=info.get("session"),
-            session_id_=info.get("session_id"),
         )
-        # the writes of one session go to one folder (runs_dir), where they join into one run per build
-        vpb_result.write_run(Path(info.get("runs_dir") or self.results_dir), doc)
+        # the writes of one sitting go to one folder (runs_dir), where a rundef's reps join into one result
+        vpb_result.write_results(Path(info.get("runs_dir") or self.results_dir), batch)
 
     def _get_effective_runs(self) -> int:
         """Return one run while profiling, otherwise the configured count."""
@@ -1098,7 +1089,7 @@ class ClientRunner:
             mark[0] = now
 
         result_rows: list = []
-        # the rep's sampled rows, populate to the end of the run, for its per-second series in the run file
+        # the rep's sampled rows, populate to the end of the run, for its per-second series
         series_rows: list = []
         self.scenario_series = None
 

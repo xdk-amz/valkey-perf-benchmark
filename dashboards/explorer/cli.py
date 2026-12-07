@@ -1,89 +1,34 @@
-"""python -m dashboards.explorer: build the static site from vpb-result run files, or check them.
+"""python -m dashboards.explorer: build the static site from a results layout, or check one.
 
-build INPUT... --out DIR [--inline] [--metrics FILE]   site from run files, or directories holding them (a VPB
-     [--series-source raw|site]                        results directory: each run writes vpb-runs/<id>.json).
-                                                       The site's data files are written gzipped, as
-                                                       <name>.json.gz, and --series-source says where a page
-                                                       reads a run's per-second series (site.py)
-check PATH... [--data-root DIR] [--metrics FILE]      the format, the fingerprint and the identifier scan;
-                                                       --data-root also checks each file's place in a results
-                                                       repo, data/<data set>/<run id>.json
+build ROOT --out DIR [--inline] [--metrics FILE]      site from a results layout: a results repo's data/, or
+     [--series-source raw|site]                       the vpb-results/ a runner wrote. The site's data files
+                                                      are written gzipped, as <name>.json.gz, and
+                                                      --series-source says where a page reads a result's
+                                                      per-second series (site.py)
+check ROOT... [--metrics FILE]                        the format, the fingerprints, each file's place in the
+                                                      layout, the index and the identifier scan
+publish --dataset NAME --repo DIR ROOT...             check results, merge them into DIR/data/, rebuild the
+                                                      index, commit, and push to the site's branch (--branch,
+                                                      default seed)
 
-A run file's per-second series sit in `<run id>.series.json` beside it (series_file.py): every command here
-reads the two as one run and writes them as two files again.
-publish --dataset NAME --repo DIR RUN_FILE...          check run files, copy them to DIR/data/NAME/, commit, and
-                                                       push to the site's branch (--branch, default seed)
+A results layout is one folder per result, named by its rundef fingerprint, with the binaries, hosts and
+configs its results reference beside it (SCHEMA.md).
 """
 
 import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 
-from . import cells, idscan, publish, schema, series_file, site
-
-
-def _read(f: Path) -> Any:
-    try:
-        doc = json.loads(f.read_text(encoding="utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        return None
-    return cells.with_reps(doc) if isinstance(doc, dict) else doc
+from . import cells, idscan, keynames, publish, schema, series_file, site, store
 
 
-def _with_series(f: Path, doc: Dict[str, Any]) -> List[str]:
-    """Join the run file's series file into it, the shape everything but a written file works on, and report what
-    it says about the file: a series file that does not read, or holds other reps than the run marks.
-    """
-    name = (doc.get("run") or {}).get("series_file")
-    if not name:
-        return []
-    side = Path(f).parent / name
-    series = series_file.read_beside(f, doc)
-    errors = (
-        [f"{f}: run.series_file {name} did not read as JSON"]
-        if series is None
-        else series_file.check_doc(series, doc, str(side), str(f))
-    )
-    series_file.join(doc, series)
-    return errors
-
-
-def collect(inputs: List[Path]) -> List[Tuple[str, Dict[str, Any]]]:
-    """(path, run file) for every vpb-result file in the inputs; other files in a directory are skipped."""
-    docs = []
-    for p in inputs:
-        if p.is_dir():
-            for f in sorted(p.rglob("*.json")):
-                doc = _read(f)
-                if schema.is_run_doc(doc):
-                    _with_series(f, doc)
-                    docs.append((str(f), doc))
-        else:
-            doc = _read(p)
-            if not schema.is_run_doc(doc):
-                raise SystemExit(f"{p}: not a vpb-result file")
-            _with_series(p, doc)
-            docs.append((str(p), doc))
-    if not docs:
-        raise SystemExit(f"no vpb-result files in {', '.join(map(str, inputs))}")
-    ids = [d["run"].get("id") for _, d in docs]
-    dup = sorted({i for i in ids if ids.count(i) > 1}, key=str)
-    if dup:
-        raise SystemExit(f"two files hold the same run id: {', '.join(map(str, dup))}")
-    return docs
-
-
-def redirects_in(inputs: List[Path]) -> List[Tuple[str, Dict[str, Any]]]:
-    """(path, redirect map) for every vpb-redirects file in the inputs."""
-    out = []
-    for p in inputs:
-        for f in sorted(p.rglob("*.json")) if p.is_dir() else [p]:
-            doc = _read(f)
-            if schema.is_redirects(doc):
-                out.append((str(f), doc))
-    return out
+def read_store(root: Path) -> store.Store:
+    st = store.read(root)
+    if not st.results and not st.errors:
+        raise SystemExit(f"no results under {root}")
+    return st
 
 
 def bars_for(metrics_path: Path) -> Dict[str, Any]:
@@ -91,108 +36,137 @@ def bars_for(metrics_path: Path) -> Dict[str, Any]:
     return cells.load_bars(metrics_path) or cells.load_bars()
 
 
+def check_store(
+    st: store.Store, metrics: Dict[str, Any], scan: bool = True
+) -> List[str]:
+    """Every check a layout must pass: each result, each binary, host and config file, the index when it is
+    there, and the identifier scan."""
+    errors = list(st.errors)
+    files: List[Path] = []
+    for fp, doc in store.pairs(st):
+        path = st.paths[fp]
+        files.append(path)
+        errors += schema.check_doc(doc, str(path), metrics, st.blobs)
+        errors += schema.check_location(doc, path, st.root)
+        if doc.get("series_file") or series_file.has_series(doc):
+            side = series_file.beside(path)
+            if side.is_file():
+                files.append(side)
+    for kind in store.BLOBS:
+        for k in sorted(st.blobs[kind]):
+            path = store.blob_path(st.root, kind, k)
+            files.append(path)
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                errors.append(f"{path}: not JSON")
+                continue
+            errors += schema.check_blob(kind, doc, str(path))
+    want = store.referenced(st)
+    for kind, keys in want.items():
+        for k in sorted(keys - set(st.blobs[kind])):
+            errors.append(f"{st.root}: no {kind}/{k}.json, which a result names")
+        for k in sorted(set(st.blobs[kind]) - keys):
+            errors.append(f"{st.root}: {kind}/{k}.json is named by no result")
+    path = st.root / store.INDEX_FILE
+    if path.is_file():
+        files.append(path)
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            errors.append(f"{path}: not JSON")
+        else:
+            errors += schema.check_index(doc, str(path), store.index(st, _urls(doc)))
+    if not scan:
+        return errors
+    hits = []
+    for p in files:
+        # a result file is read with its own declared key names; a config file sits apart from the results
+        # that name it, so it is read with every declaration in the layout
+        own = p.name in (store.RESULT_FILE, series_file.FILE_NAME)
+        hits += list(idscan.scan(p) if own else idscan.scan(p, declarations(st)))
+    return errors + hits
+
+
+def declarations(st: store.Store) -> List[Dict[str, Any]]:
+    """Every key name declaration the layout's results carry (keynames.declaration)."""
+    out = []
+    for _, doc in store.pairs(st):
+        try:
+            d = keynames.declaration(doc.get("key_names"))
+        except ValueError:
+            continue
+        if d:
+            out.append(d)
+    return out
+
+
+def _urls(index: Any) -> Dict[str, Any]:
+    """Where the index says each result's series are read from, which the rebuilt index must keep: a URL is a
+    fact about the checkout the index was built in, not about the data."""
+    if not isinstance(index, dict):
+        return {}
+    return {
+        r.get("rundef"): r.get("series_url")
+        for r in index.get("results") or []
+        if isinstance(r, dict)
+    }
+
+
 def cmd_build(a) -> int:
     metrics = cells.load_metrics(a.metrics)
-    docs = collect(a.inputs)
-    errors = [e for n, d in docs for e in schema.check_doc(d, n, metrics)]
-    by_id = {d["run"]["id"]: d for _, d in docs}
-    redirects: Dict[str, Any] = {}
-    for n, r in redirects_in(a.inputs):
-        errors += schema.check_redirects(r, n, by_id)
-        redirects.update(r["runs"])
+    st = read_store(a.root)
+    errors = check_store(st, metrics, scan=False)
     if errors:
         print("\n".join(errors[:50]), file=sys.stderr)
         return 1
     written = site.write_site(
-        [d for _, d in docs],
+        st,
         a.out,
         metrics,
         bars_for(a.metrics),
         inline=a.inline,
-        redirects=redirects,
         series_source=a.series_source,
-        sources={d["run"]["id"]: Path(n) for n, d in docs},
     )
-    hits = site.scan(written, [d for _, d in docs])
+    docs = [d for _, d in store.pairs(st)]
+    hits = site.scan(written, docs)
     for h in hits[:50]:
         print(h, file=sys.stderr)
-    n = sum(len(d["cells"]) for _, d in docs)
+    c = store.counts(st)
     print(
-        f"{a.out}: {len(written)} files from {len(docs)} runs, {n} cells, {len(hits)} identifier hits"
+        f"{a.out}: {len(written)} files, "
+        + ", ".join(f"{v} {k}" for k, v in c.items())
+        + f", {len(hits)} identifier hits"
     )
     if not a.inline:
-        # which runs' series a page will read from the results repo, and which from the site itself
-        side = sum(1 for p in written if p.name.endswith(series_file.SUFFIX + site.GZ))
-        charted = sum(1 for _, d in docs if series_file.has_series(d))
+        # which results' series a page will read from the results repo, and which from the site itself
+        on_site = sum(1 for p in written if p.name == series_file.FILE_NAME + site.GZ)
+        charted = sum(1 for d in docs if series_file.has_series(d))
         print(
-            f"series: {charted - side} of {charted} runs with series from {a.series_source}, {side} on the site"
+            f"series: {charted - on_site} of {charted} results with series from "
+            f"{a.series_source}, {on_site} on the site"
         )
     return 1 if hits else 0
 
 
 def cmd_check(a) -> int:
     metrics = cells.load_metrics(a.metrics)
-    files = [
-        f for p in a.paths for f in (sorted(p.rglob("*.json")) if p.is_dir() else [p])
-    ]
-    errors, hits, n = [], [], 0
-    ids: Dict[str, str] = {}
-    runs: Dict[str, Dict[str, Any]] = {}
-    maps = []
-    for f in files:
-        doc = _read(f)
-        if doc is None:
-            errors.append(f"{f}: not JSON")
-            continue
-        if series_file.is_series_doc(doc):
-            # checked through the run file that names it; on its own it says nothing
-            run = f.parent / f"{f.name[: -len(series_file.SUFFIX)]}.json"
-            if not (f.name.endswith(series_file.SUFFIX) and run.exists()):
-                errors.append(
-                    f"{f}: a series file belongs beside its run file, as <run id>{series_file.SUFFIX}"
-                )
-            hits += list(idscan.scan(f))
-            continue
-        if schema.is_redirects(doc):
-            # a results repo keeps its one redirect map at data/redirects.json
-            if (
-                a.data_root
-                and f.resolve() != (a.data_root / schema.REDIRECTS_FILE).resolve()
-            ):
-                errors.append(
-                    f"{f}: a redirect map belongs at {schema.REDIRECTS_FILE} in the data root"
-                )
-            maps.append((f, doc))
-            continue
-        n += 1
-        errors += schema.check_doc(doc, str(f), metrics)  # the file as it is written
-        if schema.is_run_doc(doc):
-            split = "series_file" in doc["run"]
-            errors += _with_series(f, doc)
-            if (
-                split
-            ):  # and again joined with its series file, which checks the series themselves
-                errors += schema.check_doc(doc, str(f), metrics)
-            runs[str((doc.get("run") or {}).get("id"))] = doc
-        if a.data_root:
-            errors += schema.check_location(doc, f, a.data_root)
-        rid = (doc.get("run") or {}).get("id") if isinstance(doc, dict) else None
-        if rid in ids:
-            errors.append(f"{f}: run id {rid} is also {ids[rid]}")
-        ids[rid] = str(f)
-        hits += list(idscan.scan(f))
-    for f, doc in maps:
-        errors += schema.check_redirects(doc, str(f), runs)
-    for line in errors[:50] + hits[:50]:
+    errors, n, reps = [], 0, 0
+    for root in a.roots:
+        st = store.read(root)
+        errors += check_store(st, metrics)
+        n += len(st.results)
+        reps += sum(len(d["reps"]) for d in st.results.values())
+    for line in errors[:50]:
         print(line)
-    print(f"check: {n} files, {len(errors)} errors, {len(hits)} identifier hits")
-    return 1 if errors or hits or not n else 0
+    print(f"check: {n} results, {reps} reps, {len(errors)} errors")
+    return 1 if errors or not n else 0
 
 
 def cmd_publish(a) -> int:
     try:
         out = publish.publish(
-            a.runs,
+            a.roots,
             a.dataset,
             a.repo,
             branch=a.branch,
@@ -205,9 +179,9 @@ def cmd_publish(a) -> int:
         print(f"publish: nothing published\n{e}", file=sys.stderr)
         return 1
     print(
-        f"publish: {len(out['written'])} new and {len(out['unchanged'])} unchanged run files in "
-        f"data/{out['data_set']}/"
-        + (f", commit {out['commit']}" if out["commit"] else "")
+        f"publish: {len(out['rundefs'])} results and {out['reps_added']} new reps in "
+        f"{a.repo}/data, data set {out['data_set']}"
+        + (f", commit {out['commit']}" if out["commit"] else ", nothing changed")
         + (f", pushed to {a.remote} {a.branch}" if out["pushed"] else "")
     )
     for link in out["links"]:
@@ -223,13 +197,9 @@ def main(argv=None) -> int:
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
     metrics_help = "metric definitions (default: the explorer's own metrics.json)"
+    root_help = "a results layout: a results repo's data/, or a runner's vpb-results/"
     b = sub.add_parser("build", help="build the static site")
-    b.add_argument(
-        "inputs",
-        nargs="+",
-        type=Path,
-        help="run files, or directories searched for them",
-    )
+    b.add_argument("root", type=Path, help=root_help)
     b.add_argument("--out", required=True, type=Path)
     b.add_argument(
         "--inline",
@@ -243,30 +213,26 @@ def main(argv=None) -> int:
         "--series-source",
         choices=site.SERIES_SOURCES,
         default="raw",
-        help="where a page reads a run's per-second series: raw, from the results repo on "
+        help="where a page reads a result's per-second series: raw, from the results repo on "
         "raw.githubusercontent.com at the commit the data is checked out at, which keeps them off the site "
-        "(default), or site, written beside the run files",
+        "(default), or site, written beside the result files",
     )
-    c = sub.add_parser("check", help="validate vpb-result run files")
-    c.add_argument("paths", nargs="+", type=Path)
-    c.add_argument(
-        "--data-root",
-        type=Path,
-        help="results repo data directory: each run sits at data/<data set>/<run id>.json",
-    )
+    c = sub.add_parser("check", help="validate a results layout")
+    c.add_argument("roots", nargs="+", type=Path, help=root_help)
     c.add_argument(
         "--metrics", type=Path, default=cells.METRICS_PATH, help=metrics_help
     )
     p = sub.add_parser(
         "publish",
-        help="check run files and push them to a results repo's data/<data set>/",
+        help="check results and push them to a results repo's data/",
     )
-    p.add_argument("runs", nargs="+", type=Path, help="vpb-result run files")
+    p.add_argument("roots", nargs="+", type=Path, help=root_help)
     p.add_argument(
         "--dataset",
         required=True,
         help="lineage-<lineage>-<node>-<screen|certify>-<date>, pr-<repo>-<number>-<date>, "
-        "version-matrix-<span>-<date> or baseline-<scenario>-<label>-<date>; it becomes each run's data_set",
+        "version-matrix-<span>-<date> or baseline-<scenario>-<label>-<date>; it is written on every rep "
+        "this publish adds",
     )
     p.add_argument(
         "--repo", required=True, type=Path, help="a local checkout of the results repo"

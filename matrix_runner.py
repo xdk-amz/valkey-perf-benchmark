@@ -41,11 +41,11 @@ sampled once a second (``metrics_sampler.py``, the sampler ``benchmark.py`` runs
 first INFO reading to its last and never during the preload or the load's warm-up, on a CPU neither
 the server nor the generators are pinned to. Its rows go to
 ``timeseries/<build label>/<cell>/timeseries.jsonl``, one file per build and cell, which is the
-layout ``scripts/convert_series.py`` reads to give the run files' reps their per-second series.
+layout ``scripts/convert_series.py`` reads to give the results' reps their per-second series.
 
 Results: ``<results-dir>/<run>/metrics.json`` (rows for the static dashboard
-and ``push_to_postgres.py``), ``vpb-runs/<run id>.json`` (the same reps as
-vpb-result run files, one per build and fingerprint, ``vpb_result.py``), ``summary.json`` (verdicts per cell),
+and ``push_to_postgres.py``), ``vpb-results/<rundef fingerprint>/result.json`` (the same
+reps as results, one per build and cell, ``vpb_result.py``), ``summary.json`` (verdicts per cell),
 ``cells.json``, ``manifest.json`` and ``progress.json`` (reps done of the
 reps planned, rewritten after every rep). A rerun with the same
 ``--run-name`` skips reps already recorded, and ``--recorded`` names other
@@ -57,7 +57,7 @@ STOP in the run directory stops the run between reps.
 
 Standard library only, so it runs on bench hosts with only Python 3.9. The one exception is the
 per-second sampler, which reads the server with valkey-py: a host without it runs unsampled, which
-the runner logs and the run files say by carrying no sampling and no series.
+the runner logs and the results say by carrying no sampling and no series.
 """
 
 import argparse
@@ -783,7 +783,7 @@ class Runner:
 
     def server_facts(self, cell, label, sha, binary):
         """The build (once per label) and the CONFIG GET settings of the server just started, for
-        its run file. The settings server_args_since gave this build are read too, so they are in its
+        its results. The settings server_args_since gave this build are read too, so they are in its
         fingerprint."""
         keys = list((cell.get("server_config") or {}).keys())
         keys += [a[2:] for a in self.version_args(binary) if a.startswith("--")]
@@ -849,7 +849,7 @@ class Runner:
         return str(free[-1]) if free else None
 
     def sampling_record(self) -> Optional[Dict[str, Any]]:
-        """What the run files say about the sampling: the sources it read and the CPU its thread
+        """What the results say about the sampling: the sources it read and the CPU its thread
         took. None when the run is not sampled, so its reps carry no series either."""
         if not self.sampling_on() or MetricsSampler is None:
             return None
@@ -862,7 +862,7 @@ class Runner:
         """A sampler of this rep's measured window, started, or None when the run is not sampled.
 
         Its rows carry the rep's identity under benchmark.py's own field names, so a reader can give
-        the rep of the run file its series. Sampling is observability: a failure is logged, never
+        the rep of the result its series. Sampling is observability: a failure is logged, never
         raised, and the rep stands without it.
         """
         if not self.sampling_on() or MetricsSampler is None:
@@ -900,8 +900,8 @@ class Runner:
         """Stop a sampler and append its rows to this build's readings of this cell.
 
         One file per build and cell, under a directory named by the cell, which is the layout
-        ``scripts/convert_series.py`` reads: it gives a run file's reps their series from the file
-        whose rows' commit is the run's build and whose directory names one of the run's cells. A
+        ``scripts/convert_series.py`` reads: it gives a result's reps their series from the file
+        whose rows' commit is that result's binary and whose directory names its cell. A
         cell's reps of one build append to one file, in the order they ran.
         """
         if sampler is None:
@@ -949,7 +949,7 @@ class Runner:
                     self.server_facts(cell, label, sha, binary)
                 )
             except (OSError, RuntimeError) as e:
-                logging.warning(f"server facts for the run file: {e}")
+                logging.warning(f"server facts for the results: {e}")
             per_host = cell["connections"] // len(self.gen_hosts)
             threads = cell["client_threads"]
             results: Dict[str, Dict[str, Any]] = {}
@@ -1080,14 +1080,14 @@ class Runner:
         except (
             Exception
         ):  # noqa: BLE001 - metrics.json is written; the records are extra
-            logging.exception("Could not write the run files")
+            logging.exception("Could not write the results")
 
     def write_records(self):
-        """The run files in vpb-runs/ beside metrics.json, rewritten from every row so far; a file this
-        runner wrote earlier that no run produces now (a fingerprint that changed) is removed.
+        """The results in vpb-results/ beside metrics.json, rewritten from every row so far; a file this
+        runner wrote earlier that no reading produces now (a fingerprint that changed) is removed.
         """
         cells = self.cells()
-        docs = vpb_result.matrix_runs(
+        batch = vpb_result.matrix_results(
             self.cfg,
             cells,
             self.rows,
@@ -1114,10 +1114,8 @@ class Runner:
                 any(c["point"].get("tls") for c in cells),
             ),
             sampling=self.sampling_record(),
-            # the shards of one driver session are told its id; without one this invocation takes its own
-            session_id_=getattr(self.args, "session_id", None),
         )
-        paths = {vpb_result.write_run(self.out, d, merge=False) for d in docs}
+        paths = set(vpb_result.write_results(self.out, batch, merge=False))
         for stale in self.run_files - paths:
             stale.unlink(missing_ok=True)
         self.run_files = paths
@@ -1221,7 +1219,7 @@ class Runner:
         return self.server.local and all(h.local for h in self.gen_hosts)
 
     def vpb_hosts(self) -> Dict[str, Any]:
-        """Every host's facts for the run files (vpb_result.HOST_SCRIPT, over ssh for remote hosts)."""
+        """Every host's facts for the results (vpb_result.HOST_SCRIPT, over ssh for remote hosts)."""
         server, server_cpus = vpb_result.collect_host(
             self.server.run, peer=self.target if self.same_host() else None
         )
@@ -1462,7 +1460,7 @@ def add_order_arguments(p) -> None:
         "(benchmark.py: the build's tree is the binary's ../..; a binary with no checkout names its "
         f"repository and branch in a {vpb_result.BUILD_INFO_FILE} beside it)",
     )
-    # kept with its one choice because published run files' reproduce commands pass --order rotate
+    # kept with its one choice because published results' reproduce commands pass --order rotate
     p.add_argument(
         "--order",
         choices=("rotate",),
@@ -1546,9 +1544,9 @@ def main() -> None:
     p.add_argument(
         "--repository",
         default=None,
-        help="owner/name the builds come from, for the run files, used only when neither a build's checkout "
+        help="owner/name the builds come from, for the results, used only when neither a build's checkout "
         f"on the server host (its origin remote) nor a {vpb_result.BUILD_INFO_FILE} beside its binary can "
-        "say; a run file whose build has no repository or branch is not written",
+        "say; a reading whose build has no repository or branch is not written",
     )
     vpb_result.add_arguments(p, benchmark=False)
     add_arguments(p)

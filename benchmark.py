@@ -284,7 +284,7 @@ def parse_args() -> argparse.Namespace:
     )
 
     matrix_runner.add_order_arguments(parser.add_argument_group("several builds"))
-    vpb_result.add_arguments(parser.add_argument_group("run files"))
+    vpb_result.add_arguments(parser.add_argument_group("results"))
 
     parser.add_argument(
         "--cluster-mode-filter",
@@ -940,14 +940,14 @@ def run_build_order(cfg: dict, args: argparse.Namespace, module_path=None) -> No
     on the state the whole config gives it. Units run one after another; within a unit the builds run
     in matrix_runner.build_order (--runs rotations, rep k starting with build k mod n), and every slot
     is one benchmark run of one build on a fresh server, with the reload and warm-up its scenarios set.
-    A build's tree is its binary's ../..; its label is the run file's ref. Each build keeps one run file
-    in <results-dir>/<sha>/vpb-runs/, whose reps carry pair ids: the builds of one rotation share one.
+    A build's tree is its binary's ../..; its label is its binary's ref. Each build writes its results
+    in <results-dir>/<sha>/vpb-results/, one folder per rundef.
     <results-dir>/order.json records every invocation (its attempt, kind, order, reps, builds, groups and
     scenarios), every build, and every slot's unit, build, rep, pair, attempt and times; its top-level
     kind, order and reps are the first invocation's (the primary pass), so a rerun never changes them. --kind,
     the slot and the rep are also on every metrics row and post command result. A later invocation with
     the same --results-dir adds its slots as the next attempt and continues each build's rep numbers in
-    each group, as its run files do.
+    each group, as its results do.
     """
     builds = [matrix_runner.parse_build(b) for b in args.build]
     out = Path(args.results_dir)
