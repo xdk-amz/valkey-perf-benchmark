@@ -42,6 +42,26 @@
    "unit": "B",
    "operator": "<"
   },
+  "intern_saved_bytes": {
+   "name": "Memory string interning saved, at the window's end",
+   "unit": "B",
+   "operator": ">"
+  },
+  "populate_intern_saved_bytes": {
+   "name": "Memory string interning saved, after the load",
+   "unit": "B",
+   "operator": ">"
+  },
+  "intern_saved_bytes": {
+   "name": "Memory string interning saved, at the window's end",
+   "unit": "B",
+   "operator": ">"
+  },
+  "populate_intern_saved_bytes": {
+   "name": "Memory string interning saved, after the load",
+   "unit": "B",
+   "operator": ">"
+  },
   "mem_values_pct": {
    "name": "Values in memory after the load, the rest in external storage",
    "unit": "%",

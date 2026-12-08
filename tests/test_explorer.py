@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from dashboards.explorer import model, site
+from dashboards.explorer import cells, model, site
 from test_explorer_ui import GONE, documents, index_entry, series_for
 
 HERE = Path(__file__).resolve().parent
@@ -390,6 +390,115 @@ def test_the_overlay_draws_a_line_per_result_and_its_link_round_trips(tmp_path):
     )
     assert got["drawn"] == [[True, True], ["ops", "used_memory"]]
     assert got["gone"] == ["result not published"]
+
+
+def test_what_string_interning_saves_is_higher_is_better():
+    """Saving fewer bytes is worse, so B is better than A when it saved more: the operator is >."""
+    ms = cells.load_metrics()
+    for m in ("intern_saved_bytes", "populate_intern_saved_bytes"):
+        assert ms[m]["operator"] == ">", m
+        assert ms[m]["unit"] == "B", m
+
+
+@node
+def test_a_metric_only_one_side_measured_reads_as_missing_in_every_view(tmp_path):
+    """A metric a build does not have writes no field at all: string interning saves bytes, and a build
+    without interning measures nothing to put there. The side that has it reads its value, the side that does
+    not reads "not measured", and the comparison is invalid instead of a change against zero.
+    """
+    assert (
+        model.SPEC
+    )  # the spec is loaded, so metricOrder and the labels below are the page's own
+    saved = "intern_saved_bytes"
+
+    def only_a(name, doc):
+        if name != "tiering off":
+            return
+        for r in doc["reps"]:
+            r[saved] = 4000000.0 + 1000 * r["rep"]
+        doc["metrics"] = model.result(doc["reps"])["metrics"]
+
+    files, fp, cell, docs = published(tmp_path, only_a)
+    a, b = fp["tiering off"], fp["tiering on"]
+    got = harness(
+        "compare",
+        {
+            "better": 'higherBetter("%s")' % saved,
+            "panels": "(async () => { const [da, db] = await Promise.all([getResult(%r), getResult(%r)]); "
+            'return metricsOf(da, db, "tps").includes("%s"); })()' % (a, b, saved),
+            "judged": "(async () => { const [da, db] = await Promise.all([getResult(%r), getResult(%r)]); "
+            'const j = judge(side(da), side(db), "%s"); '
+            "return [j.status, j.pct, j.diff === undefined, j.why]; })()"
+            % (a, b, saved),
+            "sides": "(async () => { const [da, db] = await Promise.all([getResult(%r), getResult(%r)]); "
+            'return [metricView(da, "%s").value, metricView(db, "%s").value]; })()'
+            % (a, b, saved, saved),
+        },
+        *files,
+    )
+    assert got["better"] is True
+    assert (
+        got["panels"] is True
+    )  # the metric still gets its own panel, which says what is missing
+    assert got["judged"][:3] == ["invalid", None, True]
+    assert got["judged"][3] == "no data on B: %s was not measured" % saved
+    assert got["sides"] == [4002000.0, None]
+
+    rows = harness(
+        "cell",
+        {
+            "medians": '[DATA.byFp.get("%s"), DATA.byFp.get("%s")].map((r) => medianOf(r, "%s"))'
+            % (a, b, saved),
+            "shown": 'Object.keys(DATA.byFp.get("%s").metrics).includes("%s")'
+            % (b, saved),
+        },
+        *files,
+    )
+    assert rows["medians"] == [
+        4002000.0,
+        None,
+    ]  # null is drawn as "not measured", never as 0
+    assert rows["shown"] is False
+
+    kept = harness(
+        "result",
+        {
+            "a": '(async () => Object.keys(modelResult((await getResult(%r)).reps).metrics).includes("%s"))()'
+            % (a, saved),
+            "b": '(async () => Object.keys(modelResult((await getResult(%r)).reps).metrics).includes("%s"))()'
+            % (b, saved),
+        },
+        *files,
+    )
+    assert [kept["a"], kept["b"]] == [True, False]
+
+    line = harness(
+        "commits",
+        {
+            "points": '(() => linesOf(cellOf(%r), "%s").lines.map((l) => l.points.map((p) => p.value)))()'
+            % (cell["tiering off"], saved),
+            "hasData": '(() => linesOf(cellOf(%r), "%s").hasData)()'
+            % (cell["tiering off"], saved),
+        },
+        *files,
+    )
+    assert sorted(line["points"], key=len, reverse=True)[0] == [4002000.0]
+    assert (
+        sum(len(ps) for ps in line["points"]) == 1
+    )  # no point for a result without the metric
+    assert line["hasData"] is True
+
+    over = harness(
+        "overlay",
+        {
+            "ids": '(async () => { S = parseHash("#r=%s&r=%s"); const cs = await resultsOf(S.r); '
+            "return seriesIds(cs.map((c) => c.doc)); })()" % (a, b),
+        },
+        *files,
+    )
+    assert (
+        saved not in over["ids"]
+    )  # nothing sampled it per second, so no line claims it
 
 
 def test_no_page_holds_a_word_the_model_does_not_have():
