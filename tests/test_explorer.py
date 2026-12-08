@@ -392,6 +392,15 @@ def test_the_overlay_draws_a_line_per_result_and_its_link_round_trips(tmp_path):
     assert got["gone"] == ["result not published"]
 
 
+def test_metrics_json_defines_each_metric_once():
+    """A repeated key is valid JSON and the last one wins, so a duplicated definition reads as working while
+    the file says a metric twice."""
+    raw = cells.METRICS_PATH.read_text(encoding="utf-8")
+    names = re.findall(r'^\s{2}"([a-z0-9_]+)": \{$', raw, re.M)
+    assert sorted(names) == sorted(set(names))
+    assert sorted(names) == sorted(cells.load_metrics())
+
+
 def test_what_string_interning_saves_is_higher_is_better():
     """Saving fewer bytes is worse, so B is better than A when it saved more: the operator is >."""
     ms = cells.load_metrics()
