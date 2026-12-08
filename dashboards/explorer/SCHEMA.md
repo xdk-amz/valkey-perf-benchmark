@@ -79,6 +79,7 @@ two cells. So a reading with a null is filled, in this order (`derive.py`):
 |---|---|
 | the run's own scenario config: the `inline` config the file carries, or the config file the run named, at the VPB commit the run recorded (`run.harness.sha`), followed through its `extends` chain | `config@<sha>` |
 | the runner's default at that commit: the abstract base config an `extends` chain ends at, or what the load generator does when the config names no flag (no `--zipfian` is a uniform key choice) | `default@<sha>` |
+| the run recorded no commit, and the config it named held one value at every state the config files were in before the run started: the run read that value whichever commit drove it | `config@<first>..<last> (unchanged)`, or `default@<first>..<last> (unchanged)` for a value of the base config, naming the first and last commit that set those files up to the run |
 | nothing determines it | `unrecorded`, which is also the value in `identity` |
 
 `derived` on the result names each field that was filled and its source,
@@ -118,7 +119,7 @@ result that ran on it references it: written into each result instead, the binar
 | `key_names` | The key names the scenario config writes itself, `{"prefixes": [...], "index_digits": n}` or null (`keynames.py`). The identifier scan reads it back. |
 | `sampling` | The per-second sampling of a result whose reps carry series: the `sources` it read and the `cpu` its thread took. Absent on a result that was not sampled. |
 | `series_file` | `series.json`, the file beside this one holding the series of the reps marked `series: true`. Absent when no rep has series. |
-| `derived` | Each identity field the readings did not record, and where its value was filled from (`config@<sha>`, `default@<sha>` or `unrecorded`). Absent when every field was recorded. |
+| `derived` | Each identity field the readings did not record, and where its value was filled from (`config@<sha>`, `default@<sha>`, either of those over a commit range the value was unchanged across, or `unrecorded`). Absent when every field was recorded. |
 
 A rep is:
 

@@ -9,13 +9,17 @@ across two cells. So a reading whose identity has a null is filled, in this orde
 2. the runner's default at that commit: the abstract base config an `extends` chain ends at, or the value the
    load generator uses when the config names no flag (no `--zipfian` is a uniform key choice). Source
    `default@<sha>`.
-3. nothing determines it: the field reads `"unrecorded"` and those reps are a cell of their own. The converter
+3. the run recorded no commit, but the config it named held one value at every state the config files were in
+   before the run started: the run read that value whichever of those commits drove it. Source
+   `config@<first>..<last> (unchanged)`, the first and last commit that set those files up to the run.
+4. nothing determines it: the field reads `"unrecorded"` and those reps are a cell of their own. The converter
    lists the files.
 
 A filled value equal to a recorded one is the same identity, so the reps of one rundef stay one result. What
 was filled, and from where, is `derived` on the result: `{"keyspace": "config@b9c84839..."}`.
 """
 
+import datetime
 import json
 import re
 import subprocess
@@ -41,6 +45,7 @@ class Vpb:
     def __init__(self, repo: Path):
         self.repo = Path(repo)
         self._cache: Dict[Tuple[str, str], Optional[str]] = {}
+        self._changes: Dict[Tuple[str, str, str], List[str]] = {}
 
     def text(self, sha: Optional[str], path: str) -> Optional[str]:
         """The file at a path at that commit, or None when the commit or the path is not in the checkout."""
@@ -64,6 +69,54 @@ class Vpb:
             return json.loads(t)
         except ValueError:
             return None
+
+    def changes(self, path: str, before: str) -> List[str]:
+        """Every commit in the checkout that set the files under a path, up to a time, oldest first.
+
+        The files under a path at any commit are the ones its nearest ancestor that changed them left, so
+        these commits are every state those files were in before that time, on every branch the checkout
+        holds."""
+        when = _utc(before)
+        if not when:
+            return []
+        hit = ("changes", path, when)
+        if hit not in self._changes:
+            out = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(self.repo),
+                    "log",
+                    "--all",
+                    "--date-order",
+                    "--reverse",
+                    f"--before={when}",
+                    "--format=%H",
+                    "--",
+                    path,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self._changes[hit] = out.stdout.split() if out.returncode == 0 else []
+        return self._changes[hit]
+
+    def tree(self, sha: str, path: str) -> Optional[str]:
+        """The hash of the files under a path at a commit, so two commits holding the same ones read alike."""
+        out = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(self.repo),
+                "rev-parse",
+                "-q",
+                "--verify",
+                f"{sha}:{path}",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        return out.stdout.strip() or None if out.returncode == 0 else None
 
 
 # ---------- the run's own config, as a source identity can resolve from ----------
@@ -185,6 +238,50 @@ def from_file(
     return merged, where
 
 
+def _utc(when: Optional[str]) -> Optional[str]:
+    """A time a run file records, as a stamp git takes: whole seconds with a zone."""
+    try:
+        t = datetime.datetime.fromisoformat(str(when))
+    except ValueError:
+        return None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=datetime.timezone.utc)
+    return t.replace(microsecond=0).isoformat()
+
+
+def from_range(
+    vpb: Vpb, path: str, before: Optional[str], cell: Dict[str, Any]
+) -> Tuple[Dict[str, Any], Dict[str, str], Optional[str]]:
+    """The config the run read, where every state it could have read it in says the same thing.
+
+    A run that recorded no harness commit was still driven by one of the commits the config files were in
+    before it started. A field those states all give the same value from the same kind of source is that
+    field's value whichever drove it; a field they disagree on is not determined. Also the first and last
+    of those commits, for the source to name."""
+    commits = vpb.changes(path, before) if before else []
+    states: List[str] = []
+    trees = set()
+    for sha in commits:
+        t = vpb.tree(sha, path)
+        if t and t not in trees:
+            trees.add(t)
+            states.append(sha)
+    if not states:
+        return {}, {}, None
+    cfg, where = from_file(vpb, states[0], path, cell)
+    for sha in states[1:]:
+        other, other_where = from_file(vpb, sha, path, cell)
+        cfg = {
+            k: v
+            for k, v in cfg.items()
+            if k in other and other[k] == v and other_where.get(k) == where.get(k)
+        }
+        where = {k: where[k] for k in cfg}
+    if not cfg:
+        return {}, {}, None
+    return cfg, where, f"{commits[0]}..{commits[-1]}"
+
+
 def _one(doc: Dict[str, Any]) -> Dict[str, Any]:
     """A config's own fields, a one-value list read as that value: `keyspacelen: [3000000]` is 3,000,000."""
     out = {}
@@ -208,19 +305,26 @@ def fill(
     vpb: Optional[Vpb],
     setup: Optional[Dict[str, Any]] = None,
     server_config: Optional[Dict[str, Any]] = None,
+    started: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, str]]:
-    """ident with every null filled, and {field: "config@<sha>" | "default@<sha>" | "unrecorded"} for the ones
-    that were. A field the reading recorded is left alone and is not in the second dictionary.
+    """ident with every null filled, and {field: "config@<sha>" | "default@<sha>" |
+    "config@<first>..<last> (unchanged)" | "unrecorded"} for the ones that were. A field the reading recorded
+    is left alone and is not in the second dictionary.
     """
     want = [f for f, v in ident.items() if v is None]
     if not want:
         return dict(ident), {}
     entry = config_entry or {}
     inline = entry.get("inline")
+    at: Optional[str] = harness_sha
     if isinstance(inline, dict):
         cfg, where = from_inline(scenario, cell, inline)
     elif entry.get("path") and vpb is not None:
         cfg, where = from_file(vpb, harness_sha, entry["path"], cell)
+        if not cfg:
+            # no commit recorded: every state the config was in before the run, where they agree
+            cfg, where, span = from_range(vpb, entry["path"], started, cell)
+            at = f"{span} (unchanged)" if span else None
     else:
         cfg, where = {}, {}
     out = dict(ident)
@@ -250,5 +354,5 @@ def fill(
             if name == "config" and model.at(cfg, rest) is not None:
                 src = where.get(rest.split(".")[0], CONFIG)
                 break
-        derived[f] = f"{src}@{harness_sha}" if harness_sha else src
+        derived[f] = f"{src}@{at}" if at else src
     return out, derived

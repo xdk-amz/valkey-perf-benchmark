@@ -13,9 +13,11 @@ go, `data/<rundef fingerprint>/` folders and the three blob folders take their p
 nothing is pushed.
 
 Every identity field a scenario declares is part of its cells. A field an old run file did not write down is
-filled from the run's own scenario config, or from the runner's default, at the VPB commit the run recorded
-(`derive.py`); `derived` on the result says which field was filled and from where. A field nothing determines
-reads `"unrecorded"`, and those reps are a cell of their own; the converter lists the files.
+filled from the run's own scenario config, or from the runner's default, at the VPB commit the run recorded,
+or, for a run that recorded no commit, from the config the run named where every state it was in before the
+run gives the same value (`derive.py`); `derived` on the result says which field was filled and from where. A
+field nothing determines reads `"unrecorded"`, and those reps are a cell of their own; the converter lists the
+files.
 
 One thing the old files hold is dropped, and the run says so as it converts:
 
@@ -187,6 +189,7 @@ def convert(
             key_names=run.get("key_names"),
             sampling=run.get("sampling"),
             vpb=vpb,
+            started=run.get("started"),
         )
         for f, src in (doc.get("derived") or {}).items():
             filled[(scenario, f, src)] += 1

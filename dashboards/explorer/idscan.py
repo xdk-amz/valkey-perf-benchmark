@@ -111,6 +111,9 @@ def declared_key_names(text: str):
 # else is still flagged.
 MODEL_KEY_FIELDS = ("key", "cell", "binary", "host", "config")
 DIGITS = re.compile(r"^\d+$")
+# `derived` on a result says where a filled identity value came from (derive.py). Over a commit range,
+# `config@<sha>..<sha> (unchanged)`, the range reads like a domain; it names no host.
+DERIVED_SOURCE = re.compile(r"^(?:config|default)@[0-9a-f]{40}(?:\.\.[0-9a-f]{40})?$")
 
 
 def model_keys(value, field: str = "") -> set:
@@ -159,6 +162,8 @@ def scan(path: Path, declared=None):
                 m.group(0) in keys
                 or keynames.is_key_name(_token(text, m.start(), m.end()), declared)
             ):
+                continue
+            if name == "e-mail address" and DERIVED_SOURCE.match(m.group(0)):
                 continue
             yield f"{path}:{line(m.start())}: {name}: {m.group(0)}"
     for pos, word in private_words(text):

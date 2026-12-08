@@ -9,6 +9,7 @@ tests/test_explorer.py; this file is merged into it when the two halves land.
 import copy
 import gzip
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -236,6 +237,45 @@ def vpb_at(d: Path, files) -> tuple:
     return repo, git("rev-parse", "HEAD").stdout.strip()
 
 
+def vpb_states(d: Path, *states) -> tuple:
+    """A VPB checkout whose files took each of those states in turn, all before a run file's start, and the
+    commits that set them, oldest first: the states a run that recorded no harness commit could have read.
+    """
+    repo = d / "vpb-states"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+
+    def git(*a, when=None):
+        env = dict(os.environ)
+        if when:
+            env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = when
+        return subprocess.run(
+            ["git", "-C", str(repo), *a],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "T")
+    for i, files in enumerate(states):
+        for rel, doc in files.items():
+            f = repo / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps(doc, indent=1))
+        git("add", "-A")
+        git("commit", "-qm", f"state {i}", when=f"2026-11-30T0{i}:00:00+00:00")
+    shas = git("log", "--reverse", "--format=%H").stdout.split()
+    return repo, shas
+
+
+def no_harness(doc):
+    """A run file that names its config by path but did not record the commit it read it at."""
+    doc["run"]["harness"] = {"repo": "valkey-io/valkey-perf-benchmark", "sha": None}
+    return doc
+
+
 def with_config(doc, path, sha):
     """A run file whose cells name a config by path in the VPB repo, at that harness commit."""
     entry = {"path": path, "inline": None}
@@ -368,6 +408,54 @@ def test_a_default_the_runner_holds_at_that_commit_fills_the_field(tmp_path):
     doc = next(iter(st.results.values()))
     assert doc["cell"]["identity"]["keyspace"] == 7000
     assert doc["derived"] == {"keyspace": f"default@{sha}"}
+
+
+def test_a_value_unchanged_at_every_commit_before_the_run_fills_the_field(tmp_path):
+    """A run that recorded no harness commit was still driven by one of the commits its config files were in
+    before it started. Where all of them say the same thing, that is what the run read.
+    """
+    cfg = "scenarios/x/configs/GET-d128-p1-c200.json"
+    repo, shas = vpb_states(
+        tmp_path,
+        {cfg: {"keyspacelen": 1000, "run_duration": 16}},
+        {cfg: {"keyspacelen": 1000, "run_duration": 30}},
+    )
+    st = converted(
+        tmp_path,
+        no_harness(
+            with_config(
+                old_run("continuous", [old_cell("GET-d128-p1-c200", keyspace=None)]),
+                "scenarios/x",
+                None,
+            )
+        ),
+        vpb=repo,
+    )
+    doc = next(iter(st.results.values()))
+    assert doc["cell"]["identity"]["keyspace"] == 1000
+    assert doc["derived"] == {"keyspace": f"config@{shas[0]}..{shas[-1]} (unchanged)"}
+
+
+def test_a_value_the_commits_before_the_run_disagree_on_stays_unrecorded(tmp_path):
+    """Two states of the config give two keyspaces, so which one the run read is not determined."""
+    cfg = "scenarios/x/configs/GET-d128-p1-c200.json"
+    repo, _ = vpb_states(
+        tmp_path, {cfg: {"keyspacelen": 1000}}, {cfg: {"keyspacelen": 2000}}
+    )
+    st = converted(
+        tmp_path,
+        no_harness(
+            with_config(
+                old_run("continuous", [old_cell("GET-d128-p1-c200", keyspace=None)]),
+                "scenarios/x",
+                None,
+            )
+        ),
+        vpb=repo,
+    )
+    doc = next(iter(st.results.values()))
+    assert doc["cell"]["identity"]["keyspace"] == model.UNRECORDED
+    assert doc["derived"] == {"keyspace": model.UNRECORDED}
 
 
 def test_a_keyspace_nothing_determines_is_a_cell_of_its_own(tmp_path):
@@ -513,6 +601,19 @@ def test_a_host_identifier_in_a_result_is_an_error(st):
     assert any("names a host identifier" in e for e in schema.check_doc(doc, "x"))
 
 
+def test_the_check_takes_a_derived_source_over_a_commit_range(st):
+    """A field filled from a value its config held at every commit before the run says so with the first and
+    last of those commits and that it did not change between them (derive.py)."""
+    doc = copy.deepcopy(store.pairs(st)[0][1])
+    assert doc["cell"]["identity"].get("keyspace") not in (None, model.UNRECORDED)
+    doc["derived"] = {"keyspace": f"config@{'a' * 40}..{'b' * 40} (unchanged)"}
+    assert [e for e in schema.check_doc(doc, "x") if "derived" in e] == []
+    doc["derived"] = {"keyspace": f"config@{'a' * 40}..{'b' * 40}"}
+    assert any(
+        "is not where a value came from" in e for e in schema.check_doc(doc, "x")
+    )
+
+
 def test_the_index_must_be_the_index_of_the_results(layout, tmp_path):
     repo = tmp_path / "copy"
     repo.mkdir()
@@ -534,6 +635,18 @@ def test_an_all_digit_model_key_is_not_an_account_id(tmp_path):
     assert list(idscan.scan(f)) == []
     f.write_text(json.dumps({"rundef": {"inputs": {"note": "305803031977"}}}))
     assert any("cloud account id" in h for h in idscan.scan(f))
+
+
+def test_a_derived_source_over_a_commit_range_is_not_an_e_mail_address(tmp_path):
+    """`config@<sha>..<sha> (unchanged)` says a value was the same at every commit before the run. The range
+    reads like a domain and names no host."""
+    f = tmp_path / store.RESULT_FILE
+    f.write_text(
+        json.dumps({"derived": {"keyspace": f"config@{'a' * 40}..{'b' * 40}"}})
+    )
+    assert list(idscan.scan(f)) == []
+    f.write_text(json.dumps({"derived": {"keyspace": "someone@example.com"}}))
+    assert any("e-mail address" in h for h in idscan.scan(f))
 
 
 def test_a_config_is_scanned_with_the_declarations_of_the_results_that_name_it(

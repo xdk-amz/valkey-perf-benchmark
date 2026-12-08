@@ -128,13 +128,15 @@ def result(
     sampling: Optional[Dict[str, Any]] = None,
     config_inline: Optional[Dict[str, Any]] = None,
     vpb: Optional[Any] = None,
+    started: Optional[str] = None,
 ) -> Dict[str, Any]:
     """One cell reading as a result, with its binary, host and config added to the batch.
 
     cell is the harness's own description of the cell (`id`, `command`, `command_line`, `shape`, `mix`,
     `pipeline`, `clients`, `keyspace`). Every identity field the scenario declares is part of the cell: one
     the reading does not state is filled from the run's own config or the runner's default at the harness
-    commit, and `derived` says from which (`derive.py`).
+    commit, or, for a run that recorded no commit, from the states the config was in before `started`, and
+    `derived` says from which (`derive.py`).
     """
     inline = (
         config_inline
@@ -162,6 +164,7 @@ def result(
         vpb=vpb,
         setup=setup,
         server_config=server_config,
+        started=started,
     )
     c = model.cell(scenario, ident)
     config_key = batch.add_blob("config", config_entry) if config_entry else None

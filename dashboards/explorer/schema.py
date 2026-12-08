@@ -21,9 +21,10 @@ DOC_KEYS = {
 # sampling and series_file are there only on a result that was sampled, and one whose series sit beside it;
 # derived only on one whose cell holds a field the reading did not record (derive.py)
 DOC_OPTIONAL = ("sampling", "series_file", "derived")
-# where a derived identity value came from: the run's own config, the runner default at that commit, or
-# nothing that could determine it
-DERIVED_SOURCE = re.compile(r"^(?:config|default)(?:@[0-9a-f]{40})?$|^unrecorded$")
+# where a derived identity value came from: the run's own config or the runner default, at the commit the run
+# recorded or over every commit before it that left the value unchanged, or nothing that could determine it
+_AT = r"(?:@[0-9a-f]{40}(?:\.\.[0-9a-f]{40} \(unchanged\))?)?"
+DERIVED_SOURCE = re.compile(rf"^(?:config|default){_AT}$|^unrecorded$")
 CELL_KEYS = {"key", "scenario", "identity", "label"}
 RUNDEF_KEYS = {"fingerprint", "cell", "binary", "host", "inputs"}
 SAMPLING_KEYS = {"sources", "cpu"}
