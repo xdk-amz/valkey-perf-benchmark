@@ -102,6 +102,10 @@ access pattern per cell, so without it `unif80-v512` and `zipf80-v512` would be 
 | `inputs` | The declared non-identity inputs: `server_config` (every server setting outside cell identity, null when none was read), `setup` (`pinning`, `cores`), `config` (the scenario config's key, `data/config/<key>.json`), `load_generator`, `network_path`, `harness` (the harness commit). |
 | `fingerprint` | 64 hex over the four above, the binary and host by their keys. It names the result's folder. |
 
+`harness` is the one input a run may leave unrecorded, and a run is not two runs for having been
+published once with it and once without: a write of either lands on the result the other left, under
+the rundef that recorded the commit, with each rep kept once (`store.one_rundef`).
+
 A binary is `repo`, `ref`, `sha`, `version`, `time`, `source_date_epoch`, `settings`, `args` and
 `binary_sha256`; a host is `server` and `client`, each the facts `model-fields.json` `host_facts`
 names; a config is `{"path", "inline"}`. Each sits in one file named by its own hash, because every

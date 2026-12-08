@@ -819,7 +819,7 @@ def written(tmp_path, scenario="continuous", **over):
         },
         load_generator=facts["load_generator"],
         network_path=facts["network_path"],
-        harness="b" * 40,
+        harness=over["harness"] if "harness" in over else "b" * 40,
         reps=over.get(
             "reps",
             [
@@ -875,6 +875,67 @@ def test_the_same_rep_written_twice_is_added_once(tmp_path):
     store.write(tmp_path, written(tmp_path))
     doc = next(iter(store.read(tmp_path).results.values()))
     assert [r["rep"] for r in doc["reps"]] == [1, 2]
+
+
+def test_the_harness_commit_is_part_of_the_rundef_fingerprint(tmp_path):
+    """It is a declared input, so a run that recorded it and a run that did not are not the same folder."""
+    bare = written(tmp_path, harness=None).results[0]["rundef"]
+    full = written(tmp_path).results[0]["rundef"]
+    other = written(tmp_path, harness="d" * 40).results[0]["rundef"]
+    assert len({bare["fingerprint"], full["fingerprint"], other["fingerprint"]}) == 3
+    assert store.one_rundef(bare, full) and store.one_rundef(full, bare)
+    assert not store.one_rundef(full, other)
+
+
+def test_a_write_that_records_the_harness_commit_replaces_the_one_that_did_not(
+    tmp_path,
+):
+    """The same run published twice, once without its harness commit: one result, under the rundef that
+    recorded it, holding every rep once."""
+    store.write(tmp_path, written(tmp_path, harness=None))
+    fp = written(tmp_path).results[0]["rundef"]["fingerprint"]
+    store.write(tmp_path, written(tmp_path))
+    st = store.read(tmp_path)
+    assert list(st.results) == [fp]
+    doc = st.results[fp]
+    assert [r["rep"] for r in doc["reps"]] == [1, 2]
+    assert doc["rundef"]["inputs"]["harness"] == "b" * 40
+
+
+def test_a_write_that_records_no_harness_commit_joins_the_one_that_did(tmp_path):
+    """The other way round: a rerun of the same run, published without the commit, is not a second result."""
+    store.write(tmp_path, written(tmp_path))
+    fp = written(tmp_path).results[0]["rundef"]["fingerprint"]
+    store.write(
+        tmp_path,
+        written(
+            tmp_path,
+            harness=None,
+            reps=[
+                cells.rep(
+                    1,
+                    {"ops": 104.0},
+                    t="2026-12-02T10:00:00+00:00",
+                    data_set="community",
+                )
+            ],
+        ),
+    )
+    st = store.read(tmp_path)
+    assert list(st.results) == [fp]
+    assert [r["rep"] for r in st.results[fp]["reps"]] == [1, 2, 3]
+    assert st.results[fp]["rundef"]["inputs"]["harness"] == "b" * 40
+
+
+def test_a_different_harness_commit_is_a_rundef_of_its_own(tmp_path):
+    store.write(tmp_path, written(tmp_path))
+    store.write(tmp_path, written(tmp_path, harness="d" * 40))
+    st = store.read(tmp_path)
+    assert len(st.results) == 2
+    assert {d["rundef"]["inputs"]["harness"] for d in st.results.values()} == {
+        "b" * 40,
+        "d" * 40,
+    }
 
 
 def test_a_write_without_merge_replaces_the_result(tmp_path):
@@ -998,6 +1059,45 @@ def test_publishing_the_same_results_again_writes_nothing(tmp_path):
     assert out["commit"] is None
     doc = next(iter(store.read(repo / "data").results.values()))
     assert len(doc["reps"]) == 2
+
+
+def test_publishing_a_result_with_its_harness_commit_replaces_the_one_without(tmp_path):
+    """What the published data a harness commit was backfilled into needs: republishing the same runs does
+    not put a second result beside each one."""
+    repo = results_repo(tmp_path)
+    bare = tmp_path / "bare"
+    store.write(bare, written(bare, harness=None))
+    publish.publish([bare], "baseline-continuous-x-2026-12-01", repo, push=False)
+    before = store.counts(store.read(repo / "data"))
+    full = tmp_path / "full"
+    store.write(full, written(full))
+    out = publish.publish([full], "baseline-continuous-x-2026-12-01", repo, push=False)
+    st = store.read(repo / "data")
+    assert store.counts(st) == before
+    assert out["reps_added"] == 0
+    doc = next(iter(st.results.values()))
+    assert [r["rep"] for r in doc["reps"]] == [1, 2]
+    assert doc["rundef"]["inputs"]["harness"] == "b" * 40
+    assert cli.main(["check", str(repo / "data")]) == 0
+
+
+def test_publishing_a_result_without_its_harness_commit_joins_the_one_with_it(tmp_path):
+    """The real republish: the run files record no harness commit, the published result does."""
+    repo = results_repo(tmp_path)
+    full = tmp_path / "full"
+    store.write(full, written(full))
+    publish.publish([full], "baseline-continuous-x-2026-12-01", repo, push=False)
+    before = store.counts(store.read(repo / "data"))
+    bare = tmp_path / "bare"
+    store.write(bare, written(bare, harness=None))
+    out = publish.publish([bare], "baseline-continuous-x-2026-12-01", repo, push=False)
+    st = store.read(repo / "data")
+    assert store.counts(st) == before
+    assert out["commit"] is None and out["reps_added"] == 0
+    doc = next(iter(st.results.values()))
+    assert [r["rep"] for r in doc["reps"]] == [1, 2]
+    assert doc["rundef"]["inputs"]["harness"] == "b" * 40
+    assert cli.main(["check", str(repo / "data")]) == 0
 
 
 def test_publish_refuses_a_root_of_old_run_files(tmp_path):

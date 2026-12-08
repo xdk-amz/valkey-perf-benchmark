@@ -136,11 +136,24 @@ def publish(
         json.dumps(index, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     written.append(data / store.INDEX_FILE)
-    added = {
-        fp: len(after.results[fp]["reps"])
-        - len((before.results.get(fp) or {"reps": []})["reps"])
-        for fp in (d["rundef"]["fingerprint"] for d in batch.results)
-    }
+
+    # a result already published without its harness commit, or with one these files do not carry, reads under
+    # the rundef that recorded it, which is not always the fingerprint the batch came in under
+    # a result already published without its harness commit, or with one these files do not carry, reads under
+    # the rundef that recorded it, which is not always the fingerprint the batch came in under
+    def by_blind(st: store.Store) -> Dict[str, str]:
+        return {store.blind_fingerprint(d["rundef"]): fp for fp, d in store.pairs(st)}
+
+    held, landed = by_blind(before), by_blind(after)
+    added = {}
+    for doc in batch.results:
+        fp = doc["rundef"]["fingerprint"]
+        blind = store.blind_fingerprint(doc["rundef"])
+        now = fp if fp in after.results else landed.get(blind, fp)
+        was = fp if fp in before.results else held.get(blind)
+        added[now] = len((after.results.get(now) or {"reps": []})["reps"]) - len(
+            (before.results.get(was) or {"reps": []})["reps"]
+        )
     out = {
         "data_set": data_set,
         "rundefs": sorted(added),

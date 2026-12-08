@@ -21,6 +21,7 @@ not one of them, so a file no reader loads cannot sit in published data unnotice
 import copy
 import json
 import re
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -39,6 +40,9 @@ BLOBS = {
 }
 FINGERPRINT = re.compile(r"^[0-9a-f]{64}$")
 KEY = re.compile(r"^[0-9a-f]{%d}$" % KEY_HEX)
+# the one rundef input a run may leave unrecorded. A run published without its harness commit and the same
+# run published with it are one rundef, not two (`one_rundef`), so the second write of it replaces the first.
+HARNESS_INPUT = "harness"
 # the format published before this one, one file per run: what a file in a data root must no longer be. A file
 # carrying one of these schemas is converted (scripts/convert_results.py), never read as it is.
 OLD_SCHEMAS = {
@@ -189,17 +193,62 @@ def merge_reps(
     return out
 
 
+def harness_of(rundef: Dict[str, Any]) -> Optional[str]:
+    return (rundef.get("inputs") or {}).get(HARNESS_INPUT)
+
+
+def blind_fingerprint(rundef: Dict[str, Any]) -> str:
+    """The rundef's fingerprint with its harness commit left out: two rundefs that differ only in whether the
+    run recorded the commit share it, and nothing else does."""
+    inputs = dict(rundef.get("inputs") or {})
+    inputs[HARNESS_INPUT] = None
+    return key(
+        {
+            "cell": rundef["cell"],
+            "binary": rundef["binary"],
+            "host": rundef["host"],
+            "inputs": inputs,
+        },
+        0,
+    )
+
+
+def one_rundef(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """Two rundefs of one run, one of which recorded no harness commit.
+
+    Every other input differing is a rundef of its own -- that is what a comparison is for -- but the harness
+    commit either was written down or was not, and a run is not two runs for having been published both ways.
+    The one that recorded it is the rundef both read under (`merge`), and the other's reps join it.
+    """
+    if (harness_of(a) is None) == (harness_of(b) is None):
+        return False
+    return blind_fingerprint(a) == blind_fingerprint(b)
+
+
 def merge(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
     """Two writes of one result: the first one's cell, rundef and fields, its reps joined with the new ones.
-    Raises when they are not of one rundef."""
-    if old["rundef"]["fingerprint"] != new["rundef"]["fingerprint"]:
+    Raises when they are not of one rundef.
+
+    When one of the two recorded no harness commit (`one_rundef`) the result reads under the rundef that did,
+    whichever write that is, and its reproduce command is the one that names the commit.
+    """
+    if old["rundef"]["fingerprint"] != new["rundef"]["fingerprint"] and not one_rundef(
+        old["rundef"], new["rundef"]
+    ):
         raise ValueError(
             f"merge: {old['rundef']['fingerprint']} and {new['rundef']['fingerprint']} "
             "are not one rundef"
         )
     out = copy.deepcopy(old)
+    takes_new = harness_of(old["rundef"]) is None and harness_of(new["rundef"])
+    if takes_new:
+        out["rundef"] = copy.deepcopy(new["rundef"])
     out["reps"] = merge_reps(old["reps"], new["reps"])
-    out["reproduce"] = old.get("reproduce") or new.get("reproduce")
+    out["reproduce"] = (
+        (new.get("reproduce") or old.get("reproduce"))
+        if takes_new
+        else (old.get("reproduce") or new.get("reproduce"))
+    )
     out["key_names"] = old.get("key_names") or new.get("key_names")
     if new.get("sampling") and not out.get("sampling"):
         out["sampling"] = copy.deepcopy(new["sampling"])
@@ -358,9 +407,50 @@ def _text(doc: Dict[str, Any]) -> str:
     return json.dumps(doc, indent=1, ensure_ascii=False) + "\n"
 
 
+def blind_index(root: Path) -> Dict[str, List[Tuple[Path, Optional[str]]]]:
+    """Every published result by its harness-blind fingerprint, with the harness commit it recorded: what a
+    write looks a second publish of one run up in (`one_rundef`)."""
+    out: Dict[str, List[Tuple[Path, Optional[str]]]] = {}
+    for f in sorted(Path(root).glob(f"*/{RESULT_FILE}")):
+        doc = _read_json(f)
+        if is_result_doc(doc):
+            rundef = doc["rundef"]
+            out.setdefault(blind_fingerprint(rundef), []).append(
+                (f, harness_of(rundef))
+            )
+    return out
+
+
+def stored_as(
+    root: Path,
+    doc: Dict[str, Any],
+    index_: Optional[Dict[str, List[Tuple[Path, Optional[str]]]]] = None,
+) -> Optional[Path]:
+    """The file a result's reps belong in: its own, when that rundef is already published, else the one of the
+    same run that recorded the harness commit the other way round (`one_rundef`). None when neither is there.
+    """
+    own = result_path(root, doc["rundef"]["fingerprint"])
+    if own.is_file():
+        return own
+    index_ = blind_index(root) if index_ is None else index_
+    mine = harness_of(doc["rundef"])
+    return next(
+        (
+            f
+            for f, h in index_.get(blind_fingerprint(doc["rundef"]), [])
+            if (h is None) != (mine is None) and f.is_file()
+        ),
+        None,
+    )
+
+
 def write(root: Path, batch: Batch, merge_existing: bool = True) -> List[Path]:
     """Write a batch into the layout under root. With merge_existing a result already there takes the batch's
     reps as well (`merge`); without it the batch's result replaces it. Returns the files written.
+
+    A result already published without its harness commit, or with one this batch does not carry, is the same
+    run: the batch's reps join it under the rundef that recorded the commit, and the folder of the other
+    rundef goes, so one run is never two results.
     """
     root = Path(root)
     written: List[Path] = []
@@ -373,16 +463,19 @@ def write(root: Path, batch: Batch, merge_existing: bool = True) -> List[Path]:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
             written.append(path)
+    index_ = blind_index(root) if merge_existing else {}
     for doc in batch.results:
-        fp = doc["rundef"]["fingerprint"]
-        path = result_path(root, fp)
         out = doc
-        if merge_existing and path.is_file():
-            old = _read_json(path)
+        held = stored_as(root, doc, index_) if merge_existing else None
+        if held is not None:
+            old = _read_json(held)
             if is_result_doc(old):
-                series_file.join(old, series_file.read_beside(path, old))
+                series_file.join(old, series_file.read_beside(held, old))
                 out = merge(old, doc)
+        path = result_path(root, out["rundef"]["fingerprint"])
         written += write_result(path, out)
+        if held is not None and held != path:
+            shutil.rmtree(held.parent)
     return written
 
 
