@@ -637,6 +637,18 @@ def test_an_all_digit_model_key_is_not_an_account_id(tmp_path):
     assert any("cloud account id" in h for h in idscan.scan(f))
 
 
+def test_an_inline_page_passes_an_all_digit_key_of_the_data_it_holds(tmp_path):
+    """An inlined page holds its data in script tags, so the scan cannot read the page's own keys back out of
+    it as JSON: the keys of the data the site was built from are passed in instead. A 12-digit number that is
+    none of them is still an account id."""
+    page = tmp_path / "index.html"
+    page.write_text(
+        '<script>DATA = {"config": {"305803031977": {"path": null}}}</script>'
+    )
+    assert list(site.scan([page], (), {"305803031977"})) == []
+    assert any("cloud account id" in h for h in site.scan([page], (), set()))
+
+
 def test_a_derived_source_over_a_commit_range_is_not_an_e_mail_address(tmp_path):
     """`config@<sha>..<sha> (unchanged)` says a value was the same at every commit before the run. The range
     reads like a domain and names no host."""

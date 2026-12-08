@@ -147,12 +147,14 @@ def read(path: Path) -> str:
     return Path(path).read_text(encoding="utf-8", errors="replace")
 
 
-def scan(path: Path, declared=None):
+def scan(path: Path, declared=None, keys=()):
     """Every hit in a file. declared: the key name declarations its tokens may match; by default the file's own
-    key_names when it is a result file."""
+    key_names when it is a result file. keys: all-digit model keys of the data the file was built from, for a
+    file whose data cannot be read back out of it, such as a page holding it in script tags.
+    """
     text = read(path)
     declared = declared_key_names(text) if declared is None else declared
-    keys = declared_keys(text)
+    keys = set(keys) | declared_keys(text)
     line = lambda pos: text.count("\n", 0, pos) + 1  # noqa: E731
     for name, rx in PATTERNS.items():
         for m in rx.finditer(text):

@@ -129,7 +129,7 @@ def cmd_build(a) -> int:
         series_source=a.series_source,
     )
     docs = [d for _, d in store.pairs(st)]
-    hits = site.scan(written, docs)
+    hits = site.scan(written, docs, idscan.model_keys({"results": docs, **st.blobs}))
     for h in hits[:50]:
         print(h, file=sys.stderr)
     c = store.counts(st)

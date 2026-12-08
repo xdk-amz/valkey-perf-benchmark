@@ -246,9 +246,12 @@ def write_site(
     return written
 
 
-def scan(paths: List[Path], docs: List[Dict[str, Any]] = ()) -> List[str]:
+def scan(paths: List[Path], docs: List[Dict[str, Any]] = (), keys=()) -> List[str]:
     """Identifier hits in the written files. A result's data file is read with its own declared key names, and
     the other files (the inlined pages hold every result) with all the results' declarations.
+
+    keys are the all-digit model keys of the data the site was built from: an inlined page holds its data in
+    script tags, so the page is not one JSON document the scan could read its own keys back out of.
     """
     declared = []
     for d in docs:
@@ -260,5 +263,5 @@ def scan(paths: List[Path], docs: List[Dict[str, Any]] = ()) -> List[str]:
     for p in paths:
         name = p.name[: -len(GZ)] if p.name.endswith(GZ) else p.name
         own = name == store.RESULT_FILE or name == series_file.FILE_NAME
-        out += idscan.scan(p) if own else idscan.scan(p, declared)
+        out += idscan.scan(p) if own else idscan.scan(p, declared, keys)
     return out
