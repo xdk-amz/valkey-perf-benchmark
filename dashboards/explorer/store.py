@@ -12,17 +12,21 @@ A result folder is named by the rundef fingerprint and not under a data set, so 
 result wherever they were measured: a second write of the same rundef joins its reps into the result that is
 already there (`merge`), and the data set each rep was published in is the rep's own field.
 
+Those paths are the whole layout: a data root holds nothing else, and `unexpected` names every path that is
+not one of them, so a file no reader loads cannot sit in published data unnoticed.
+
 `read` loads a whole layout, `write` writes a batch into one, and `index` is the listing the pages read.
 """
 
 import copy
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import cells, series_file
-from .model import RESULT_SCHEMA, fields_for, key, result, rep_metrics
+from .model import KEY_HEX, RESULT_SCHEMA, fields_for, key, result, rep_metrics
 
 RESULT_FILE = "result.json"
 INDEX_FILE = "index.json"
@@ -33,6 +37,23 @@ BLOBS = {
     "host": "vpb-host/1",
     "config": "vpb-config/1",
 }
+FINGERPRINT = re.compile(r"^[0-9a-f]{64}$")
+KEY = re.compile(r"^[0-9a-f]{%d}$" % KEY_HEX)
+# the format published before this one, one file per run: what a file in a data root must no longer be. A file
+# carrying one of these schemas is converted (scripts/convert_results.py), never read as it is.
+OLD_SCHEMAS = {
+    "vpb-result": "one run, with every cell it measured",
+    "vpb-series": "one run's per-second series",
+    "vpb-redirects": "the map from old run ids to their files",
+}
+# top-level fields only a run file had: the run it was, and the cells of that run
+OLD_FIELDS = ("run", "cells", "runs", "session", "session_id")
+CONVERT = "scripts/convert_results.py"
+# what a data root holds, for the message a path that is none of it gets
+LAYOUT = (
+    f"{INDEX_FILE}, {', '.join(f'{k}/' for k in BLOBS)} and one folder per result, named by its "
+    f"rundef's 64-hex fingerprint, holding {RESULT_FILE} and {series_file.FILE_NAME}"
+)
 # how an identity field reads in a cell's label; workload and command read as their value alone
 LABEL_NAMES = {
     "data_size": "size",
@@ -247,6 +268,90 @@ def read(root: Path, join_series: bool = True) -> Store:
         store.results[fp] = doc
         store.paths[fp] = f
     return store
+
+
+def _why_not_layout(path: Path) -> str:
+    """Why one file is no part of the layout, in the words a reader can act on: a run file of the old format
+    is named as one, because converting it is what it needs (`CONVERT`)."""
+    doc = _read_json(path) if path.suffix == ".json" else None
+    if isinstance(doc, dict):
+        old = doc.get("schema")
+        if old in OLD_SCHEMAS:
+            return (
+                f"{OLD_SCHEMAS[old]} in the old {old!r} format, which nothing reads; "
+                f"convert it with {CONVERT}"
+            )
+        fields = [f for f in OLD_FIELDS if f in doc]
+        if fields:
+            return (
+                f"not a {RESULT_SCHEMA} file: its {', '.join(fields)} is the old per-run format, "
+                f"which nothing reads; convert it with {CONVERT}"
+            )
+        return f"not a {RESULT_SCHEMA} file, and no part of the layout: {LAYOUT}"
+    return f"no part of the layout: {LAYOUT}"
+
+
+def unexpected(root: Path) -> List[str]:
+    """Every path under root that the layout does not hold, one message each, naming the path and why.
+
+    `read` loads the paths the layout declares and no others, so without this a file it does not load -- a run
+    file of the old format, a result folder under a data set, a stray json, a note -- sits in published data
+    with every check passing and no page showing it. An unexpected folder is named once and not walked into.
+    """
+    root = Path(root)
+    if not root.is_dir():
+        return [f"{root}: not a results layout, which is a directory of {LAYOUT}"]
+    out: List[str] = []
+    for entry in sorted(root.iterdir()):
+        name = entry.name
+        if not entry.is_dir():
+            if name != INDEX_FILE:
+                out.append(f"{entry}: {_why_not_layout(entry)}")
+        elif name in BLOBS:
+            out += _in_blob_dir(entry, name)
+        elif FINGERPRINT.match(name):
+            out += _in_result_dir(entry)
+        else:
+            out += _in_stray_dir(entry)
+    return out
+
+
+def _in_stray_dir(path: Path) -> List[str]:
+    """A folder the layout does not hold, named by every file in it: the old format published its run files
+    in folders of exactly this shape, one per data set, so the file is what a reader has to act on.
+    """
+    files = sorted(p for p in path.rglob("*") if p.is_file())
+    if not files:
+        return [
+            f"{path}: not a result folder, which is named by its rundef's 64-hex fingerprint, and not "
+            f"one of {', '.join(f'{k}/' for k in BLOBS)}"
+        ]
+    return [f"{p}: {_why_not_layout(p)}" for p in files]
+
+
+def _in_blob_dir(path: Path, kind: str) -> List[str]:
+    out = []
+    for entry in sorted(path.iterdir()):
+        if entry.is_file() and entry.suffix == ".json" and KEY.match(entry.stem):
+            continue
+        out.append(
+            f"{entry}: not a {kind} file, which is {kind}/<{KEY_HEX} hex key>.json"
+            + (f" ({_why_not_layout(entry)})" if entry.is_file() else "")
+        )
+    return out
+
+
+def _in_result_dir(path: Path) -> List[str]:
+    out = []
+    for entry in sorted(path.iterdir()):
+        if entry.is_file() and entry.name in (RESULT_FILE, series_file.FILE_NAME):
+            continue
+        out.append(
+            f"{entry}: no part of a result folder, which holds {RESULT_FILE} and "
+            f"{series_file.FILE_NAME}"
+            + (f" ({_why_not_layout(entry)})" if entry.is_file() else "")
+        )
+    return out
 
 
 def _text(doc: Dict[str, Any]) -> str:

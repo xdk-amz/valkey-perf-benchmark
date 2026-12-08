@@ -10,6 +10,7 @@ import copy
 import gzip
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -39,6 +40,8 @@ CI1 = FIX / "ci-6c11c7fb2-iot1.json.gz"
 CI9 = FIX / "ci-6c11c7fb2-iot9.json.gz"
 BASE = FIX / "pr4959-unstable.json.gz"
 PR = FIX / "pr4959-set-member-ttl.json.gz"
+# one of the 6 intern-bench run files published in the old format at results-repo 00225a3
+INTERN = FIX / "intern-bench-unstable-2aa2c4a7a.json.gz"
 
 
 def load(p):
@@ -541,6 +544,95 @@ def test_check_passes_over_the_converted_layout(layout, capsys):
     assert ", 0 errors" in capsys.readouterr().out
 
 
+# ---------- nothing the layout does not hold ----------
+
+
+def copy_layout(layout: Path, tmp_path: Path) -> Path:
+    """A layout of its own to put a file in, so the module's layout stays as it is."""
+    out = tmp_path / "data"
+    shutil.copytree(layout, out)
+    return out
+
+
+def test_an_old_run_file_under_the_data_root_is_an_error(layout, tmp_path, capsys):
+    """The old format published 6 intern-bench run files under a data set folder, and every check passed
+    while the pages showed none of them: `store.read` loads the layout's own paths and no others.
+    """
+    data = copy_layout(layout, tmp_path)
+    stray = data / "baseline-continuous-intern-bench-commands-2026-12-08" / "run.json"
+    stray.parent.mkdir()
+    stray.write_text(json.dumps(load(INTERN)), encoding="utf-8")
+    assert cli.main(["check", str(data)]) == 1
+    out = capsys.readouterr().out
+    assert (
+        f"{stray}: one run, with every cell it measured in the old 'vpb-result' format"
+        in out
+    )
+    assert CONVERT.name in out
+
+
+def test_the_real_intern_bench_run_file_fails_the_check_and_converts_clean(tmp_path):
+    """The file as it was published at 00225a3: an error where it sat, 4 results once converted."""
+    data = tmp_path / "repo" / "data"
+    (data / "baseline-continuous-intern-bench-commands-2026-12-08").mkdir(parents=True)
+    run = data / "baseline-continuous-intern-bench-commands-2026-12-08" / "run.json"
+    run.write_text(json.dumps(load(INTERN)), encoding="utf-8")
+    assert store.unexpected(data) == [
+        f"{run}: one run, with every cell it measured in the old 'vpb-result' format, which nothing "
+        f"reads; convert it with {store.CONVERT}"
+    ]
+    assert cli.main(["check", str(data)]) == 1
+    converted_root = convert(tmp_path / "conv", INTERN)
+    assert store.unexpected(converted_root) == []
+    assert cli.main(["check", str(converted_root)]) == 0
+    assert len(store.read(converted_root).results) == 4
+
+
+@pytest.mark.parametrize(
+    "where, says",
+    [
+        ("notes.json", "no part of the layout"),
+        ("README.md", "no part of the layout"),
+        ("curated/x.json", "no part of the layout"),
+        ("binary/notes.txt", "not a binary file, which is binary/12 hex key"),
+        ("binary/nothex.json", "not a binary file"),
+    ],
+)
+def test_a_file_the_layout_does_not_hold_is_an_error(layout, tmp_path, where, says):
+    data = copy_layout(layout, tmp_path)
+    p = data / where
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("{}" if p.suffix == ".json" else "x", encoding="utf-8")
+    errors = store.unexpected(data)
+    assert [
+        e
+        for e in errors
+        if str(p) in e and says.replace("12 hex key", "<12 hex key>") in e
+    ], errors
+    assert cli.main(["check", str(data)]) == 1
+
+
+def test_a_stray_file_in_a_result_folder_is_an_error(layout, tmp_path):
+    data = copy_layout(layout, tmp_path)
+    folder = next(p for p in data.iterdir() if store.FINGERPRINT.match(p.name))
+    stray = folder / "result.json.bak"
+    stray.write_text("{}", encoding="utf-8")
+    assert store.unexpected(data) == [
+        f"{stray}: no part of a result folder, which holds result.json and series.json "
+        f"(no part of the layout: {store.LAYOUT})"
+    ]
+    assert cli.main(["check", str(data)]) == 1
+
+
+def test_a_build_over_a_root_of_old_run_files_fails(tmp_path):
+    """The site build reads the same layout, so it stops on the same files rather than building without them."""
+    repo = old_repo(tmp_path / "old", INTERN)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["build", str(repo / "data"), "--out", str(tmp_path / "site")])
+    assert "in the old 'vpb-result' format" in str(e.value)
+    assert not (tmp_path / "site").exists()
+
+
 def test_a_result_out_of_its_folder_is_an_error(layout, tmp_path):
     fp, doc = store.pairs(store.read(layout))[0]
     assert schema.check_doc(doc, "x", None, store.read(layout).blobs) == []
@@ -906,6 +998,29 @@ def test_publishing_the_same_results_again_writes_nothing(tmp_path):
     assert out["commit"] is None
     doc = next(iter(store.read(repo / "data").results.values()))
     assert len(doc["reps"]) == 2
+
+
+def test_publish_refuses_a_root_of_old_run_files(tmp_path):
+    """Publish writes the new layout and takes nothing else: a root of run files is named, not skipped."""
+    repo = results_repo(tmp_path)
+    old = old_repo(tmp_path / "old", INTERN)
+    with pytest.raises(publish.PublishError) as e:
+        publish.publish(
+            [old / "data"], "baseline-continuous-x-2026-12-01", repo, push=False
+        )
+    assert "in the old 'vpb-result' format" in str(e.value)
+    assert not (repo / "data" / store.INDEX_FILE).exists()
+
+
+def test_publish_refuses_a_root_with_an_old_run_file_beside_the_results(tmp_path):
+    """A mixed root publishes nothing: the results it holds are not published without the file it cannot."""
+    repo = results_repo(tmp_path)
+    local = tmp_path / "local"
+    store.write(local, written(local))
+    (local / "run.json").write_text(json.dumps(load(INTERN)), encoding="utf-8")
+    with pytest.raises(publish.PublishError, match="in the old 'vpb-result' format"):
+        publish.publish([local], "baseline-continuous-x-2026-12-01", repo, push=False)
+    assert store.read(repo / "data").results == {}
 
 
 def test_publish_refuses_a_data_set_that_is_not_a_name(tmp_path):

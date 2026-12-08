@@ -27,7 +27,10 @@ from . import cells, idscan, keynames, publish, schema, series_file, site, store
 def read_store(root: Path) -> store.Store:
     st = store.read(root)
     if not st.results and not st.errors:
-        raise SystemExit(f"no results under {root}")
+        # a root of nothing but files the layout does not hold reads as empty: say which files those are
+        raise SystemExit(
+            "\n".join(store.unexpected(root) + [f"no results under {root}"])
+        )
     return st
 
 
@@ -39,9 +42,10 @@ def bars_for(metrics_path: Path) -> Dict[str, Any]:
 def check_store(
     st: store.Store, metrics: Dict[str, Any], scan: bool = True
 ) -> List[str]:
-    """Every check a layout must pass: each result, each binary, host and config file, the index when it is
-    there, and the identifier scan."""
-    errors = list(st.errors)
+    """Every check a layout must pass: that the layout holds nothing it does not declare, each result, each
+    binary, host and config file, the index when it is there, and the identifier scan.
+    """
+    errors = store.unexpected(st.root) + list(st.errors)
     files: List[Path] = []
     for fp, doc in store.pairs(st):
         path = st.paths[fp]

@@ -329,6 +329,11 @@ with the index and every result inlined, for a viewer that serves one file with 
 
 `check <layout root>` reads a whole layout and reports:
 
+- the layout holds the paths in the table above and nothing else: a file under the data root that no
+  reader loads -- a run file of the old `vpb-result`, `vpb-series` or `vpb-redirects` format, a result
+  folder under a data set, a stray json, a note, a file in a blob folder that is not
+  `<key>.json` -- is an error naming that file and what it is. `build` and `publish` read the same
+  layout and stop on the same files, so published data cannot hold a file the pages do not show;
 - every result file is `vpb-result/2` with exactly its own fields, and sits at `<its rundef fingerprint>/result.json`;
 - its cell's identity holds every field its scenario declares and no other, in the spec's order, and
   its key is the key of its scenario and identity; its `derived`, when it is there, names fields of

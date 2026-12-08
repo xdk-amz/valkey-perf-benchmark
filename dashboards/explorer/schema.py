@@ -34,8 +34,8 @@ HOST_SIDES = ("server", "client")
 HOST_KEYS = tuple(model.SPEC["host_facts"])
 BINARY_KEYS = tuple(model.SPEC["binary"])
 INPUT_KEYS = tuple(model.SPEC["inputs"])
-FINGERPRINT = re.compile(r"^[0-9a-f]{64}$")
-KEY = re.compile(r"^[0-9a-f]{%d}$" % model.KEY_HEX)
+FINGERPRINT = store.FINGERPRINT
+KEY = store.KEY
 SHA = re.compile(r"^[0-9a-f]{40}$")
 # Published data sets, one directory each: lineage-<lineage>-<node>-<screen|certify>-<date>,
 # pr-<repo>-<number>-<date>, version-matrix-<span>-<date> and baseline-<scenario>-<label>-<date> (a scenario's

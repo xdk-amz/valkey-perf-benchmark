@@ -10,6 +10,10 @@ A result is checked as it will be published, so a file that fails the format, th
 scan (host ids, addresses, instance and account ids, local paths, private project names) stops the publish
 before anything is written. The checkout is first brought up to its remote branch, fast-forward only, and the
 push names the commit by its SHA, so a publish never overwrites the branch.
+
+The new layout is the only thing published, and the only thing accepted: a root holding a run file of the old
+format, or any other path the layout does not declare (`store.unexpected`), stops the publish and names the
+file, because a reader would load it as nothing. Convert such a root first (`scripts/convert_results.py`).
 """
 
 import copy
@@ -52,7 +56,9 @@ def prepare(roots: List[Path], data_set: str, metrics: Dict[str, Any]) -> store.
     seen: Dict[str, str] = {}
     for root in roots:
         st = store.read(root)
-        errors += st.errors
+        # a root holding anything the layout does not declare stops the publish: an old run file handed to it
+        # would otherwise be read by nothing and published as nothing, silently
+        errors += store.unexpected(root) + st.errors
         for kind, values in st.blobs.items():
             for k, value in values.items():
                 batch.blobs.setdefault(kind, {})[k] = value
@@ -111,12 +117,16 @@ def publish(
     before = store.read(data)
     written = store.write(data, batch, merge_existing=True)
     after = store.read(data)
-    errors = after.errors + [
-        e
-        for fp, doc in store.pairs(after)
-        for e in schema.check_doc(doc, str(after.paths[fp]), None, after.blobs)
-        + schema.check_location(doc, after.paths[fp], data)
-    ]
+    errors = (
+        store.unexpected(data)
+        + after.errors
+        + [
+            e
+            for fp, doc in store.pairs(after)
+            for e in schema.check_doc(doc, str(after.paths[fp]), None, after.blobs)
+            + schema.check_location(doc, after.paths[fp], data)
+        ]
+    )
     if errors:
         _git(repo, "checkout", "--", "data")
         _git(repo, "clean", "-qfd", "--", "data")
