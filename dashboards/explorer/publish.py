@@ -139,8 +139,6 @@ def publish(
 
     # a result already published without its harness commit, or with one these files do not carry, reads under
     # the rundef that recorded it, which is not always the fingerprint the batch came in under
-    # a result already published without its harness commit, or with one these files do not carry, reads under
-    # the rundef that recorded it, which is not always the fingerprint the batch came in under
     def by_blind(st: store.Store) -> Dict[str, str]:
         return {store.blind_fingerprint(d["rundef"]): fp for fp, d in store.pairs(st)}
 
