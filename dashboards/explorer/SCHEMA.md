@@ -159,6 +159,7 @@ A rep is:
 | `rep` | Its number in this result, 1..n. |
 | `t` | Its start, which is the only record of the order reps were made in. |
 | `ok` | Whether it measured anything. `why` is set exactly when it is false, with any address written as `<server-ip>`. |
+| `unit` | The session unit this rep was measured in: one pod's run in one launch, e.g. `m035-P01`, which the runner records from its `--unit`. It is the unit a comparison's 95% interval reads a side's session-to-session spread over. A rep without one falls back to its `data_set`, which is a whole launch: that launch's pods then read as one session, which gives fewer sessions and so a wider interval. A label only -- letters, digits, dot, dash and underscore -- naming no host and no instance. |
 | `data_set` | The published data set this rep came in: `official-ci`, `community`, `curated:<owner>`, `fork:<owner>/<repo>` or a published data set name (`lineage-...`, `pr-...`, `version-matrix-...`, `baseline-...`). `publish --dataset` writes it on every rep it adds. |
 | `series` | `true` when the rep's per-second series are in `series.json` beside this file. |
 | `series_match` | How those series were matched to the readings they were taken from: `exact`, `rate`, `time-order` or `unmatched`. Absent is `exact`. |

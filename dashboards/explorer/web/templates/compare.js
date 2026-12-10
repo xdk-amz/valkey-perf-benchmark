@@ -48,8 +48,10 @@ function sidesInView(st) {
   }
   return { a, b, notes };
 }
-// a result as the model compares it: its rundef, its host blob and its reps
-const side = (doc) => ({ rundef: doc.rundef, host: hostOf(doc.rundef.host) || {}, reps: doc.reps });
+// a result as the model compares it: its rundef, its host blob, its cell and its reps. The cell comes with it
+// because the interval's session floor is the cell's own operating point's.
+const side = (doc) => ({ rundef: doc.rundef, host: hostOf(doc.rundef.host) || {},
+  cell: cellOf(doc.rundef.cell) || {}, reps: doc.reps });
 
 // ---------- the delta scale ----------
 // 0.5% to full colour at 100%, so a fixed multiple of the change is a fixed step of colour over the whole range
@@ -104,7 +106,7 @@ function scaleKey() {
 const STATUS_TEXT = { slower: "Slower", within: "Within bar", faster: "Faster", unclear: "Unclear",
   "not comparable": "Not comparable", invalid: "Invalid" };
 // the interval's ends as text, and the reps and sessions one side was read from
-const ciText = (j) => (j.ci ? `${pctText(j.ci.lo)} to ${pctText(j.ci.hi)}` : "no interval yet");
+const ciText = (j) => (j.ci ? `${pctText(j.ci.lo)} to ${pctText(j.ci.hi)}` : "none");
 const sideCount = (n, s) => `${n} ${n === 1 ? "rep" : "reps"} in ${s} ${s === 1 ? "session" : "sessions"}`;
 const pctText = (v) => `${v >= 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(1)}%`;
 const sign = (v) => (v >= 0 ? "+" : "\u2212");
@@ -250,7 +252,10 @@ function draw(da, db, notes) {
         h("span", { class: "sw sdband" }), "\u00b11 std dev"),
       h("p", { class: "note", "data-ui": "Method Note" },
         "Each side's reading is the median of every valid rep of that rundef, pooled, and its reps are grouped into "
-        + "session units. The bar is the larger of its relative part and the sides' rep spreads, raised to its "
+        + "session units -- one pod in one launch, or the whole launch for a rep that names no unit. The 95% "
+        + "interval comes from each side's unit means, their spread within and between units, and a floor on the "
+        + "between-unit spread set by the cell's pipeline and io-threads. The bar is the larger of its relative "
+        + "part and the sides' rep spreads, raised to its "
         + "absolute part where that is wider, and it is drawn as the band. A comparison is faster or slower when its "
         + "95% interval lies entirely beyond the band, within when the interval lies entirely inside it, and unclear "
         + "when the interval crosses a band edge. Under 2 reps a side is invalid; two results of different cells or "

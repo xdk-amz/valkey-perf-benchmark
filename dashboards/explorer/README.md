@@ -158,12 +158,23 @@ side, is `Invalid`. The words are `Faster`, `Slower`, `Within bar`, `Unclear`,
 `Not comparable` and `Invalid`, and which way is faster is the metric's own
 (`operator` in `metrics.json`).
 
-`interval` is a placeholder: its method is settled in
-`work/measurement-confidence/SPEC.md` and ported in its own step. Until then it
-raises `CI method not ported yet`, and a comparison reads as `Unclear` with
-that as its reason, so a page shows the change, the bar, the reps and the
-sessions it has and claims no class it cannot compute. A side's session units
-come from each rep's `data_set`, which is one published launch.
+`interval` is the 95% interval around the change. Each side is read on
+y = ln(value) as one mean per session unit: its estimate is the mean of those
+unit means, its within-unit variance is pooled over its reps, and its
+session-to-session variance is the operating point's floor raised by what the
+cell's own units disagree by, with three units' worth of weight on the floor.
+The interval is the difference of the two sides' estimates, Welch's degrees of
+freedom over the two, and the 0.975 quantile of Student's t, turned back into
+per cent. The floor is the cell's own operating point's -- its pipeline and its
+io-threads, and the 16 KiB and 128 KiB values at pipeline 1 with 8 or more
+io-threads are their own family -- and a cell that names neither pipeline nor
+io-threads takes the largest floor. A metric a fall is better for is read the
+same way: the direction is the operator's. A side with no positive value is
+`Invalid`.
+
+A side's session units come from each rep's `unit`, one pod's run in one launch;
+a rep that carries none falls back to its `data_set`, which is a whole launch,
+so that launch's pods read as one session and the interval is the wider for it.
 
 Where the explorer and the lineage tooling still differ: a rep counts here when
 it did not fail and carries a value of the metric being read, where the tooling

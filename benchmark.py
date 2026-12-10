@@ -1183,6 +1183,7 @@ def _execute_benchmark_run(
             module_commit_timestamp=module_commit_timestamp,
             result_info={
                 "data_set": getattr(args, "data_set", "community"),
+                "unit": getattr(args, "unit", None),
                 "ref": getattr(args, "ref", None),
                 "server_local": launcher is not None
                 or vpb_result.loopback(args.target_ip),

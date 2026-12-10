@@ -49,6 +49,9 @@ DATA_SET = re.compile(
     r"^(?:official-ci|community|curated:[\w.-]+|fork:[\w.-]+/[\w.-]+)$|"
     + NAMED_DATA_SET.pattern
 )
+# A rep's session unit: the launch and pod it ran in, a label the driver is given (m035-P01). It names no
+# host and no instance: letters, digits, dot, dash and underscore only, so no path and no address fits.
+UNIT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 # keys that would hold a host identifier: a file carrying one is rejected, whatever its value
 HOST_ID_KEY = re.compile(
     r"(?:^|[_.-])(?:host_?name|fqdn|ip|ipv4|ipv6|ip_?addr(?:ess)?|private_ip|public_ip|mac|mac_?address|"
@@ -261,6 +264,8 @@ def _check_reps(
             errors.append(f"{rw}: why is set exactly when ok is false")
         if "data_set" in r and not DATA_SET.match(str(r["data_set"])):
             errors.append(f"{rw}: data_set {r['data_set']!r}")
+        if "unit" in r and not UNIT.match(str(r["unit"])):
+            errors.append(f"{rw}: unit {r['unit']!r}")
         if "series" in r:
             errors += _check_series(r["series"], rw, split)
         if "series_match" in r:

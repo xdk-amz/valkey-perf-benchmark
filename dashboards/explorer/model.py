@@ -40,17 +40,47 @@ ABS_OPS = 5000
 # every class a comparison can read as. There is no fifth and no alias: a comparison whose interval crosses a
 # bar edge is `unclear`.
 CLASSES = ("faster", "slower", "within", "unclear")
-# the rep field the session units are grouped by, the one place the grouping is named
-SESSION_FIELD = "data_set"
+# the rep field the session units are grouped by, and the one it falls back to for a rep that carries no unit
+SESSION_FIELD = "unit"
+SESSION_FALLBACK = "data_set"
 CI_LEVEL = 0.95
 CI_NU0 = 3
-# what interval() raises until its method is ported
-CI_NOT_PORTED = "CI method not ported yet"
+# The session floor F per operating point, in per cent: the median per-cell between-session SD measured from
+# the stored single-build results. Keys "p<pipeline>-iot<io threads>", the operating point a cell names.
+CI_FLOORS = {
+    "p1-iot1": 0.30,
+    "p1-iot2": 0.79,
+    "p1-iot4": 0.79,
+    "p1-iot8": 2.12,
+    "p1-iot16": 1.68,
+    "p1-iot32": 1.68,
+    "p1-iot64": 1.68,
+    "p16-iot1": 0.10,
+    "p16-iot2": 0.14,
+    "p16-iot4": 0.14,
+    "p16-iot8": 0.14,
+    "p16-iot16": 0.14,
+    "p16-iot32": 0.14,
+    "p16-iot64": 0.14,
+    "p64-iot1": 0.05,
+    "p64-iot2": 0.05,
+    "p64-iot4": 0.05,
+    "p64-iot8": 0.05,
+    "p64-iot16": 0.05,
+    "p64-iot32": 0.05,
+    "p64-iot64": 0.05,
+}
+# the family whose spread differs: 16 KiB and 128 KiB values at pipeline 1 with 8 or more io-threads
+CI_LARGE_VALUE = ("size16384", "size131072")
+CI_MIN_FLOOR = 0.05  # no floor below this
+CI_DEFAULT_FLOOR = 2.12  # an operating point the table lacks takes the largest floor
+# the 0.975 quantile of the standard normal, which an infinite df falls back to
+CI_NORMAL_975 = 1.959963984540054
 # the value of an identity field nothing the run recorded determines (derive.py). It is a value like any
 # other, so those reps are a cell of their own and never silently join a cell that knows what it ran.
 UNRECORDED = "unrecorded"
 # reps carry these; everything else on a rep is a metric value
-REP_KEYS = ("rep", "t", "ok", "why", "data_set", "series", "series_match")
+REP_KEYS = ("rep", "t", "ok", "why", "data_set", "unit", "series", "series_match")
 # shortcut: a float is hashed as its shortest decimal, which Python and JS spell alike only below 1e16; a
 # larger or non-finite identity value is refused rather than hashed two ways. Raise it when an identity field
 # needs such a number.
@@ -408,15 +438,153 @@ def bar_band(c: Dict[str, Any]) -> Tuple[float, float]:
 def sessions(reps: List[Dict[str, Any]], metric: str) -> Dict[str, List[float]]:
     """One side's values in one metric, grouped by the session unit each rep was measured in.
 
-    The CI the class reads needs between-session variance, so a side is its session units, not one pool.
-    SESSION_FIELD is the only place the grouping is named: a rep carries no pod or launch id of its own, and
-    `data_set` -- one published launch -- is the finest grouping a stored result has.
+    The CI the class reads needs between-session variance, so a side is its session units, not one pool. A
+    session unit is one pod's run in one launch, which the rep carries as `unit`; a rep written before that
+    field falls back to its `data_set`, one whole published launch, so a launch's pods read as one session.
+    SESSION_FIELD and SESSION_FALLBACK are the only place the grouping is named.
     """
     out: Dict[str, List[float]] = {}
     for r in reps:
         if valid(r) and r.get(metric) is not None:
-            out.setdefault(str(r.get(SESSION_FIELD) or ""), []).append(r[metric])
+            unit = r.get(SESSION_FIELD) or r.get(SESSION_FALLBACK) or ""
+            out.setdefault(str(unit), []).append(r[metric])
     return out
+
+
+# ---------- the interval ----------
+# The confidence interval of one cell, ported from the measurement-confidence spec's own reference module.
+# Sums run left to right here and in web/model.js, so the two languages read one value.
+
+
+def _betacf(a: float, b: float, x: float) -> float:
+    """Continued fraction of the regularized incomplete beta (Lentz)."""
+    tiny, qab, qap, qam = 1e-300, a + b, a + 1.0, a - 1.0
+    c, d = 1.0, 1.0 - qab * x / qap
+    d = 1.0 / (d if abs(d) > tiny else tiny)
+    h = d
+    for m in range(1, 300):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        d = 1.0 / (d if abs(d) > tiny else tiny)
+        c = 1.0 + aa / c
+        c = c if abs(c) > tiny else tiny
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa * d
+        d = 1.0 / (d if abs(d) > tiny else tiny)
+        c = 1.0 + aa / c
+        c = c if abs(c) > tiny else tiny
+        de = d * c
+        h *= de
+        if abs(de - 1.0) < 1e-14:
+            break
+    return h
+
+
+def _ibeta(a: float, b: float, x: float) -> float:
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    lb = (
+        math.lgamma(a + b)
+        - math.lgamma(a)
+        - math.lgamma(b)
+        + a * math.log(x)
+        + b * math.log1p(-x)
+    )
+    if x < (a + 1.0) / (a + b + 2.0):
+        return math.exp(lb) * _betacf(a, b, x) / a
+    return 1.0 - math.exp(lb) * _betacf(b, a, 1.0 - x) / b
+
+
+def t_cdf(t: float, df: float) -> float:
+    """P(T <= t) for Student's t with df > 0 degrees of freedom; df need not be an integer."""
+    x = df / (df + t * t)
+    tail = 0.5 * _ibeta(df / 2.0, 0.5, x)
+    return 1.0 - tail if t > 0 else tail
+
+
+def t_quantile(p: float, df: float) -> float:
+    """The p quantile of Student's t, p in (0.5, 1), by bisection on t_cdf."""
+    if not 0.5 < p < 1.0 or df <= 0:
+        raise ValueError("t_quantile needs 0.5 < p < 1 and df > 0")
+    lo, hi = 0.0, 1.0
+    while t_cdf(hi, df) < p:
+        hi *= 2.0
+    for _ in range(200):
+        mid = (lo + hi) / 2.0
+        if t_cdf(mid, df) < p:
+            lo = mid
+        else:
+            hi = mid
+        if hi - lo < 1e-12:
+            break
+    return (lo + hi) / 2.0
+
+
+def floor_for(op: str) -> float:
+    """The session floor F, in per cent, of the operating point `op` names ("p<N>-iot<M>", or a cell id
+    ending in it, with the value size in front for the large-value family)."""
+    op = op or ""
+    k = op
+    if "-p" in k and not k.startswith("p"):
+        k = k[k.rindex("-p") + 1 :]
+    if (
+        k.startswith("p1-")
+        and k not in ("p1-iot1", "p1-iot2", "p1-iot4")
+        and any(f in op for f in CI_LARGE_VALUE)
+    ):
+        return CI_MIN_FLOOR
+    return max(CI_MIN_FLOOR, CI_FLOORS.get(k, CI_DEFAULT_FLOOR))
+
+
+def operating_point(ident: Dict[str, Any]) -> str:
+    """The operating point a cell's identity names, as `floor_for` reads it: its pipeline and its io-threads,
+    with its value size in front, so the large-value family is told from the rest. A cell that names neither
+    pipeline nor io-threads has no operating point and takes the largest floor.
+    """
+    i = ident or {}
+    p, t, size = i.get("pipeline"), i.get("io_threads"), i.get("data_size")
+    if not isinstance(p, (int, float)) or not isinstance(t, (int, float)):
+        return ""
+    head = f"size{int(size)}-" if isinstance(size, (int, float)) else ""
+    return f"{head}p{int(p)}-iot{int(t)}"
+
+
+def _ci_side(
+    units: Dict[str, List[float]], floor_pct: float, nu0: float
+) -> Optional[Dict[str, float]]:
+    """One side of one cell as the interval reads it, on y = ln(value): its estimate M, the variance V of that
+    estimate and its degrees of freedom, over the units and reps that carry a positive value.
+    """
+    ys = [[math.log(v) for v in vs if v is not None and v > 0] for vs in units.values()]
+    ys = [y for y in ys if y]
+    if not ys:
+        return None
+    J = len(ys)
+    means = [_total(y) / len(y) for y in ys]
+    dfw = sum(len(y) - 1 for y in ys)
+    # a side with one rep per unit has no within-unit estimate: its unit means then carry sigma inside
+    # tau_hat, and sigma2 = 0 adds nothing twice
+    sigma2 = (
+        _total(_total((x - m) * (x - m) for x in y) for y, m in zip(ys, means)) / dfw
+        if dfw
+        else 0.0
+    )
+    f2 = (floor_pct / 100.0) ** 2
+    tau2 = f2
+    if J >= 2:
+        mbar = _total(means) / J
+        var_means = _total((m - mbar) * (m - mbar) for m in means) / (J - 1)
+        tau2_hat = max(0.0, var_means - _total(sigma2 / len(y) for y in ys) / J)
+        tau2 = max(f2, (nu0 * f2 + (J - 1) * tau2_hat) / (nu0 + J - 1))
+    return {
+        "M": _total(means) / J,
+        "V": _total(tau2 + sigma2 / len(y) for y in ys) / J**2,
+        "df": nu0 + J - 1,
+    }
 
 
 def interval(
@@ -432,13 +600,33 @@ def interval(
     a_sessions, b_sessions: one side's values grouped by session unit (`sessions`). floor_pct: the operating
     point's session floor, in per cent; op names the operating point when the floor is to be looked up from
     it. level: the confidence level. nu0: the prior weight of the floor, in session units.
+
+    Each side is read on y = ln(value), as a unit mean per session unit: M is the mean of those, sigma squared
+    the pooled within-unit variance, and the session variance the floor raised by what this cell's own units
+    disagree by, with nu0 units' worth of weight on the floor. The interval is the difference of the two Ms,
+    Welch's degrees of freedom over the two sides, and the level's t quantile, turned back into per cent. A
+    metric a fall is better for is read the same way: the direction is `classify`'s, from the operator.
     """
-    # ---------------- PLACEHOLDER: the CI method is not ported yet ----------------
-    # The method -- the per-session model, the floors, the degrees of freedom and the level -- is settled in
-    # work/measurement-confidence/SPEC.md section 1 and its reference module. The port is its own step: it
-    # fills this body here and `modelInterval` in web/model.js alike, and checks both against the spec's own
-    # test vectors. Nothing here may stand in for it: no interval is better than a made-up one.
-    raise NotImplementedError(CI_NOT_PORTED)
+    f = floor_pct if floor_pct is not None else floor_for(op or "")
+    a, b = _ci_side(a_sessions, f, nu0), _ci_side(b_sessions, f, nu0)
+    if not a or not b:
+        raise ValueError("interval needs a positive value on each side")
+    d = b["M"] - a["M"]
+    vd = a["V"] + b["V"]
+    df = (
+        vd * vd / (b["V"] ** 2 / b["df"] + a["V"] ** 2 / a["df"])
+        if vd > 0
+        else float("inf")
+    )
+    h = (
+        t_quantile(0.5 + level / 2.0, df) if math.isfinite(df) else CI_NORMAL_975
+    ) * math.sqrt(vd)
+    return {
+        "lo": (math.exp(d - h) - 1) * 100,
+        "hi": (math.exp(d + h) - 1) * 100,
+        "delta_pct": (math.exp(d) - 1) * 100,
+        "df": df,
+    }
 
 
 def classify(
@@ -498,16 +686,17 @@ def compare(
     operator: str = ">",
     bar: Tuple[float, float] = (2, 5000),
     unit: Optional[str] = None,
+    op: Optional[str] = None,
 ) -> Dict[str, Any]:
     """B against A in one metric: the interval against the bar, read in the metric's direction.
 
-    ra, rb: {"rundef", "host", "reps"} -- a result with the reps it pools. operator and unit come from
+    ra, rb: {"rundef", "host", "reps"} -- a result with the reps it pools; with "cell" as well, the cell's
+    identity names the operating point whose session floor the interval takes. operator and unit come from
     metrics.json (B is better than A when B <operator> A). bar is (relative %, absolute part in the metric's
-    own unit); a metric in ops/s takes min(the absolute part, 1% of A) instead, the lineage bar.
+    own unit); a metric in ops/s takes min(the absolute part, 1% of A) instead, the lineage bar. op names the
+    operating point outright, for a caller that has it to hand.
 
-    status: `faster`, `slower`, `within` or `unclear`, plus `invalid` and `not comparable`. While interval()
-    is a placeholder the status is `unclear` and `why` says the method is not ported, so a page shows the
-    change, the bar and the reps it has and claims no class it cannot compute.
+    status: `faster`, `slower`, `within` or `unclear`, plus `invalid` and `not comparable`.
     """
     no = comparable(ra, rb)
     if no:
@@ -558,12 +747,18 @@ def compare(
         "how": f"{how} over {len(sa)} and {len(sb)} sessions, bar {c['bar_pct']}%",
         "medians": c,
     }
+    point = (
+        op
+        if op is not None
+        else operating_point((ra.get("cell") or {}).get("identity") or {})
+    )
     try:
-        iv = interval(sa, sb)
-    except NotImplementedError as e:
-        return {**read, "ci": None, "status": "unclear", "why": str(e)}
+        iv = interval(sa, sb, op=point)
+    except ValueError as e:
+        return {**read, "ci": None, "status": "invalid", "why": str(e)}
     return {
         **read,
         "ci": iv,
         "status": classify(iv["lo"], iv["hi"], band[0], band[1], operator),
+        "how": f"{read['how']}, floor {floor_for(point)}%",
     }

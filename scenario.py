@@ -88,6 +88,13 @@ def parse_args(argv=None) -> argparse.Namespace:
     )
     p.add_argument("--data-set", default="community", type=vpb_result._data_set)
     p.add_argument(
+        "--unit",
+        default=None,
+        type=vpb_result._unit,
+        help="session unit these reps are measured in, which every rep records: one pod's run in one launch, "
+        "e.g. m035-P01 (default: none)",
+    )
+    p.add_argument(
         "--session-id",
         default=None,
         type=vpb_result._session_id,
@@ -306,6 +313,7 @@ def run_leg(args, leg, pair: str) -> None:
         runs=1,
         repository=vpb_result.github_repo(b["tree"]),
         data_set=args.data_set,
+        unit=args.unit,
         ref=b.get("ref"),
         config=None,
         server_instance_type=args.server_instance_type,

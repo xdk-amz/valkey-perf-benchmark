@@ -177,16 +177,23 @@ def rep(
     ok: bool = True,
     why: Optional[str] = None,
     data_set: Optional[str] = None,
+    unit: Optional[str] = None,
     series: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """One rep of a result: its number in that result, its start, whether it measured anything, the data set it
-    was published in, the value of every metric it measured and, when the server was sampled, its per-second
-    series (metrics_sampler.series)."""
+    was published in, the session unit it was measured in, the value of every metric it measured and, when the
+    server was sampled, its per-second series (metrics_sampler.series).
+
+    unit is one pod's run in one launch, the unit the interval reads a side's between-session spread over
+    (model.SESSION_FIELD); a run whose driver was given none records none.
+    """
     r: Dict[str, Any] = {"rep": int(n), "t": t, "ok": bool(ok)}
     if not ok:
         r["why"] = IPV4.sub("<server-ip>", why or "invalid")
     if data_set is not None:
         r["data_set"] = data_set
+    if unit is not None:
+        r["unit"] = unit
     r.update({k: num(v) for k, v in values.items()})
     if series:
         r["series"] = series

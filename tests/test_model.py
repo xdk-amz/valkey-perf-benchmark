@@ -3,6 +3,8 @@ fingerprints, result aggregation and the comparison of two results, with the two
 """
 
 import json
+import math
+import random
 import shutil
 import subprocess
 from pathlib import Path
@@ -331,35 +333,254 @@ def test_the_class_reads_the_same_in_js(name, lo, hi, bar_lo, bar_hi, op, want):
     assert js("modelClassify", lo, hi, bar_lo, bar_hi, op) == want, name
 
 
-def test_the_interval_is_not_ported_yet():
-    """The CI method is settled in its own spec and ported in its own step: nothing stands in for it here."""
-    with pytest.raises(NotImplementedError) as e:
-        model.interval({"s1": [1.0, 2.0]}, {"s1": [1.0, 2.0]})
-    assert str(e.value) == model.CI_NOT_PORTED == "CI method not ported yet"
+# ---------- the interval: the ported method against the reference module's own vectors ----------
+# fixtures/explorer/ci-vectors.json holds every vector of the measurement-confidence spec's reference module
+# and its test cases, with the values that module produced. TOL is the tolerance its own tests read to.
+VEC = json.loads((FIX / "ci-vectors.json").read_text(encoding="utf-8"))
+TOL = 1e-3
+
+
+def test_the_t_quantile_matches_the_reference_module():
+    for c in VEC["t_quantile"]:
+        assert abs(model.t_quantile(c["p"], c["df"]) - c["want"]) < TOL, c["df"]
+    # the published values of the 0.975 quantile, which the reference module's own test names
+    for df, want in (
+        (1, 12.7062),
+        (2, 4.3027),
+        (5, 2.5706),
+        (10, 2.2281),
+        (30, 2.0423),
+        (1000, 1.9623),
+    ):
+        assert abs(model.t_quantile(0.975, df) - want) < TOL, df
+    assert (
+        model.t_quantile(0.975, 3)
+        > model.t_quantile(0.975, 3.5)
+        > model.t_quantile(0.975, 4)
+    )
+    for bad in ((0.4, 3), (0.975, 0)):
+        with pytest.raises(ValueError):
+            model.t_quantile(*bad)
 
 
 @node
-def test_the_interval_is_not_ported_yet_in_js():
-    with pytest.raises(AssertionError) as e:
-        js("modelInterval", {"s1": [1.0, 2.0]}, {"s1": [1.0, 2.0]})
-    assert "CI method not ported yet" in str(e.value)
+def test_the_t_quantile_matches_in_js():
+    for c in VEC["t_quantile"]:
+        assert abs(js("tQuantile", c["p"], c["df"]) - c["want"]) < TOL, c["df"]
 
 
-def test_a_sides_reps_are_grouped_into_session_units_by_their_data_set():
+def test_the_session_floor_matches_the_reference_module():
+    for c in VEC["floor_for"]:
+        assert model.floor_for(c["op"]) == c["want"], c["op"]
+    assert model.floor_for("") == model.CI_DEFAULT_FLOOR
+
+
+@node
+def test_the_session_floor_matches_in_js():
+    for c in VEC["floor_for"]:
+        assert js("floorFor", c["op"]) == c["want"], c["op"]
+
+
+def test_the_operating_point_comes_off_the_cells_identity():
+    """The floor is the operating point's, and a cell's identity names it: its pipeline, its io-threads and,
+    for the large-value family, its value size."""
+    assert model.operating_point({"pipeline": 1, "io_threads": 8}) == "p1-iot8"
+    assert (
+        model.operating_point({"pipeline": 1, "io_threads": 8, "data_size": 16384})
+        == "size16384-p1-iot8"
+    )
+    assert (
+        model.floor_for(model.operating_point({"pipeline": 1, "io_threads": 8})) == 2.12
+    )
+    # the large-value family at pipeline 1 and 8 io-threads measured almost no between-session spread
+    assert (
+        model.floor_for(
+            model.operating_point({"pipeline": 1, "io_threads": 8, "data_size": 16384})
+        )
+        == model.CI_MIN_FLOOR
+    )
+    # a 512-byte value at the same point is not that family
+    assert (
+        model.floor_for(
+            model.operating_point({"pipeline": 1, "io_threads": 8, "data_size": 512})
+        )
+        == 2.12
+    )
+    # a cell that names no operating point takes the largest floor rather than a made-up one
+    assert model.operating_point({"workload": "get"}) == ""
+    assert model.floor_for(model.operating_point({})) == model.CI_DEFAULT_FLOOR
+
+
+@node
+def test_the_operating_point_reads_the_same_in_js():
+    for ident in (
+        {"pipeline": 1, "io_threads": 8},
+        {"pipeline": 1, "io_threads": 8, "data_size": 16384},
+        {"pipeline": 64, "io_threads": 2, "data_size": 512},
+        {"workload": "get"},
+        {},
+    ):
+        assert js("operatingPoint", ident) == model.operating_point(ident), ident
+
+
+def test_the_interval_matches_the_reference_module():
+    """Every interval vector, to the tolerance the reference module's own tests read to."""
+    worst = 0.0
+    for c in VEC["interval"]:
+        got = model.interval(c["a"], c["b"], floor_pct=c["floor_pct"], nu0=c["nu0"])
+        for k, want in c["want"].items():
+            worst = max(worst, abs(got[k] - want))
+            assert abs(got[k] - want) < TOL, (c["name"], k, got[k], want)
+        # and the class the interval reads against the bar is the one that module read
+        assert model.classify(
+            got["lo"], got["hi"], -c["cell_ci"]["bar_pct"], c["cell_ci"]["bar_pct"]
+        ) == (c["cell_ci"]["class"]), c["name"]
+    assert worst < TOL
+
+
+@node
+def test_the_interval_matches_the_reference_module_in_js():
+    worst = 0.0
+    for c in VEC["interval"]:
+        got = js(
+            "modelInterval",
+            c["a"],
+            c["b"],
+            {"floorPct": c["floor_pct"], "nu0": c["nu0"]},
+        )
+        for k, want in c["want"].items():
+            worst = max(worst, abs(got[k] - want))
+            assert abs(got[k] - want) < TOL, (c["name"], k, got[k], want)
+    assert worst < TOL
+
+
+@node
+def test_the_interval_reads_the_same_in_both_languages():
+    """The two halves on one input, which is what a page and the writer must agree on."""
+    for c in VEC["interval"]:
+        mine = model.interval(c["a"], c["b"], floor_pct=c["floor_pct"], nu0=c["nu0"])
+        theirs = js(
+            "modelInterval",
+            c["a"],
+            c["b"],
+            {"floorPct": c["floor_pct"], "nu0": c["nu0"]},
+        )
+        for k in mine:
+            assert abs(mine[k] - theirs[k]) < 1e-9, (c["name"], k)
+
+
+def test_the_interval_narrows_with_sessions_and_widens_when_they_disagree():
+    one = model.interval({"a": [100.0] * 3}, {"b": [101.0] * 3}, floor_pct=1.0)
+    many = model.interval(
+        {f"a{j}": [100.0] * 3 for j in range(4)},
+        {f"b{j}": [101.0] * 3 for j in range(4)},
+        floor_pct=1.0,
+    )
+    assert (many["hi"] - many["lo"]) < (one["hi"] - one["lo"])
+    split = model.interval(
+        {"a": [100.0] * 3, "b": [100.0] * 3},
+        {"x": [88.0] * 3, "y": [106.0] * 3},
+        floor_pct=0.3,
+    )
+    agree = model.interval(
+        {"a": [100.0] * 3, "b": [100.0] * 3},
+        {"x": [97.0] * 3, "y": [97.0] * 3},
+        floor_pct=0.3,
+    )
+    assert (split["hi"] - split["lo"]) > 3 * (agree["hi"] - agree["lo"])
+
+
+def test_the_interval_refuses_a_side_with_nothing_to_read():
+    for a, b in (
+        ({}, {"x": [100.0]}),
+        ({"x": [100.0]}, {}),
+        ({"x": [0.0, None]}, {"y": [100.0]}),
+    ):
+        with pytest.raises(ValueError):
+            model.interval(a, b, floor_pct=1.0)
+
+
+def test_the_interval_holds_the_true_change_at_the_floor():
+    """Data drawn from the model with the session spread at the floor: the 95% interval holds the true change
+    at least 93% of the time, the coverage the reference module's own test reads."""
+    rnd = random.Random(7)
+    tau, sig, hits, n = 0.015, 0.005, 0, 600
+
+    def draw(mu, j):
+        return {
+            f"u{k}": [math.exp(mu + s + rnd.gauss(0, sig)) for _ in range(3)]
+            for k, s in enumerate(rnd.gauss(0, tau) for _ in range(j))
+        }
+
+    for _ in range(n):
+        iv = model.interval(
+            draw(math.log(100), 2), draw(math.log(103), 2), floor_pct=tau * 100
+        )
+        hits += iv["lo"] <= 3.0 <= iv["hi"]
+    assert hits / n >= 0.93
+
+
+def test_a_sides_reps_are_grouped_into_session_units_by_the_unit_they_ran_in():
+    """A rep's `unit` is its session unit, one pod's run in one launch. A rep written before that field falls
+    back to its `data_set`, which is the whole launch, so that launch's pods read as one session.
+    """
     reps = [
-        {"rep": 1, "ok": True, "server_ops": 100.0, "data_set": "one"},
-        {"rep": 2, "ok": True, "server_ops": 110.0, "data_set": "one"},
+        {
+            "rep": 1,
+            "ok": True,
+            "server_ops": 100.0,
+            "data_set": "one",
+            "unit": "one-P01",
+        },
+        {
+            "rep": 2,
+            "ok": True,
+            "server_ops": 110.0,
+            "data_set": "one",
+            "unit": "one-P02",
+        },
         {"rep": 1, "ok": True, "server_ops": 120.0, "data_set": "two"},
         {"rep": 2, "ok": False, "server_ops": 999.0, "data_set": "two"},
         {"rep": 3, "ok": True, "server_ops": 130.0},
     ]
-    assert model.SESSION_FIELD == "data_set"
+    assert (model.SESSION_FIELD, model.SESSION_FALLBACK) == ("unit", "data_set")
     assert model.sessions(reps, "server_ops") == {
-        "one": [100.0, 110.0],
+        "one-P01": [100.0],
+        "one-P02": [110.0],
         "two": [120.0],
         "": [130.0],
     }
     assert model.sessions(reps, "ops") == {}
+    # the field is rep data, not a metric, so no comparison reads it as one
+    assert "unit" in model.REP_KEYS and "unit" not in model.rep_metrics(reps[0])
+
+
+@node
+def test_the_session_units_group_the_same_in_js():
+    """modelSessions returns a Map, which JSON cannot carry, so the harness is handed the call that reads it
+    out -- the grouping under test is still web/model.js's own."""
+    reps = [
+        {
+            "rep": 1,
+            "ok": True,
+            "server_ops": 100.0,
+            "data_set": "one",
+            "unit": "one-P01",
+        },
+        {
+            "rep": 2,
+            "ok": True,
+            "server_ops": 110.0,
+            "data_set": "one",
+            "unit": "one-P02",
+        },
+        {"rep": 1, "ok": True, "server_ops": 120.0, "data_set": "two"},
+        {"rep": 2, "ok": False, "server_ops": 999.0, "data_set": "two"},
+        {"rep": 3, "ok": True, "server_ops": 130.0},
+    ]
+    read = "((r, m) => Object.fromEntries(modelSessions(r, m)))"
+    assert js(read, reps, "server_ops") == model.sessions(reps, "server_ops")
+    assert js(read, reps, "ops") == {}
 
 
 def test_the_bar_band_is_the_bar_the_medians_rule_computed():
@@ -406,9 +627,14 @@ def test_two_results_of_one_cell_compare_however_their_settings_differ():
     assert round(j["pct"], 1) == -30.0
     assert j["na"] == 3 and j["nb"] == 3
     assert j["sessions_a"] == 1 and j["sessions_b"] == 1
-    # the class waits on the interval, and the comparison says so rather than reading one off the medians
-    assert j["status"] == "unclear" and j["why"] == model.CI_NOT_PORTED
-    assert j["ci"] is None
+    # a fall of 30% on one session a side, read against the bar: the interval is entirely below it
+    assert j["status"] == "slower" and j["ci"]["hi"] < j["bar_lo"]
+    assert j["ci"]["lo"] < j["ci"]["delta_pct"] < j["ci"]["hi"]
+    # the floor is the cell's own operating point's, and the method line says which
+    assert (
+        f"floor {model.floor_for(model.operating_point(off['cell']['identity']))}%"
+        in j["how"]
+    )
 
 
 def test_a_comparison_reads_its_class_off_the_interval_and_the_metrics_direction(

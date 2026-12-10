@@ -759,6 +759,13 @@ def add_arguments(p, benchmark: bool = True) -> None:
         "(default community)",
     )
     p.add_argument(
+        "--unit",
+        default=None,
+        type=_unit,
+        help="session unit these reps are measured in: one pod's run in one launch, e.g. m035-P01 "
+        "(default: none, and a side's reps then read as one session per data set)",
+    )
+    p.add_argument(
         "--ref",
         default=None,
         help="branch or tag the builds come from, for the results, used only when neither the build's "
@@ -790,6 +797,15 @@ def add_arguments(p, benchmark: bool = True) -> None:
 def _data_set(value: str) -> str:
     if not schema.DATA_SET.match(value):
         raise ValueError(f"not a data set: {value!r}")
+    return value
+
+
+def _unit(value: str) -> str:
+    """One pod's run in one launch, the session unit a rep records (m035-P01): the unit the explorer reads a
+    side's between-session spread over. A label the driver is given, naming no host and no instance.
+    """
+    if not schema.UNIT.match(value):
+        raise ValueError(f"not a session unit: {value!r}")
     return value
 
 
@@ -1191,7 +1207,10 @@ def keyspace(cfg: Dict[str, Any], sc: Dict[str, Any]) -> Optional[int]:
 
 
 def benchmark_cells(
-    cfg: Dict[str, Any], invocations: List[Dict[str, Any]], data_set: str
+    cfg: Dict[str, Any],
+    invocations: List[Dict[str, Any]],
+    data_set: str,
+    unit: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """The cells benchmark.py invocations measured, each with the reps it made of that cell.
 
@@ -1222,6 +1241,7 @@ def benchmark_cells(
                 ok=ok,
                 why=why,
                 data_set=data_set,
+                unit=unit,
                 series=inv.get("series"),
             )
         )
@@ -1249,6 +1269,7 @@ def benchmark_results(
     invocations: List[Dict[str, Any]],
     *,
     data_set: str,
+    unit: Optional[str] = None,
     build: Dict[str, Any],
     config: Tuple[Optional[str], Any],
     facts: Dict[str, Any],
@@ -1274,7 +1295,7 @@ def benchmark_results(
             reproduce=line,
             key_names=cfg.get("key_names"),
         )
-        for cell in benchmark_cells(cfg, invocations, data_set)
+        for cell in benchmark_cells(cfg, invocations, data_set, unit)
     ]
     reading.collect(batch, docs)
     return batch
@@ -1320,6 +1341,7 @@ def matrix_results(
     manifest: Dict[str, Any],
     *,
     data_set: str,
+    unit: Optional[str] = None,
     repository: Optional[str],
     ref: Optional[str] = None,
     server_cpus: Dict[str, Optional[str]],
@@ -1426,6 +1448,7 @@ def matrix_results(
                         ok=r.get("status") == "ok",
                         why=r.get("error") or r.get("status") or "invalid",
                         data_set=data_set,
+                        unit=unit,
                     )
                     for i, r in enumerate(reps)
                 ],

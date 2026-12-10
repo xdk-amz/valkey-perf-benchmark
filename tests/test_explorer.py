@@ -265,11 +265,16 @@ def test_compare_reads_two_results_of_one_cell_by_the_medians_rule(tmp_path):
         },
         *files,
     )
-    # the change, the reps and the bar are read; the class waits on the interval, so it is unclear and says so
-    assert got["tps"] == ["unclear", -30.0, 3, 3, "Unclear"]
-    assert got["p50"] == "unclear"
-    assert got["sides"][:4] == [1, 1, None, "CI method not ported yet"]
+    # a fall of 30% in throughput and a rise of 50% in p50, on one session a side: both intervals lie
+    # entirely on the worse side of the bar, each in its metric's own direction
+    assert got["tps"] == ["slower", -30.0, 3, 3, "Slower"]
+    assert got["p50"] == "slower"
+    assert got["sides"][:2] == [1, 1]
+    ci = got["sides"][2]
+    assert ci["lo"] < ci["delta_pct"] < ci["hi"] and ci["df"] > 0
+    assert got["sides"][3] is None
     assert got["sides"][4] == -got["sides"][5] and got["sides"][5] > 0
+    assert ci["hi"] < got["sides"][4]
     assert got["same"] is True
     assert got["metrics"] == ["p50_ms", "server_ops"]
 

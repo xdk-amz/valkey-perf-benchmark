@@ -21,14 +21,29 @@ const ABS_OPS = 5000;
 // every class a comparison can read as. There is no fifth and no alias: a comparison whose interval crosses a
 // bar edge is "unclear".
 const MODEL_CLASSES = ["faster", "slower", "within", "unclear"];
-// the rep field the session units are grouped by, the one place the grouping is named
-const SESSION_FIELD = "data_set";
+// the rep field the session units are grouped by, and the one it falls back to for a rep with no unit
+const SESSION_FIELD = "unit";
+const SESSION_FALLBACK = "data_set";
 const CI_LEVEL = 0.95;
 const CI_NU0 = 3;
-// what modelInterval throws until its method is ported
-const CI_NOT_PORTED = "CI method not ported yet";
+// The session floor F per operating point, in per cent: the median per-cell between-session SD measured from
+// the stored single-build results. Keys "p<pipeline>-iot<io threads>", the operating point a cell names.
+const CI_FLOORS = {
+  "p1-iot1": 0.3, "p1-iot2": 0.79, "p1-iot4": 0.79, "p1-iot8": 2.12,
+  "p1-iot16": 1.68, "p1-iot32": 1.68, "p1-iot64": 1.68,
+  "p16-iot1": 0.1, "p16-iot2": 0.14, "p16-iot4": 0.14, "p16-iot8": 0.14,
+  "p16-iot16": 0.14, "p16-iot32": 0.14, "p16-iot64": 0.14,
+  "p64-iot1": 0.05, "p64-iot2": 0.05, "p64-iot4": 0.05, "p64-iot8": 0.05,
+  "p64-iot16": 0.05, "p64-iot32": 0.05, "p64-iot64": 0.05,
+};
+// the family whose spread differs: 16 KiB and 128 KiB values at pipeline 1 with 8 or more io-threads
+const CI_LARGE_VALUE = ["size16384", "size131072"];
+const CI_MIN_FLOOR = 0.05; // no floor below this
+const CI_DEFAULT_FLOOR = 2.12; // an operating point the table lacks takes the largest floor
+// the 0.975 quantile of the standard normal, which an infinite df falls back to
+const CI_NORMAL_975 = 1.959963984540054;
 // reps carry these; everything else on a rep is a metric value
-const MODEL_REP_KEYS = new Set(["rep", "t", "ok", "why", "data_set", "series", "series_match"]);
+const MODEL_REP_KEYS = new Set(["rep", "t", "ok", "why", "data_set", "unit", "series", "series_match"]);
 // shortcut: a float is hashed as its shortest decimal, which Python and JS spell alike only below 1e16; a
 // larger or non-finite identity value is refused rather than hashed two ways.
 const FLOAT_MAX = 1e16;
@@ -262,23 +277,142 @@ function modelSessions(reps, metric) {
   const out = new Map();
   for (const r of reps)
     if (modelValid(r) && r[metric] != null) {
-      const k = String(r[SESSION_FIELD] || "");
+      const k = String(r[SESSION_FIELD] || r[SESSION_FALLBACK] || "");
       out.set(k, (out.get(k) || []).concat(r[metric]));
     }
   return out;
+}
+// ---------- the interval ----------
+// The confidence interval of one cell, ported from the measurement-confidence spec's own reference module.
+// Every sum is taken left to right here and in model.py, so the two languages read one value.
+
+// continued fraction of the regularized incomplete beta (Lentz)
+function ciBetacf(a, b, x) {
+  const tiny = 1e-300, qab = a + b, qap = a + 1, qam = a - 1;
+  let c = 1, d = 1 - (qab * x) / qap;
+  d = 1 / (Math.abs(d) > tiny ? d : tiny);
+  let h = d;
+  for (let m = 1; m < 300; m++) {
+    const m2 = 2 * m;
+    let aa = (m * (b - m) * x) / ((qam + m2) * (a + m2));
+    d = 1 + aa * d;
+    d = 1 / (Math.abs(d) > tiny ? d : tiny);
+    c = 1 + aa / c;
+    c = Math.abs(c) > tiny ? c : tiny;
+    h *= d * c;
+    aa = (-(a + m) * (qab + m) * x) / ((a + m2) * (qap + m2));
+    d = 1 + aa * d;
+    d = 1 / (Math.abs(d) > tiny ? d : tiny);
+    c = 1 + aa / c;
+    c = Math.abs(c) > tiny ? c : tiny;
+    const de = d * c;
+    h *= de;
+    if (Math.abs(de - 1) < 1e-14) break;
+  }
+  return h;
+}
+// log of the gamma function (Lanczos), to the same precision Python's math.lgamma gives here
+function ciLgamma(z) {
+  const g = [676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059,
+    12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+  if (z < 0.5) return Math.log(Math.PI / Math.sin(Math.PI * z)) - ciLgamma(1 - z);
+  z -= 1;
+  let x = 0.99999999999980993;
+  for (let i = 0; i < g.length; i++) x += g[i] / (z + i + 1);
+  const t = z + g.length - 0.5;
+  return 0.5 * Math.log(2 * Math.PI) + (z + 0.5) * Math.log(t) - t + Math.log(x);
+}
+function ciIbeta(a, b, x) {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const lb = ciLgamma(a + b) - ciLgamma(a) - ciLgamma(b) + a * Math.log(x) + b * Math.log1p(-x);
+  if (x < (a + 1) / (a + b + 2)) return (Math.exp(lb) * ciBetacf(a, b, x)) / a;
+  return 1 - (Math.exp(lb) * ciBetacf(b, a, 1 - x)) / b;
+}
+// P(T <= t) for Student's t with df > 0 degrees of freedom; df need not be an integer
+function tCdf(t, df) {
+  const tail = 0.5 * ciIbeta(df / 2, 0.5, df / (df + t * t));
+  return t > 0 ? 1 - tail : tail;
+}
+// the p quantile of Student's t, p in (0.5, 1), by bisection on tCdf
+function tQuantile(p, df) {
+  if (!(p > 0.5 && p < 1) || !(df > 0)) throw new Error("tQuantile needs 0.5 < p < 1 and df > 0");
+  let lo = 0, hi = 1;
+  while (tCdf(hi, df) < p) hi *= 2;
+  for (let i = 0; i < 200; i++) {
+    const mid = (lo + hi) / 2;
+    if (tCdf(mid, df) < p) lo = mid;
+    else hi = mid;
+    if (hi - lo < 1e-12) break;
+  }
+  return (lo + hi) / 2;
+}
+// The session floor F, in per cent, of the operating point op names ("p<N>-iot<M>", or a cell id ending in
+// it, with the value size in front for the large-value family).
+function floorFor(op) {
+  op = op || "";
+  let k = op;
+  const i = k.lastIndexOf("-p");
+  if (i >= 0 && !k.startsWith("p")) k = k.slice(i + 1);
+  if (k.startsWith("p1-") && k !== "p1-iot1" && k !== "p1-iot2" && k !== "p1-iot4"
+    && CI_LARGE_VALUE.some((f) => op.includes(f))) return CI_MIN_FLOOR;
+  return Math.max(CI_MIN_FLOOR, CI_FLOORS[k] === undefined ? CI_DEFAULT_FLOOR : CI_FLOORS[k]);
+}
+// The operating point a cell's identity names, as floorFor reads it: its pipeline and its io-threads, with
+// its value size in front, so the large-value family is told from the rest. A cell that names neither
+// pipeline nor io-threads has no operating point and takes the largest floor.
+function operatingPoint(ident) {
+  const i = ident || {};
+  if (typeof i.pipeline !== "number" || typeof i.io_threads !== "number") return "";
+  const head = typeof i.data_size === "number" ? `size${Math.trunc(i.data_size)}-` : "";
+  return `${head}p${Math.trunc(i.pipeline)}-iot${Math.trunc(i.io_threads)}`;
+}
+// one side's units as arrays of values, from a Map (modelSessions) or a plain object
+const ciUnits = (units) =>
+  (units instanceof Map ? [...units.values()] : Object.values(units || {}));
+// One side of one cell as the interval reads it, on y = ln(value): its estimate M, the variance V of that
+// estimate and its degrees of freedom, over the units and reps that carry a positive value.
+function ciSide(units, floorPct, nu0) {
+  const ys = ciUnits(units)
+    .map((vs) => vs.filter((v) => v != null && v > 0).map((v) => Math.log(v)))
+    .filter((y) => y.length);
+  if (!ys.length) return null;
+  const J = ys.length;
+  const total = (xs) => xs.reduce((a, b) => a + b, 0);
+  const means = ys.map((y) => total(y) / y.length);
+  const dfw = total(ys.map((y) => y.length - 1));
+  // a side with one rep per unit has no within-unit estimate: its unit means then carry sigma inside tau_hat,
+  // and sigma2 = 0 adds nothing twice
+  const sigma2 = dfw
+    ? total(ys.map((y, j) => total(y.map((x) => (x - means[j]) * (x - means[j]))))) / dfw : 0;
+  const f2 = (floorPct / 100) ** 2;
+  let tau2 = f2;
+  if (J >= 2) {
+    const mbar = total(means) / J;
+    const varMeans = total(means.map((m) => (m - mbar) * (m - mbar))) / (J - 1);
+    const tau2Hat = Math.max(0, varMeans - total(ys.map((y) => sigma2 / y.length)) / J);
+    tau2 = Math.max(f2, (nu0 * f2 + (J - 1) * tau2Hat) / (nu0 + J - 1));
+  }
+  return { M: total(means) / J, V: total(ys.map((y) => tau2 + sigma2 / y.length)) / J ** 2, df: nu0 + J - 1 };
 }
 // The confidence interval of B's change against A, in per cent: {lo, hi, delta_pct, df}. aSessions, bSessions:
 // one side's values grouped by session unit (modelSessions). floorPct: the operating point's session floor, in
 // per cent; op names the operating point when the floor is to be looked up from it. level: the confidence
 // level. nu0: the prior weight of the floor, in session units.
-// eslint-disable-next-line no-unused-vars
+// Each side is read on y = ln(value), as a unit mean per session unit: M is the mean of those, sigma squared
+// the pooled within-unit variance, and the session variance the floor raised by what this cell's own units
+// disagree by, with nu0 units' worth of weight on the floor. The interval is the difference of the two Ms,
+// Welch's degrees of freedom over the two sides, and the level's t quantile, turned back into per cent. A
+// metric a fall is better for is read the same way: the direction is modelClassify's, from the operator.
 function modelInterval(aSessions, bSessions, { floorPct = null, op = null, level = CI_LEVEL, nu0 = CI_NU0 } = {}) {
-  // ---------------- PLACEHOLDER: the CI method is not ported yet ----------------
-  // The method -- the per-session model, the floors, the degrees of freedom and the level -- is settled in
-  // work/measurement-confidence/SPEC.md section 1 and its reference module. The port is its own step: it
-  // fills this body here and interval() in model.py alike, and checks both against the spec's own test
-  // vectors. Nothing here may stand in for it: no interval is better than a made-up one.
-  throw new Error(CI_NOT_PORTED);
+  const f = floorPct == null ? floorFor(op || "") : floorPct;
+  const a = ciSide(aSessions, f, nu0), b = ciSide(bSessions, f, nu0);
+  if (!a || !b) throw new Error("interval needs a positive value on each side");
+  const d = b.M - a.M, vd = a.V + b.V;
+  const df = vd > 0 ? (vd * vd) / (b.V ** 2 / b.df + a.V ** 2 / a.df) : Infinity;
+  const h = (Number.isFinite(df) ? tQuantile(0.5 + level / 2, df) : CI_NORMAL_975) * Math.sqrt(vd);
+  return { lo: (Math.exp(d - h) - 1) * 100, hi: (Math.exp(d + h) - 1) * 100,
+    delta_pct: (Math.exp(d) - 1) * 100, df };
 }
 // One comparison's class, from its interval against its bar: faster, slower, within or unclear. lo, hi: the
 // interval's ends around the change (modelInterval). barLo, barHi: the bar as a band on that same scale
@@ -309,13 +443,12 @@ function comparable(ra, rb) {
   return null;
 }
 // B against A in one metric: the interval against the bar, read in the metric's direction. ra, rb: {rundef,
-// host, reps} -- a result with the reps it pools. operator and unit come from metrics.json (B is better than
-// A when B <operator> A). bar is [relative %, absolute part in the metric's own unit]; a metric in ops/s
-// takes min(the absolute part, 1% of A) instead, the lineage bar. status: faster, slower, within or unclear,
-// plus invalid and not comparable. While modelInterval is a placeholder the status is "unclear" and why says
-// the method is not ported, so a page shows the change, the bar and the reps it has and claims no class it
-// cannot compute.
-function compareResults(ra, rb, metric, operator = ">", bar = [2, 5000], unit = null) {
+// host, reps} -- a result with the reps it pools; with cell as well, the cell's identity names the operating
+// point whose session floor the interval takes. operator and unit come from metrics.json (B is better than A
+// when B <operator> A). bar is [relative %, absolute part in the metric's own unit]; a metric in ops/s takes
+// min(the absolute part, 1% of A) instead, the lineage bar. op names the operating point outright, for a
+// caller that has it to hand. status: faster, slower, within or unclear, plus invalid and not comparable.
+function compareResults(ra, rb, metric, operator = ">", bar = [2, 5000], unit = null, op = null) {
   const no = comparable(ra, rb);
   if (no)
     return { status: "not comparable", pct: null,
@@ -338,11 +471,13 @@ function compareResults(ra, rb, metric, operator = ">", bar = [2, 5000], unit = 
   const read = { a: c.a, b: c.b, na: av.length, nb: bv.length, sessions_a: sa.size, sessions_b: sb.size,
     pct: c.change * 100, diff: c.diff, bar_lo: band[0], bar_hi: band[1],
     how: `${how} over ${sa.size} and ${sb.size} sessions, bar ${c.bar_pct}%`, medians: c };
+  const point = op == null ? operatingPoint((ra.cell || {}).identity || {}) : op;
   let iv;
   try {
-    iv = modelInterval(sa, sb);
+    iv = modelInterval(sa, sb, { op: point });
   } catch (e) {
-    return { ...read, ci: null, status: "unclear", why: e.message };
+    return { ...read, ci: null, status: "invalid", why: e.message };
   }
-  return { ...read, ci: iv, status: modelClassify(iv.lo, iv.hi, band[0], band[1], operator) };
+  return { ...read, ci: iv, status: modelClassify(iv.lo, iv.hi, band[0], band[1], operator),
+    how: `${read.how}, floor ${floorFor(point)}%` };
 }

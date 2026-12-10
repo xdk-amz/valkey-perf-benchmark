@@ -646,6 +646,7 @@ class ClientRunner:
             self.config,
             invocations,
             data_set=info.get("data_set") or "community",
+            unit=info.get("unit"),
             build={
                 "repo": repository,
                 "ref": vpb_result.build_ref(

@@ -1093,6 +1093,7 @@ class Runner:
             self.rows,
             self.manifest,
             data_set=getattr(self.args, "data_set", None) or "community",
+            unit=getattr(self.args, "unit", None),
             repository=getattr(self.args, "repository", None),
             ref=getattr(self.args, "ref", None),
             server_cpus={
