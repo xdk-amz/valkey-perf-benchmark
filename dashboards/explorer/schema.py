@@ -334,8 +334,9 @@ def check_doc(
 
 
 def check_blob(kind: str, doc: Any, name: str) -> List[str]:
-    """A binary, host or config file: its schema, its key over its own object, and the fields the spec
-    declares for that kind."""
+    """A binary, host or config file: its schema, its key (`model.blob_key`: a binary's is over its identity,
+    the others' over the whole object) and the fields the spec declares for that kind.
+    """
     if kind not in store.BLOBS:
         return [f"{name}: {kind} is not one of {', '.join(store.BLOBS)}"]
     if not isinstance(doc, dict) or doc.get("schema") != store.BLOBS[kind]:
@@ -347,7 +348,7 @@ def check_blob(kind: str, doc: Any, name: str) -> List[str]:
     value = doc[kind]
     if not isinstance(value, dict):
         return [f"{name}: {kind} is not an object"]
-    if doc["key"] != model.key(value):
+    if doc["key"] != model.blob_key(kind, value):
         errors.append(f"{name}: key is not the key of its {kind}")
     if kind == "binary":
         errors += _keys(value, BINARY_KEYS, name)

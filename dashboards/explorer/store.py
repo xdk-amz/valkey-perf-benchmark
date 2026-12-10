@@ -27,7 +27,17 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import cells, series_file
-from .model import KEY_HEX, RESULT_SCHEMA, fields_for, key, result, rep_metrics
+from .model import (
+    KEY_HEX,
+    RESULT_SCHEMA,
+    SPEC,
+    blob_key,
+    fields_for,
+    key,
+    merge_binary,
+    rep_metrics,
+    result,
+)
 
 RESULT_FILE = "result.json"
 INDEX_FILE = "index.json"
@@ -85,10 +95,86 @@ def label(cell: Dict[str, Any]) -> str:
 
 
 def blob(kind: str, value: Dict[str, Any]) -> Dict[str, Any]:
-    """A binary, host or config file: its schema, its key and the object itself, which the key hashes."""
+    """A binary, host or config file: its schema, its key and the object itself. The key hashes the object,
+    except a binary's, which hashes its identity: the recorded data a binary file also holds (the build time,
+    the source date, the sha256, the version) is not what makes it that binary (`model.binary_key`).
+    """
     if kind not in BLOBS:
         raise ValueError(f"{kind} is not one of {', '.join(BLOBS)}")
-    return {"schema": BLOBS[kind], "key": key(value), kind: value}
+    return {"schema": BLOBS[kind], "key": blob_key(kind, value), kind: value}
+
+
+def merge_blob(kind: str, old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
+    """Two writes of one blob as one file. Only a binary has anything to join: two readings of one build each
+    record what they saw of it, and the file holds both (`model.merge_binary`)."""
+    return merge_binary(old, new) if kind == "binary" else new
+
+
+def binary_labels(
+    binaries: Dict[str, Dict[str, Any]], tiebreak: bool = True
+) -> Dict[str, str]:
+    """Every binary in words, one label each, no two alike. web/common.js builds the same labels for the
+    pages, and tests/test_explorer.py holds the two to one answer.
+
+    A label is the branch and the commit, short. Two binaries of one commit differ in the build config they
+    declare, so a label that stopped there would read the same for both: each binary whose base another one
+    shares also carries the identity fields the group disagrees on, the build config among them. A binary
+    that declares no make arguments where another declares some reads as "default args", so the two are
+    told apart by what each is rather than by the absence of a marker on one.
+
+    With tiebreak, two binaries whose differing values happen to read alike take their key as well, so a page
+    never shows one entry twice. Without it they read alike, which is what `cli.check_store` reports: the
+    label rule itself, and not the key, is what has to say what differs.
+    """
+    groups: Dict[str, List[str]] = {}
+    for k in sorted(binaries):
+        groups.setdefault(_binary_base(binaries[k]), []).append(k)
+    out: Dict[str, str] = {}
+    for base, keys in groups.items():
+        if len(keys) < 2:
+            out[keys[0]] = base
+            continue
+        fields = [
+            f
+            for f in SPEC["binary_identity"]
+            if f != "ref"
+            and len({key({"v": (binaries[k] or {}).get(f)}) for k in keys}) > 1
+        ]
+        for k in keys:
+            parts = [
+                _config_text(f, (binaries[k] or {}).get(f), [binaries[x] for x in keys])
+                for f in fields
+            ]
+            out[k] = " · ".join([base] + [p for p in parts if p])
+        # two values that differ but read alike leave the group's labels no way to tell them apart
+        for k in keys if tiebreak else ():
+            if sum(1 for x in keys if out[x] == out[k]) > 1:
+                out[k] = f"{out[k]} · {k}"
+    return out
+
+
+def _binary_base(b: Dict[str, Any]) -> str:
+    return f"{b.get('ref') or b.get('repo') or 'build'} · {str(b.get('sha') or '')[:9]}"
+
+
+def _config_text(field: str, value: Any, group: List[Dict[str, Any]]) -> str:
+    """One differing identity field of a binary, in words. A build setting is named by the keys the group
+    disagrees on, so a label carries what differs and not the whole build."""
+    name = field.replace("_", " ")
+    if field == "args":
+        if value is None:
+            return "default args"
+        return " ".join(str(a) for a in value) if value else "no args"
+    if field == "settings":
+        if value is None:
+            return "default settings"
+        keys = [
+            s
+            for s in sorted({s for g in group for s in (g.get(field) or {})})
+            if len({key({"v": (g.get(field) or {}).get(s)}) for g in group}) > 1
+        ]
+        return ", ".join(f"{s} {(value or {}).get(s)}" for s in keys)
+    return f"{name} {value}" if value is not None else f"no {name}"
 
 
 def blob_path(root: Path, kind: str, blob_key: str) -> Path:
@@ -154,8 +240,9 @@ class Batch:
     )
 
     def add_blob(self, kind: str, value: Dict[str, Any]) -> str:
-        k = key(value)
-        self.blobs.setdefault(kind, {})[k] = value
+        k = blob_key(kind, value)
+        held = self.blobs.setdefault(kind, {}).get(k)
+        self.blobs[kind][k] = merge_blob(kind, held, value) if held else value
         return k
 
     def add(self, doc: Dict[str, Any]) -> None:
@@ -457,6 +544,11 @@ def write(root: Path, batch: Batch, merge_existing: bool = True) -> List[Path]:
     for kind, values in batch.blobs.items():
         for k, value in values.items():
             path = blob_path(root, kind, k)
+            # the file already there is the same binary, host or config; what a reading recorded beside the
+            # identity is joined into it rather than written over (`merge_blob`)
+            held = _read_json(path) if path.is_file() else None
+            if isinstance(held, dict) and isinstance(held.get(kind), dict):
+                value = merge_blob(kind, held[kind], value)
             text = _text(blob(kind, value))
             if path.is_file() and path.read_text(encoding="utf-8") == text:
                 continue

@@ -66,6 +66,16 @@ def check_store(
                 errors.append(f"{path}: not JSON")
                 continue
             errors += schema.check_blob(kind, doc, str(path))
+    # Every binary a page lists has to read as itself: two of one commit are two build configs, and the label
+    # has to say which (store.binary_labels). Checked without the key tiebreak, so what this reports is the
+    # rule failing to name the difference, not two entries looking alike on a page.
+    named: Dict[str, str] = {}
+    for k, text in sorted(store.binary_labels(st.blobs["binary"], False).items()):
+        if text in named:
+            errors.append(
+                f"{st.root}: binary/{named[text]}.json and binary/{k}.json both read as {text!r}"
+            )
+        named[text] = k
     want = store.referenced(st)
     for kind, keys in want.items():
         for k in sorted(keys - set(st.blobs[kind])):

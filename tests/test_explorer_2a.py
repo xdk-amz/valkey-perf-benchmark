@@ -496,7 +496,7 @@ def test_the_binary_host_and_config_each_sit_in_one_file(st, layout):
                 store.blob_path(layout, kind, key).read_text(encoding="utf-8")
             )
             assert doc["schema"] == store.BLOBS[kind]
-            assert doc["key"] == model.key(value)
+            assert doc["key"] == model.blob_key(kind, value)
     # every result names one of each, and no file is there that no result names
     want = store.referenced(st)
     for kind, keys in want.items():
@@ -788,6 +788,7 @@ def written(tmp_path, scenario="continuous", **over):
             "settings": {},
             "args": [],
             "binary_sha256": "c" * 64,
+            "source_date_epoch": over.get("source_date_epoch"),
         },
         "server_config": {"io-threads": "1"},
         "load_generator": "valkey-benchmark 8.2.0",
@@ -805,7 +806,7 @@ def written(tmp_path, scenario="continuous", **over):
                 "repo": "valkey-io/valkey",
                 "ref": "unstable",
                 "sha": "a" * 40,
-                "time": None,
+                "time": over.get("time"),
             },
             facts["build_info"],
         ),
@@ -868,6 +869,63 @@ def test_a_second_write_of_one_rundef_joins_its_reps(tmp_path):
     doc = next(iter(st.results.values()))
     assert [r["rep"] for r in doc["reps"]] == [1, 2, 3]
     assert doc["metrics"]["ops"]["n"] == 3
+
+
+def test_two_runs_of_one_build_that_recorded_its_date_differently_are_one_binary(
+    tmp_path,
+):
+    """What split the published data: the same commit built the same way, published once by a run that read
+    the build's source date and once by a run that did not."""
+    store.write(tmp_path, written(tmp_path))
+    store.write(
+        tmp_path,
+        written(
+            tmp_path,
+            time="2026-11-17T19:21:33Z",
+            source_date_epoch=1794943293,
+            reps=[
+                cells.rep(
+                    1,
+                    {"ops": 104.0},
+                    t="2026-12-02T10:00:00+00:00",
+                    data_set="community",
+                )
+            ],
+        ),
+    )
+    st = store.read(tmp_path)
+    assert len(st.blobs["binary"]) == 1
+    assert len(st.results) == 1
+    doc = next(iter(st.results.values()))
+    assert [r["rep"] for r in doc["reps"]] == [1, 2, 3]
+    # the file keeps what either run recorded about the build
+    b = next(iter(st.blobs["binary"].values()))
+    assert (b["time"], b["source_date_epoch"]) == ("2026-11-17T19:21:33Z", 1794943293)
+    assert cli.check_store(st, cells.METRICS) == []
+
+
+def test_two_build_configs_of_one_commit_are_two_binaries_the_check_can_tell_apart(
+    tmp_path,
+):
+    batch = written(tmp_path)
+    tls = written(tmp_path)
+    binary = dict(tls.blobs["binary"].popitem()[1], args=["BUILD_TLS=no"])
+    tls.blobs["binary"][model.binary_key(binary)] = binary
+    tls.results[0]["rundef"] = model.rundef(
+        tls.results[0]["cell"]["key"],
+        binary,
+        next(iter(tls.blobs["host"].values())),
+        tls.results[0]["rundef"]["inputs"],
+    )
+    store.write(tmp_path, batch)
+    store.write(tmp_path, tls)
+    st = store.read(tmp_path)
+    assert len(st.blobs["binary"]) == 2
+    assert len(st.results) == 2
+    assert cli.check_store(st, cells.METRICS) == []
+    labels = store.binary_labels(st.blobs["binary"], False)
+    assert len(set(labels.values())) == 2
+    assert "BUILD_TLS=no" in " ".join(labels.values())
 
 
 def test_the_same_rep_written_twice_is_added_once(tmp_path):

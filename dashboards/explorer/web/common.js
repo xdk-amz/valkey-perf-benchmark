@@ -123,7 +123,7 @@ function tabBar(cur, pick) {
 // The site holds one vpb-result/2 file per rundef under data/<fingerprint>/result.json and data/index.json
 // listing every cell, binary, host and result (SCHEMA.md). A page loads the index, then only the results it
 // opens. With --inline the index and every result are in the page.
-const DATA = { metrics: {}, bars: {}, spec: null, index: null, cells: [], results: [], binaries: {}, hosts: {},
+const DATA = { metrics: {}, bars: {}, spec: null, index: null, cells: [], results: [], binaries: {}, hosts: {}, labels: null,
   byCell: new Map(), byFp: new Map(), files: new Map(), series: new Map() };
 
 // Metric definitions as the pages read them: every metric with an operator. A site published from a version 1
@@ -288,12 +288,58 @@ function cellLabel(c) {
 const cellOf = (key) => DATA.byCell.get(key) || null;
 const binaryOf = (key) => DATA.binaries[key] || null;
 const hostOf = (key) => DATA.hosts[key] || null;
-// a binary in words: its branch and its commit, short
-function binaryLabel(key) {
-  const b = binaryOf(key);
-  if (!b) return key;
-  return `${b.ref || b.repo || "build"} · ${String(b.sha || "").slice(0, 9)}`;
+// ---------- a binary in words ----------
+// A label is the branch and the commit, short. Two binaries of one commit differ in the build config they
+// declare, so a label that stopped there would read the same for both: each binary whose base another one
+// shares also carries the identity fields the group disagrees on, the build config among them. A binary that
+// declares no make arguments where another declares some reads as "default args", so the two are told apart
+// by what each is rather than by the absence of a marker on one. store.py builds the same labels, and
+// tests/test_explorer.py holds the two to one answer.
+const binaryBase = (b) => `${b.ref || b.repo || "build"} · ${String(b.sha || "").slice(0, 9)}`;
+function configText(field, value, group) {
+  const name = field.replace(/_/g, " ");
+  if (field === "args") {
+    if (value == null) return "default args";
+    return value.length ? value.map(String).join(" ") : "no args";
+  }
+  if (field === "settings") {
+    if (value == null) return "default settings";
+    const all = [...new Set(group.flatMap((g) => Object.keys(g[field] || {})))].sort();
+    const keys = all.filter((s) => new Set(group.map((g) => canonical({ v: (g[field] || {})[s] ?? null }))).size > 1);
+    return keys.map((s) => `${s} ${(value || {})[s]}`).join(", ");
+  }
+  return value == null ? `no ${name}` : `${name} ${value}`;
 }
+function buildBinaryLabels(binaries, spec, tiebreak = true) {
+  const groups = new Map();
+  for (const k of Object.keys(binaries).sort()) {
+    const base = binaryBase(binaries[k] || {});
+    if (!groups.has(base)) groups.set(base, []);
+    groups.get(base).push(k);
+  }
+  const out = {};
+  for (const [base, keys] of groups) {
+    if (keys.length < 2) { out[keys[0]] = base; continue; }
+    const group = keys.map((k) => binaries[k] || {});
+    const fields = (spec.binary_identity || []).filter((f) => f !== "ref"
+      && new Set(group.map((b) => canonical({ v: b[f] ?? null }))).size > 1);
+    for (const k of keys) {
+      const parts = fields.map((f) => configText(f, (binaries[k] || {})[f] ?? null, group)).filter(Boolean);
+      out[k] = [base, ...parts].join(" · ");
+    }
+    // two values that differ but read alike leave the group's labels no way to tell them apart
+    if (tiebreak) for (const k of keys) if (keys.filter((x) => out[x] === out[k]).length > 1) out[k] = `${out[k]} · ${k}`;
+  }
+  return out;
+}
+function binaryLabels() {
+  const held = DATA.labels;
+  if (!held || held.of !== DATA.binaries || held.spec !== DATA.spec) {
+    DATA.labels = { of: DATA.binaries, spec: DATA.spec, map: buildBinaryLabels(DATA.binaries || {}, DATA.spec || {}) };
+  }
+  return DATA.labels.map;
+}
+const binaryLabel = (key) => binaryLabels()[key] || key;
 // a host in words: the server's instance type, and the client's when it differs
 function hostLabel(key) {
   const x = hostOf(key);

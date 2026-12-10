@@ -185,6 +185,19 @@
   "args",
   "binary_sha256"
  ],
+ "binary_identity": [
+  "repo",
+  "ref",
+  "sha",
+  "settings",
+  "args"
+ ],
+ "binary_recorded": [
+  "version",
+  "time",
+  "source_date_epoch",
+  "binary_sha256"
+ ],
  "host": [
   "server",
   "client"

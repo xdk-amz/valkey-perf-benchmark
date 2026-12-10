@@ -117,6 +117,58 @@ def test_an_identity_field_splits_a_cell():
     assert one["cell"]["identity"]["workload"] == nine["cell"]["identity"]["workload"]
 
 
+BINARY = {
+    "repo": "valkey-io/valkey",
+    "ref": "unstable",
+    "sha": "0bc71f0ea535ab2d96bc1bb76b50612e3bb789e7",
+    "version": "255.255.255",
+    "time": None,
+    "source_date_epoch": None,
+    "settings": {"malloc": "jemalloc-5.3.0", "bits": "64"},
+    "args": None,
+    "binary_sha256": "8a" + "0" * 62,
+}
+
+
+def test_what_a_run_recorded_about_a_build_does_not_make_it_a_second_binary():
+    """One commit built one way is one binary, whether or not a run wrote down when it was built."""
+    dated = {**BINARY, "time": "2026-11-17T19:21:33Z", "source_date_epoch": 1794943293}
+    assert model.binary_key(dated) == model.binary_key(BINARY)
+    r = built("tiering off")
+    inputs = r["rundef"]["inputs"]
+    assert model.fingerprint(
+        r["cell"]["key"], BINARY, r["host"], inputs
+    ) == model.fingerprint(r["cell"]["key"], dated, r["host"], inputs)
+
+
+def test_a_build_config_makes_a_binary_of_its_own():
+    """The two builds of intern-root 9f22e5161: one with BUILD_TLS=no, one with the default."""
+    tls = {**BINARY, "args": ["BUILD_TLS=no"], "binary_sha256": "c7" + "7" * 62}
+    assert model.binary_key(tls) != model.binary_key(BINARY)
+    # a build that declared no arguments and one that declared an empty list are not the same declaration,
+    # and nothing says the two were built alike
+    assert model.binary_key({**BINARY, "args": []}) != model.binary_key(BINARY)
+    assert model.binary_key({**BINARY, "settings": {}}) != model.binary_key(BINARY)
+
+
+def test_two_readings_of_one_binary_are_one_file_with_what_each_recorded():
+    dated = {**BINARY, "time": "2026-11-17T19:21:33Z", "source_date_epoch": 1794943293}
+    one = model.merge_binary(BINARY, dated)
+    assert one == dated
+    assert model.merge_binary(dated, BINARY) == dated
+    assert list(one) == model.SPEC["binary"]
+
+
+def test_one_build_cannot_have_two_build_times_or_two_sha256s():
+    for field, value in (
+        ("time", "2026-12-01T13:13:54Z"),
+        ("binary_sha256", "ee" * 32),
+    ):
+        a = {**BINARY, field: "2026-11-17T19:21:33Z" if field == "time" else "8a" * 32}
+        with pytest.raises(ValueError, match=field):
+            model.merge_binary(a, {**BINARY, field: value})
+
+
 def test_a_rundef_fingerprint_covers_the_cell_the_binary_the_host_and_the_inputs():
     r = built("tiering off")
     b2 = FIXTURE["binaries"]["b"]
@@ -290,6 +342,7 @@ def test_js_hashes_a_cell_and_a_rundef_exactly_as_python_does():
             FIXTURE["binaries"][r["binary"]],
             FIXTURE["hosts"][r["host"]],
             r["inputs"],
+            spec,
         )
         assert got == built(name)["rundef"], name
 

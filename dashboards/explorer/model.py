@@ -3,6 +3,9 @@
 cell     a scenario and the values of the identity fields that scenario declares (model-fields.json
          cell_identity). A setting off that list never splits a cell, so tiering on and tiering off are one
          cell. Its key is 12 hex of the sha256 of its canonical JSON.
+binary   the commit a server was built from and the build config it was built with (binary_identity). Its key
+         is 12 hex of that, so what a run recorded about the build beside it -- the build time, the source
+         date, the sha256, the version -- never makes one build read as two.
 rundef   a cell, a binary (commits and build configs), a host (hardware and OS config) and the declared
          non-identity inputs (every server setting outside cell identity, the setup, the scenario config, the
          load generator, the network path, the harness commit). Its fingerprint is 64 hex over those four.
@@ -153,6 +156,50 @@ def cell_key(scenario: str, ident: Dict[str, Any]) -> str:
     return key({"scenario": scenario, "identity": dict(ident)})
 
 
+# ---------- binary ----------
+
+
+def binary_identity(
+    binary: Dict[str, Any], spec: Dict[str, Any] = None
+) -> Dict[str, Any]:
+    """What makes a binary the binary it is: the commit it was built from and the build config it was built
+    with (model-fields.json binary_identity). The rest of a binary file is recorded data -- when the build
+    was made, what it hashed to, the version it reports -- and never splits one build into two.
+    """
+    spec = spec or SPEC
+    return {f: binary.get(f) for f in spec["binary_identity"]}
+
+
+def binary_key(binary: Dict[str, Any], spec: Dict[str, Any] = None) -> str:
+    return key(binary_identity(binary, spec))
+
+
+def blob_key(kind: str, value: Dict[str, Any], spec: Dict[str, Any] = None) -> str:
+    """A binary, host or config file's key: over the binary's identity, over the whole of the others."""
+    return binary_key(value, spec) if kind == "binary" else key(value)
+
+
+def merge_binary(
+    old: Dict[str, Any], new: Dict[str, Any], spec: Dict[str, Any] = None
+) -> Dict[str, Any]:
+    """Two readings of one binary as one file: the identity both share, and for each recorded field the value
+    whichever of them wrote down. Raises when the two recorded different values for one field, because one
+    commit built one way cannot have two build times or two sha256s, and picking one would hide that.
+    """
+    spec = spec or SPEC
+    if binary_key(old, spec) != binary_key(new, spec):
+        raise ValueError("merge_binary: not one binary")
+    out = dict(old)
+    for f in spec["binary_recorded"]:
+        a, b = old.get(f), new.get(f)
+        if a is not None and b is not None and a != b:
+            raise ValueError(
+                f"merge_binary: {binary_key(old, spec)} records {f} as {a!r} and as {b!r}"
+            )
+        out[f] = a if a is not None else b
+    return {f: out.get(f) for f in spec["binary"]}
+
+
 # ---------- rundef ----------
 
 
@@ -163,7 +210,7 @@ def rundef(
     exactly those four."""
     r = {
         "cell": cell_key_,
-        "binary": key(binary),
+        "binary": binary_key(binary),
         "host": key(host),
         "inputs": dict(inputs),
     }
@@ -176,7 +223,7 @@ def fingerprint(
     return key(
         {
             "cell": cell_key_,
-            "binary": key(binary),
+            "binary": binary_key(binary),
             "host": key(host),
             "inputs": inputs,
         },

@@ -237,7 +237,7 @@ def write_site(out: Path, docs, binaries, hosts):
         {
             "schema": "vpb-index/1",
             "cells": sorted(cells.values(), key=lambda c: (c["scenario"], c["key"])),
-            "binary": {model.key(b): b for b in binaries.values()},
+            "binary": {model.binary_key(b): b for b in binaries.values()},
             "host": {model.key(x): x for x in hosts.values()},
             "results": entries,
         },

@@ -6,7 +6,7 @@ One file per result: every rep of one rundef, pooled. The model is four things a
 | Object | Is | Key |
 |---|---|---|
 | cell | a scenario and the values of the identity fields that scenario declares | 12 hex of sha256 over `{"scenario", "identity"}` |
-| binary | server, load generator and other executables, by commit and build config | 12 hex over the binary object |
+| binary | server, load generator and other executables, by commit and build config | 12 hex over `binary_identity`: `repo`, `ref`, `sha`, `settings`, `args` |
 | host | hardware, OS and its tuning, server side and client side | 12 hex over the host object |
 | rundef | a cell, a binary, a host and the declared non-identity inputs | 64 hex over `{"cell", "binary", "host", "inputs"}` |
 | rep | one execution of a rundef | its number in its result |
@@ -111,6 +111,33 @@ A binary is `repo`, `ref`, `sha`, `version`, `time`, `source_date_epoch`, `setti
 names; a config is `{"path", "inline"}`. Each sits in one file named by its own hash, because every
 result that ran on it references it: written into each result instead, the binary and host alone add
 5.6 MB of the seed's 9.8 MB, and the configs 9.7 MB more.
+
+### What makes a binary
+
+A binary is the commit it was built from and the build config it was built with --
+`model-fields.json` `binary_identity`: `repo`, `ref`, `sha`, `settings`, `args` -- and its key is 12
+hex over those. The rest of the file is `binary_recorded`: `version`, `time`, `source_date_epoch` and
+`binary_sha256`, what a run read off the build beside it. A run that recorded the build's source date
+and one that did not measured one binary, so the recorded fields never split it: two readings of one
+build are one file holding what either of them wrote down (`model.merge_binary`), and a recorded field
+two runs state differently is an error, because one commit built one way has one build time and one
+sha256 and picking between them would hide that the build is not reproducible.
+
+`args` is a declaration, so `null` and `[]` are two binaries: a build that stated no make arguments
+and a build that stated an empty list are not the same statement, and nothing in the data says the two
+were built alike. The same holds for `settings`. Two builds of one commit are therefore two binaries
+whenever either declares a build config the other does not -- `intern-root 9f22e5161` with
+`BUILD_TLS=no` and without it stay two -- and only what a run recorded about a build is dropped from
+its identity.
+
+Every binary reads as itself in a picker or a label (`store.binary_labels`, `web/common.js`
+`buildBinaryLabels`): the branch and the commit, short, and for each binary whose base another one
+shares, the identity fields the group disagrees on -- `intern-root · 9f22e5161 · BUILD_TLS=no` against
+`intern-root · 9f22e5161 · default args`. A build setting is named by the keys the group disagrees on,
+not by the whole of it; a binary that declares nothing where another declares something reads as
+`default args` or `default settings`, so the two are told apart by what each is rather than by a
+marker on one. `check` reports two binaries whose labels read alike before the key is added as a last
+resort, because the rule and not the key is what has to name the difference.
 
 ## Result
 
@@ -349,8 +376,9 @@ with the index and every result inlined, for a viewer that serves one file with 
   that are numbers of metrics defined in `metrics.json` with an operator;
 - its `metrics` pool its reps and `missing` is set exactly when no metric was measured, and its
   `label` is its cell's identity in words;
-- every binary, host and config file is its own schema with its key over its own object, and the layout
-  holds exactly the ones its results name;
+- every binary, host and config file is its own schema with its key over its own object -- a binary's
+  over its identity -- and the layout holds exactly the ones its results name, no two of which read
+  alike;
 - `data/index.json`, when it is there, is the index of those results;
 - no file holds a host identifier (a key naming one, an address, a cloud resource or account id, a
   zone, a UUID, a private hostname, an e-mail address, a local path, a key file name or a private
@@ -359,3 +387,6 @@ with the index and every result inlined, for a viewer that serves one file with 
 
 `scripts/convert_results.py` is the one reader of the old run-file format left: it converts a results
 repository from run files to this layout and nothing else reads them.
+`scripts/rekey_binaries.py` re-keys published data under the binary identity above, merging the files
+of one binary and moving the folders of the results whose fingerprints that changes. It is the one-off
+that converted the published data; there is no second way to read the old keys.

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from dashboards.explorer import cells, model, site
+from dashboards.explorer import cells, model, site, store
 from test_explorer_ui import GONE, documents, index_entry, series_for
 
 HERE = Path(__file__).resolve().parent
@@ -85,7 +85,7 @@ def published(tmp_path, change=None):
                 "cells": sorted(
                     cells.values(), key=lambda c: (c["scenario"], c["key"])
                 ),
-                "binary": {model.key(b): b for b in binaries.values()},
+                "binary": {model.binary_key(b): b for b in binaries.values()},
                 "host": {model.key(x): x for x in hosts.values()},
                 "results": entries,
             }
@@ -390,6 +390,126 @@ def test_the_overlay_draws_a_line_per_result_and_its_link_round_trips(tmp_path):
     )
     assert got["drawn"] == [[True, True], ["ops", "used_memory"]]
     assert got["gone"] == ["result not published"]
+
+
+# ---------- a binary in words ----------
+# Three builds of one commit and two of another, the shapes the published data holds: a commit whose build
+# recorded its source date and one whose did not (one binary), and one commit built with BUILD_TLS=no and
+# without it (two binaries a picker has to tell apart).
+LABEL_BINARIES = {
+    "aaaaaaaaaaaa": {
+        "repo": "valkey-io/valkey",
+        "ref": "unstable",
+        "sha": "0bc71f0ea535ab2d96bc1bb76b50612e3bb789e7",
+        "version": "255.255.255",
+        "time": "2026-11-17T19:21:33Z",
+        "source_date_epoch": 1794943293,
+        "settings": {"malloc": "jemalloc-5.3.0", "compiler": "11.5.0"},
+        "args": None,
+        "binary_sha256": "8a" * 32,
+    },
+    "bbbbbbbbbbbb": {
+        "repo": "xdk-amz/valkey",
+        "ref": "intern-root",
+        "sha": "9f22e516162852370c492081f1a772a4cfdfb09f",
+        "version": "255.255.255",
+        "time": "2026-12-02T08:31:59Z",
+        "source_date_epoch": 1796200319,
+        "settings": {"malloc": "jemalloc-5.3.0", "compiler": "11.5.0"},
+        "args": ["BUILD_TLS=no"],
+        "binary_sha256": "c7" * 32,
+    },
+    "cccccccccccc": {
+        "repo": "xdk-amz/valkey",
+        "ref": "intern-root",
+        "sha": "9f22e516162852370c492081f1a772a4cfdfb09f",
+        "version": "255.255.255",
+        "time": "2026-12-02T08:31:59Z",
+        "source_date_epoch": None,
+        "settings": {"malloc": "jemalloc-5.3.0", "compiler": "11.5.0"},
+        "args": None,
+        "binary_sha256": "db" * 32,
+    },
+    "dddddddddddd": {
+        "repo": "xdk-amz/valkey",
+        "ref": "intern-root",
+        "sha": "9f22e516162852370c492081f1a772a4cfdfb09f",
+        "version": "255.255.255",
+        "time": "2026-12-02T08:31:59Z",
+        "source_date_epoch": None,
+        "settings": {"malloc": "jemalloc-5.3.0", "compiler": "13.2.0"},
+        "args": None,
+        "binary_sha256": "ab" * 32,
+    },
+}
+
+
+def label_index(tmp_path, binaries):
+    """An index of binaries alone: the picker reads its labels off this and nothing else."""
+    p = tmp_path / "index.json"
+    p.write_text(
+        json.dumps(
+            {
+                "schema": "vpb-index/1",
+                "cells": [],
+                "results": [],
+                "binary": binaries,
+                "host": {},
+                "config": {},
+                "metric_order": [],
+            }
+        )
+    )
+    return p
+
+
+def test_two_builds_of_one_commit_read_as_the_build_config_that_tells_them_apart():
+    labels = store.binary_labels(LABEL_BINARIES)
+    assert labels["aaaaaaaaaaaa"] == "unstable · 0bc71f0ea"
+    assert (
+        labels["bbbbbbbbbbbb"]
+        == "intern-root · 9f22e5161 · compiler 11.5.0 · BUILD_TLS=no"
+    )
+    assert (
+        labels["cccccccccccc"]
+        == "intern-root · 9f22e5161 · compiler 11.5.0 · default args"
+    )
+    assert (
+        labels["dddddddddddd"]
+        == "intern-root · 9f22e5161 · compiler 13.2.0 · default args"
+    )
+
+
+def test_no_two_binaries_read_alike():
+    """The picker lists a binary once. A label that reads the same for two of them is the bug this guards."""
+    labels = store.binary_labels(LABEL_BINARIES, False)
+    assert sorted(labels) == sorted(LABEL_BINARIES)
+    assert len(set(labels.values())) == len(LABEL_BINARIES)
+
+
+@node
+def test_the_pages_label_a_binary_the_way_python_does(tmp_path):
+    ix = label_index(tmp_path, LABEL_BINARIES)
+    got = harness(
+        "cells-index",
+        {
+            "labels": "Object.fromEntries(Object.keys(DATA.binaries).map((k) => [k, binaryLabel(k)]))"
+        },
+        ix,
+    )
+    assert got["labels"] == store.binary_labels(LABEL_BINARIES)
+
+
+@node
+def test_the_pages_label_every_binary_of_the_published_data_once(tmp_path):
+    """Over the fixture's own binaries, as a page sees them."""
+    files, _, _, _ = published(tmp_path)
+    got = harness(
+        "cells-index",
+        {"labels": "Object.keys(DATA.binaries).map(binaryLabel)"},
+        *files,
+    )
+    assert len(set(got["labels"])) == len(got["labels"])
 
 
 def test_metrics_json_defines_each_metric_once():

@@ -142,12 +142,24 @@ function identity(scenario, sources, spec, fields) {
 const cellKey = (scenario, ident) => modelKey({ scenario, identity: ident });
 const makeCell = (scenario, ident) => ({ scenario, identity: ident, key: cellKey(scenario, ident) });
 
+// ---------- binary ----------
+// What makes a binary the binary it is: the commit it was built from and the build config it was built with
+// (model-fields.json binary_identity). The rest of a binary file is recorded data -- when the build was made,
+// what it hashed to, the version it reports -- and never splits one build into two.
+function binaryIdentity(binary, spec) {
+  const out = {};
+  for (const f of spec.binary_identity) out[f] = binary[f] === undefined ? null : binary[f];
+  return out;
+}
+const binaryKey = (binary, spec) => modelKey(binaryIdentity(binary, spec));
+const blobKey = (kind, value, spec) => (kind === "binary" ? binaryKey(value, spec) : modelKey(value));
+
 // ---------- rundef ----------
-const fingerprintOf = (cell, binary, host, inputs) =>
-  modelKey({ cell, binary: modelKey(binary), host: modelKey(host), inputs }, 0);
-const makeRundef = (cell, binary, host, inputs) => ({
-  cell, binary: modelKey(binary), host: modelKey(host), inputs,
-  fingerprint: fingerprintOf(cell, binary, host, inputs),
+const fingerprintOf = (cell, binary, host, inputs, spec) =>
+  modelKey({ cell, binary: binaryKey(binary, spec), host: modelKey(host), inputs }, 0);
+const makeRundef = (cell, binary, host, inputs, spec) => ({
+  cell, binary: binaryKey(binary, spec), host: modelKey(host), inputs,
+  fingerprint: fingerprintOf(cell, binary, host, inputs, spec),
 });
 // the one thing a comparison is split by: the server's and the client's instance type
 const hostShape = (host) => [(host.server || {}).instance_type, (host.client || {}).instance_type];
