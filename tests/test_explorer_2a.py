@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote_plus
 
 import pytest
 
@@ -1190,13 +1191,25 @@ def test_publish_refuses_a_data_set_that_is_not_a_name(tmp_path):
 
 
 def test_publish_links_the_cell_and_a_comparison_of_two_results(tmp_path):
+    """Compare's link is a selection, not two fingerprints: the scenario, the cell's identity, the cell opened
+    and the binary the two rundefs differ in as the two sides."""
     a = written(tmp_path).results[0]
     b = copy.deepcopy(a)
     b["rundef"]["fingerprint"] = "f" * 64
+    b["rundef"]["binary"] = "b" * 12
     assert publish.links([a]) == [f"cell.html#c={a['cell']['key']}"]
-    assert publish.links([a, b])[-1] == (
-        f"compare.html#a={a['rundef']['fingerprint']}&b={'f' * 64}"
-    )
+    link = publish.links([a, b])[-1]
+    assert link.startswith(f"compare.html#s={quote_plus(a['cell']['scenario'])}&f.")
+    assert f"a.binary={a['rundef']['binary']}" in link
+    assert f"b.binary={'b' * 12}" in link
+    assert link.endswith(f"&c={a['cell']['key']}")
+    for field, value in a["cell"]["identity"].items():
+        if value is not None:
+            assert f"f.{field}={quote_plus(str(value))}" in link
+    # two rundefs that differ in neither binary nor host get the selection with no side picked
+    same = copy.deepcopy(a)
+    same["rundef"]["fingerprint"] = "e" * 64
+    assert "a.binary" not in publish.links([a, same])[-1]
 
 
 # ---------- the site ----------

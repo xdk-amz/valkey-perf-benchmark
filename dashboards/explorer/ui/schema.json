@@ -49,7 +49,8 @@
    "format": "the cell in words (its identity fields with values)",
    "hidden": "never in a table row",
    "pages": [
-    "Cells"
+    "Cells",
+    "Compare"
    ]
   },
   "Cell Links": {
@@ -71,21 +72,23 @@
    ]
   },
   "Cells Filter": {
-   "purpose": "One filter: a scenario, an identity field value, a binary, a host, or the words typed.",
+   "purpose": "One filter: a scenario, an identity field value, and on Cells a binary, a host or the words typed.",
    "fields": "cells[].scenario, cells[].identity.<field>, results[].binary, results[].host",
    "format": "a labelled select whose first choice is \"any\", each value with how many cells hold it (data-ui-of=\"<field>|scenario|binary|host|words\")",
    "hidden": "the identity-field filters appear once a scenario is picked",
    "pages": [
-    "Cells"
+    "Cells",
+    "Compare"
    ]
   },
   "Cells Filters": {
-   "purpose": "The row of filters that narrows the cells listed.",
+   "purpose": "The row of filters that narrows the cells the view works over.",
    "fields": "data/index.json cells[], results[]",
-   "format": "scenario, then one select per identity field the scenario declares, then binary, host and a find box",
+   "format": "scenario, then one select per identity field the scenario declares; on Cells a binary, a host and a find box follow",
    "hidden": "never on Cells",
    "pages": [
-    "Cells"
+    "Cells",
+    "Compare"
    ]
   },
   "Cells Table": {
@@ -214,6 +217,15 @@
     "Cell"
    ]
   },
+  "Compare Sides": {
+   "purpose": "What A and B are, in words, above the rows.",
+   "fields": "the address (a., b.)",
+   "format": "a definition list, each side its picked fields with values, \"any rundef\" when it picks nothing",
+   "hidden": "with Comparison Rows",
+   "pages": [
+    "Compare"
+   ]
+  },
   "Compare Title": {
    "purpose": "Names the cell the two results are of.",
    "fields": "cells[].label",
@@ -237,6 +249,24 @@
    "fields": "model.compare over the two results' reps",
    "format": "the metric, the outcome line, the change chart, the sides table with each side's reps and sessions, then each side's rep strip (data-ui-of=\"<metric>\")",
    "hidden": "a metric neither side measured has no panel",
+   "pages": [
+    "Compare"
+   ]
+  },
+  "Comparison Row Link": {
+   "purpose": "Opens one cell's comparison metric by metric, below the rows.",
+   "fields": "cells[].key",
+   "format": "the row's outcome in words (data-ui-of=\"<cell key>\")",
+   "hidden": "on a row that is not read",
+   "pages": [
+    "Compare"
+   ]
+  },
+  "Comparison Rows": {
+   "purpose": "The comparison itself: a row per cell the filters match, B against A in the tab's metric.",
+   "fields": "data/index.json cells[], data/<rundef>/result.json reps",
+   "format": "a table of the cell, each side's median, the change in per cent and the outcome; a cell a side does not name exactly one rundef of says so instead of a reading",
+   "hidden": "until a scenario and at least one side field are picked",
    "pages": [
     "Compare"
    ]
@@ -362,6 +392,7 @@
    "pages": [
     "Cells",
     "Result",
+    "Compare",
     "Over commits",
     "Overlay"
    ]
@@ -525,7 +556,6 @@
    "format": "a text box, the current choice in it",
    "hidden": "with its picker",
    "pages": [
-    "Compare",
     "Overlay"
    ]
   },
@@ -535,7 +565,6 @@
    "format": "a label and a type-to-filter list (data-ui-of=\"<level>\")",
    "hidden": "with its picker",
    "pages": [
-    "Compare",
     "Overlay"
    ]
   },
@@ -545,7 +574,6 @@
    "format": "a listbox, the chosen one marked",
    "hidden": "closed until the input is opened",
    "pages": [
-    "Compare",
     "Overlay"
    ]
   },
@@ -555,7 +583,6 @@
    "format": "the label and the hint (data-ui-of=\"<value>\")",
    "hidden": "with Picker List",
    "pages": [
-    "Compare",
     "Overlay"
    ]
   },
@@ -565,7 +592,6 @@
    "format": "\"No match\", or \"<n> more: type to narrow\"",
    "hidden": "empty when every choice is shown",
    "pages": [
-    "Compare",
     "Overlay"
    ]
   },
@@ -575,7 +601,6 @@
    "format": "a caret button",
    "hidden": "with its picker",
    "pages": [
-    "Compare",
     "Overlay"
    ]
   },
@@ -705,7 +730,6 @@
    "format": "two comboboxes (data-ui-of=\"A|B|Add\")",
    "hidden": "never on the pages that name it",
    "pages": [
-    "Compare",
     "Overlay"
    ]
   },
@@ -820,6 +844,24 @@
    "pages": [
     "Result",
     "Overlay"
+   ]
+  },
+  "Side Filter": {
+   "purpose": "One side field of a side: its binary, its host, or any leaf of a declared input.",
+   "fields": "results[].binary, results[].host, results[].inputs",
+   "format": "a labelled select whose first choice is \"any\", each value with how many rundefs hold it (data-ui-of=\"binary|host|<input path>\")",
+   "hidden": "with its Side Picker",
+   "pages": [
+    "Compare"
+   ]
+  },
+  "Side Picker": {
+   "purpose": "One side of the comparison: which rundef of each cell in view it is.",
+   "fields": "results[].binary, results[].host, results[].inputs",
+   "format": "a fieldset named A or B (data-ui-of=\"A|B\") holding one Side Filter per side field",
+   "hidden": "never on Compare",
+   "pages": [
+    "Compare"
    ]
   },
   "Time Chart": {

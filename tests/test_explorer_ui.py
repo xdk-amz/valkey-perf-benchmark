@@ -250,6 +250,23 @@ def states(docs):
     fp = {name: d["rundef"]["fingerprint"] for name, d in docs.items()}
     cell = {name: d["rundef"]["cell"] for name, d in docs.items()}
     tier, cont = quote("mixed-rw"), "continuous"
+    # the binary and host blobs by the name the fixture gives them, as the results name them
+    binary = {
+        "a": docs["tiering off"]["rundef"]["binary"],
+        "b": docs["later binary"]["rundef"]["binary"],
+    }
+    host = {
+        "a": docs["tiering off"]["rundef"]["host"],
+        "b": docs["other shape"]["rundef"]["host"],
+    }
+    # one cell, a side each: the second binary against the rundef that turned tiering on
+    pair = f"a.binary={binary['b']}&b.server_config.ext-storage-enabled=yes"
+    # two cells of one scenario, one read and one whose rundefs A names two of
+    many = (
+        f"a.load_generator={quote('valkey-benchmark 8.2.0')}"
+        f"&a.network_path={quote('network, separate hosts')}"
+        f"&b.load_generator={quote('valkey-benchmark 8.1.0')}"
+    )
     return [
         {"name": "cells", "page": "Cells", "url": "index.html#", "do": []},
         {
@@ -349,58 +366,67 @@ def states(docs):
             "do": [],
             "net404": True,
         },
+        # Compare takes a selection: the scenario, the identity filters and a side each. The pair below is the
+        # tiering-on rundef against the second binary of the same cell, each named by a side of its own.
         {
             "name": "compare",
             "page": "Compare",
-            "url": f"compare.html#a={fp['tiering off']}&b={fp['tiering on']}",
+            "url": f"compare.html#s={tier}&{pair}",
             "do": [],
         },
         {
-            "name": "compare-picker",
+            "name": "compare-opened",
             "page": "Compare",
-            "url": f"compare.html#a={fp['tiering off']}&b={fp['tiering on']}",
-            "do": ["picker"],
-        },
-        {
-            "name": "compare-no-match",
-            "page": "Compare",
-            "url": f"compare.html#a={fp['tiering off']}&b={fp['tiering on']}",
-            "do": ["nomatch"],
+            "url": f"compare.html#s={tier}&{pair}&c={cell['tiering off']}",
+            "do": [],
         },
         {
             "name": "compare-bar",
             "page": "Compare",
-            "url": f"compare.html#a={fp['tiering off']}&b={fp['tiering on']}&rel=40&abs=0",
+            "url": f"compare.html#s={tier}&{pair}&c={cell['tiering off']}&rel=40&abs=0",
             "do": [],
         },
         {
-            "name": "compare-commits",
+            "name": "compare-rows",
             "page": "Compare",
-            "url": f"compare.html#a={fp['tiering off']}&b={fp['later binary']}",
+            "url": f"compare.html#s={cont}&{many}&c={cell['io-threads 1']}",
             "do": [],
         },
         {
             "name": "compare-not-comparable",
             "page": "Compare",
-            "url": f"compare.html#a={fp['tiering off']}&b={fp['other shape']}",
+            "url": f"compare.html#s={tier}&a.host={host['b']}&b.binary={binary['b']}"
+            f"&c={cell['tiering off']}",
             "do": [],
         },
         {
-            "name": "compare-invalid",
+            "name": "compare-no-side",
             "page": "Compare",
-            "url": f"compare.html#a={fp['io-threads 1']}&b={fp['one rep']}",
+            "url": f"compare.html#s={tier}",
+            "do": [],
+        },
+        {
+            "name": "compare-no-cell",
+            "page": "Compare",
+            "url": f"compare.html#s={cont}&f.io_threads=99&b.binary={binary['b']}",
+            "do": [],
+        },
+        {
+            "name": "compare-empty",
+            "page": "Compare",
+            "url": "compare.html#",
             "do": [],
         },
         {
             "name": "compare-notice",
             "page": "Compare",
-            "url": f"compare.html#a=no-such-result&b={fp['tiering on']}",
+            "url": f"compare.html#s={tier}&{pair}&c=no-such-cell",
             "do": [],
         },
         {
             "name": "compare-load-error",
             "page": "Compare",
-            "url": f"compare.html#a={fp[GONE]}&b={fp['io-threads 1']}",
+            "url": f"compare.html#s={cont}&a.harness={'4' * 40}&b.harness={'3' * 40}",
             "do": [],
             "net404": True,
         },

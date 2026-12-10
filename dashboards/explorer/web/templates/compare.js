@@ -1,20 +1,37 @@
-/* Compare: two results of one cell, metric by metric. The medians rule (web/model.js compareResults), the bar
-   band, each side's reps and what differs between the two rundefs. Needs common.js, series.js and model.js.
-   URL: #a=<rundef fingerprint>&b=<rundef fingerprint>&m=<tab>&rel=<bar %>&abs=<bar absolute part> */
+/* Compare: one comparison over every cell a selection names. The cells are picked the way the Cells view picks
+   them -- a scenario, then one filter per identity field (common.js cellsMatching) -- and each side is a side
+   of a rundef: its binary, its host, or any leaf of a declared input (common.js sideFields). A row per cell in
+   the tab's metric, and an opened cell reads metric by metric: the medians rule (web/model.js compareResults),
+   the bar band, each side's reps and what differs between the two rundefs. Needs common.js, series.js, model.js.
+   URL: #s=<scenario>&f.<field>=<value>&a.<side field>=<value>&b.<side field>=<value>&c=<cell key>&m=<tab>
+        &rel=<bar %>&abs=<bar absolute part> */
 "use strict";
 
-let S = { a: null, b: null, m: "tps", bar: null };
+let S = { s: null, f: {}, a: {}, b: {}, c: null, m: "tps", bar: null };
 
+// rows read at once; past this the selection has to narrow first, since every row reads two result files
+const ROW_MAX = 500;
+
+// one side as the address holds it: a.<field>=<value>, b.<field>=<value>
+const sideFrom = (p, name) => {
+  const out = {};
+  for (const [k, v] of p) if (k.startsWith(`${name}.`) && v !== "") out[k.slice(name.length + 1)] = v;
+  return out;
+};
 function parseHash(hash) {
   const p = new URLSearchParams((hash || "").replace(/^#/, ""));
   const rel = parseFloat(p.get("rel")), abs = parseFloat(p.get("abs"));
-  return { a: p.get("a") || null, b: p.get("b") || null, m: parseTab(p),
-    bar: isNaN(rel) && isNaN(abs) ? null : [rel, abs] };
+  return { s: p.get("s") || null, f: parseFilters(p), a: sideFrom(p, "a"), b: sideFrom(p, "b"),
+    c: p.get("c") || null, m: parseTab(p), bar: isNaN(rel) && isNaN(abs) ? null : [rel, abs] };
 }
 function toHash(st) {
   const p = new URLSearchParams();
-  if (st.a) p.set("a", st.a);
-  if (st.b) p.set("b", st.b);
+  if (st.s) p.set("s", st.s);
+  writeFilters(p, st.f);
+  for (const name of ["a", "b"]) {
+    for (const k of Object.keys(st[name] || {}).sort()) p.set(`${name}.${k}`, String(st[name][k]));
+  }
+  if (st.c) p.set("c", st.c);
   if (st.m && st.m !== "tps") p.set("m", st.m);
   if (st.bar) { p.set("rel", String(st.bar[0])); p.set("abs", String(st.bar[1])); }
   return `#${p}`;
@@ -28,30 +45,57 @@ const barOf = (m) => {
   return [rel, abs, own[2]];
 };
 
-// ---------- the two sides ----------
-// A and B as the hash names them, else the first cell with two rundefs, else the first two results published.
-function sidesInView(st) {
-  const notes = [];
-  const have = (fp) => (fp && DATA.byFp.has(fp) ? fp : null);
-  let a = have(st.a), b = have(st.b);
-  if (st.a && !a) notes.push(`The link's A ${st.a} is not in the published data.`);
-  if (st.b && !b) notes.push(`The link's B ${st.b} is not in the published data.`);
-  if (!a) {
-    const pair = DATA.cells.map((c) => cellOf(c.key)).find((c) => c.results.length > 1);
-    a = pair ? pair.results[0].rundef : (DATA.results[0] || {}).rundef || null;
-    if (!b && pair) b = pair.results[1].rundef;
-  }
-  if (!b && a) {
-    const c = cellOf((DATA.byFp.get(a) || {}).cell);
-    const sib = c && c.results.find((r) => r.rundef !== a);
-    b = sib ? sib.rundef : null;
-  }
-  return { a, b, notes };
+// ---------- the selection ----------
+// A row per cell the selection names: the cell, the one result each side names, and what stops the row when a
+// side names none or several of that cell's rundefs. A filter may match many cells, so a selection is a whole
+// comparison and not one pair.
+function rowsInView(st) {
+  const picked = Object.keys(st.a).length || Object.keys(st.b).length;
+  const cells = cellsMatching(st.s, st.f).filter((c) => c.results.length);
+  const rows = cells.slice(0, ROW_MAX).map((c) => {
+    const as = sideResults(c, st.a), bs = sideResults(c, st.b);
+    const why = (name, rs) => (!rs.length ? `no rundef of this cell is ${name}'s`
+      : rs.length > 1 ? `${name} names ${rs.length} of this cell's rundefs` : null);
+    const stop = why("A", as) || why("B", bs)
+      || (as[0].rundef === bs[0].rundef ? "A and B are the same rundef" : null);
+    return { cell: c, a: stop ? null : as[0], b: stop ? null : bs[0], why: stop };
+  });
+  return { rows, cells: cells.length, over: Math.max(0, cells.length - ROW_MAX), picked };
 }
 // a result as the model compares it: its rundef, its host blob, its cell and its reps. The cell comes with it
 // because the interval's session floor is the cell's own operating point's.
 const side = (doc) => ({ rundef: doc.rundef, host: hostOf(doc.rundef.host) || {},
   cell: cellOf(doc.rundef.cell) || {}, reps: doc.reps });
+
+// ---------- the controls ----------
+// The cells: a scenario, then one select per identity field that scenario declares, the Cells view's own
+// controls over the Cells view's own selection.
+function filters(st) {
+  const box = document.getElementById("filters");
+  const fields = st.s ? identityFields(st.s) : [];
+  box.replaceChildren(
+    pickOne("Scenario", "scenario", st.s, scenarios().map((s) => [s, null]),
+      (v) => setState({ ...S, s: v, f: {}, a: {}, b: {}, c: null })),
+    ...fields.map((f) => pickOne(fieldTitle(f), f, st.f[f], fieldValues(st.s, f).map(([v, n]) => [v, `${n} cells`]),
+      (v) => { const next = { ...S.f }; if (v == null) delete next[f]; else next[f] = v; setState({ ...S, f: next, c: null }); })));
+}
+// One side: a select per side field the cells in view record, each with the values that field takes among
+// them. Picking nothing on a field leaves it open, so a side is as narrow as the reader makes it.
+function sidePickers(st, cells) {
+  const fields = sideFields(cells);
+  for (const name of ["a", "b"]) {
+    const box = document.getElementById(`pick-${name}`);
+    const cur = st[name];
+    box.replaceChildren(h("legend", {}, name.toUpperCase()),
+      ...fields.map((f) => pickOne(sideTitle(f), f, cur[f],
+        sideValues(cells, f).map(([v, n]) => [v, `${n} ${n === 1 ? "rundef" : "rundefs"}`, sideText(f, v)]),
+        (v) => {
+          const next = { ...S[name] };
+          if (v == null) delete next[f]; else next[f] = String(v);
+          setState({ ...S, [name]: next });
+        }, "Side Filter")));
+  }
+}
 
 // ---------- the delta scale ----------
 // 0.5% to full colour at 100%, so a fixed multiple of the change is a fixed step of colour over the whole range
@@ -223,25 +267,68 @@ function barControls() {
   absIn.onchange = read;
 }
 
-function draw(da, db, notes) {
-  const out = document.getElementById("out");
+// ---------- a row per cell ----------
+// one row's comparison, the rule straight from the model, over the two results the row's sides named
+const rowJudge = (row, m, docs) => judge(side(docs.get(row.a.rundef)), side(docs.get(row.b.rundef)), m);
+// the result files the rows that are read need, by fingerprint
+const rowDocs = (rows) => Promise.all([...new Set(rows.filter((r) => !r.why)
+  .flatMap((r) => [r.a.rundef, r.b.rundef]))].map((fp) => getResult(fp)))
+  .then((ds) => new Map(ds.map((d) => [d.rundef.fingerprint, d])));
+// One row: the cell, each side's median in the tab's metric, the change and the outcome. A row the sides do
+// not name one rundef each says so instead, and reads nothing.
+function cellRow(row, m, docs) {
+  const unit = munit(m);
+  const open = (cls, text) => h("a", { href: toHash({ ...S, c: row.cell.key }), target: "_self",
+    class: cls, "data-ui": "Comparison Row Link", "data-ui-of": row.cell.key }, text);
+  if (row.why) {
+    return h("tr", {}, h("th", { scope: "row" }, cellLink(row.cell, S.m)),
+      h("td", { colspan: 4, class: "nr" }, row.why));
+  }
+  const j = rowJudge(row, m, docs);
+  const sc = markShade(j, m);
+  return h("tr", { class: row.cell.key === S.c ? "open" : null },
+    h("th", { scope: "row" }, cellLink(row.cell, S.m)),
+    h("td", {}, j.a == null ? h("span", { class: "nr" }, "not measured") : exact(j.a, unit)),
+    h("td", {}, j.b == null ? h("span", { class: "nr" }, "not measured") : exact(j.b, unit)),
+    h("td", { class: "num" }, j.pct == null ? "" : pctText(j.pct)),
+    h("td", {}, h("span", { class: `sw sc ${sc.cls}`, style: sc.style || null }),
+      open("outcome", STATUS_TEXT[j.status])));
+}
+// the cells in view as one table, the tab's metric, A and B named once above it
+function rowsTable(rows, m, docs, sides) {
+  const read = rows.filter((r) => !r.why);
+  return h("section", { class: "block", "data-ui": "Comparison Rows" },
+    h("h2", {}, `${rows.length} ${rows.length === 1 ? "cell" : "cells"} in ${mlabel(m)}`),
+    read.length ? classCountsLine(read.map((r) => rowJudge(r, m, docs).status), { one: "cell", many: "cells" }) : null,
+    h("dl", { class: "kv", "data-ui": "Compare Sides" },
+      h("dt", {}, "A"), h("dd", {}, sides[0]), h("dt", {}, "B"), h("dd", {}, sides[1])),
+    h("div", { class: "scroll" }, h("table", { class: "wide rows" },
+      h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Cell"), h("th", { scope: "col" }, "A"),
+        h("th", { scope: "col" }, "B"), h("th", { scope: "col", class: "num" }, "Change"),
+        h("th", { scope: "col" }, "Outcome"))),
+      h("tbody", {}, rows.map((r) => cellRow(r, m, docs))))));
+}
+// a side in words: every field it picks, or "any rundef" when it picks nothing
+const sideWords = (st) => (Object.keys(st).length
+  ? Object.keys(st).sort().map((f) => `${sideTitle(f)} ${sideText(f, st[f])}`).join(" · ") : "any rundef");
+
+// ---------- one cell, metric by metric ----------
+// The opened cell: every metric either side measured, each with the outcome, the change against the bar and
+// each side's reps, then what the two rundefs differ in.
+function cellDetail(da, db) {
   const ea = DATA.byFp.get(da.rundef.fingerprint), eb = DATA.byFp.get(db.rundef.fingerprint);
   const c = cellOf(da.rundef.cell);
   const short = c ? rundefShort(c.results) : [];
-  const nameOf = (e) => resultLabel(e, c ? short[c.results.indexOf(c.results.find((r) => r.rundef === e.rundef))] : "");
-  const names = [nameOf(ea), nameOf(eb)];
+  const nameOf = (e) => resultLabel(e, c ? short[c.results.findIndex((r) => r.rundef === e.rundef)] : "");
   const ms = metricsOf(da, db, S.m);
   const ra = side(da), rb = side(db);
   const js = ms.map((m) => ({ m, j: judge(ra, rb, m) }));
-  document.getElementById("meta").textContent = `${dataLine()} · ${ms.length} ${ms.length === 1 ? "metric" : "metrics"} on both sides`;
-  out.replaceChildren(...[
-    noticeBlock(notes),
-    tabBar(S.m, (t) => setState({ ...S, m: t })),
+  return [
     h("section", { class: "block", "data-ui": "Compare Header" },
       h("h2", { "data-ui": "Compare Title" }, c ? c.label : da.rundef.cell),
       h("dl", { class: "kv" },
-        h("dt", {}, "A"), h("dd", {}, h("a", { href: resultHref(da.rundef.fingerprint, S.m), target: "_self" }, names[0])),
-        h("dt", {}, "B"), h("dd", {}, h("a", { href: resultHref(db.rundef.fingerprint, S.m), target: "_self" }, names[1]))),
+        h("dt", {}, "A"), h("dd", {}, h("a", { href: resultHref(da.rundef.fingerprint, S.m), target: "_self" }, nameOf(ea))),
+        h("dt", {}, "B"), h("dd", {}, h("a", { href: resultHref(db.rundef.fingerprint, S.m), target: "_self" }, nameOf(eb)))),
       h("nav", { class: "back", "data-ui": "Compare Links" },
         c ? h("a", { href: cellHref(c.key, S.m), target: "_self" }, "The cell") : null, c ? " · " : null,
         h("a", { href: overlayHref([da.rundef.fingerprint, db.rundef.fingerprint]), target: "_self" }, "Overlay their series"))),
@@ -263,32 +350,49 @@ function draw(da, db, notes) {
       ms.length ? h("div", { class: "panels" }, js.map(({ m, j }) => metricPanel(j, m, da, db)))
         : h("p", { class: "note", "data-ui": "Empty Note" }, "Neither result measured a metric the other did.")),
     rundefDiffBlock(ea, eb),
+  ];
+}
+
+function draw(view, docs) {
+  const out = document.getElementById("out");
+  const { rows, cells, over, picked } = view;
+  const m = tabMetric(S.m, DATA.results);
+  const read = rows.filter((r) => !r.why);
+  const notes = [];
+  if (over) notes.push(`${cells} cells match: the first ${ROW_MAX} are read. Narrow the filters to reach the rest.`);
+  if (S.c && !rows.some((r) => r.cell.key === S.c && !r.why)) notes.push(`The link's cell ${S.c} is not one the selection reads.`);
+  const opened = read.find((r) => r.cell.key === S.c);
+  document.getElementById("meta").textContent = `${dataLine()} · ${read.length} of ${cells} `
+    + `${cells === 1 ? "cell" : "cells"} read`;
+  out.replaceChildren(...[
+    noticeBlock(notes),
+    tabBar(S.m, (t) => setState({ ...S, m: t })),
+    h("p", { class: "note", "data-ui": "Method Note" },
+      "The comparison covers every cell the filters match, a row each, B against A in the tab's metric. A side is "
+      + "a side of a rundef: its binary, its host, or any declared input. A cell whose rundefs a side does not "
+      + "name exactly one of is listed and not read. An outcome opens that cell metric by metric."),
+    !S.s ? h("p", { class: "note", "data-ui": "Empty Note" }, "Pick a scenario, then narrow its cells.")
+      : !picked ? h("p", { class: "note", "data-ui": "Empty Note" },
+        `${cells} ${cells === 1 ? "cell" : "cells"} in view. Pick what each side is: a binary, a host, or any other side of a rundef.`)
+        : !rows.length ? h("p", { class: "note", "data-ui": "Empty Note" }, "No cell matches these filters.")
+          : rowsTable(rows, m, docs, [sideWords(S.a), sideWords(S.b)]),
+    ...(opened ? cellDetail(docs.get(opened.a.rundef), docs.get(opened.b.rundef)) : []),
   ].filter(Boolean));
   out.removeAttribute("aria-busy");
 }
 
-function pickers(a, b) {
-  if (!pickers.a) {
-    pickers.a = resultPicker(document.getElementById("pick-a"), "A", (fp) => setState({ ...S, a: fp }));
-    pickers.b = resultPicker(document.getElementById("pick-b"), "B", (fp) => setState({ ...S, b: fp }));
-  }
-  pickers.a.set(a);
-  pickers.b.set(b);
-}
-
 function render() {
   const out = document.getElementById("out");
-  const { a, b, notes } = sidesInView(S);
-  pickers(a, b);
+  const view = rowsInView(S);
+  filters(S);
+  sidePickers(S, cellsMatching(S.s, S.f).filter((c) => c.results.length));
   barControls();
-  if (!a || !b) {
-    document.getElementById("meta").textContent = dataLine();
-    out.replaceChildren(...[noticeBlock(notes),
-      h("p", { class: "note", "data-ui": "Empty Note" }, "Pick two results of one cell to compare.")].filter(Boolean));
+  if (!view.rows.some((r) => !r.why)) {
+    draw(view, new Map());
     return Promise.resolve();
   }
   out.setAttribute("aria-busy", "true");
-  return Promise.all([getResult(a), getResult(b)]).then(([da, db]) => draw(da, db, notes), (e) => {
+  return rowDocs(view.rows).then((docs) => draw(view, docs), (e) => {
     out.replaceChildren(loadError(e, () => render()));
     out.removeAttribute("aria-busy");
   });

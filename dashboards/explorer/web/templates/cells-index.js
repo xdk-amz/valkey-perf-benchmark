@@ -7,15 +7,13 @@ let S = { s: null, f: {}, binary: null, host: null, q: "", m: "tps" };
 
 function parseHash(hash) {
   const p = new URLSearchParams((hash || "").replace(/^#/, ""));
-  const f = {};
-  for (const [k, v] of p) if (k.startsWith("f.") && v !== "") f[k.slice(2)] = v;
-  return { s: p.get("s") || null, f, binary: p.get("binary") || null, host: p.get("host") || null,
+  return { s: p.get("s") || null, f: parseFilters(p), binary: p.get("binary") || null, host: p.get("host") || null,
     q: p.get("q") || "", m: parseTab(p) };
 }
 function toHash(st) {
   const p = new URLSearchParams();
   if (st.s) p.set("s", st.s);
-  for (const k of Object.keys(st.f).sort()) p.set(`f.${k}`, String(st.f[k]));
+  writeFilters(p, st.f);
   if (st.binary) p.set("binary", st.binary);
   if (st.host) p.set("host", st.host);
   if (st.q) p.set("q", st.q);
@@ -25,13 +23,12 @@ function toHash(st) {
 const setState = (next) => { S = next; location.hash = toHash(S); render(); };
 
 // ---------- the view ----------
-// The cells in view: the scenario, every identity field filter, the binary and host filters (a cell is in view
-// when one of its results used them) and the words typed, all of which narrow the same list.
+// The cells in view: the scenario and the identity field filters (common.js cellsMatching, the same selection
+// Compare makes), then the binary and host filters (a cell is in view when one of its results used them) and
+// the words typed, all of which narrow the same list.
 function cellsInView(st) {
   const words = (st.q || "").toLowerCase().split(/\s+/).filter(Boolean);
-  return DATA.cells.map((c) => cellOf(c.key)).filter((c) => {
-    if (st.s && c.scenario !== st.s) return false;
-    for (const [f, v] of Object.entries(st.f)) if (String((c.identity || {})[f]) !== String(v)) return false;
+  return cellsMatching(st.s, st.f).filter((c) => {
     const rs = c.results.filter((r) => (!st.binary || r.binary === st.binary) && (!st.host || r.host === st.host));
     if (!rs.length) return false;
     c.shown = rs;
@@ -41,25 +38,6 @@ function cellsInView(st) {
     }
     return true;
   });
-}
-// the values an identity field takes among the cells of a scenario, with how many cells each holds
-function fieldValues(scenario, field) {
-  const n = new Map();
-  for (const c of DATA.cells) {
-    if (scenario && c.scenario !== scenario) continue;
-    const v = (c.identity || {})[field];
-    if (v == null) continue;
-    n.set(v, (n.get(v) || 0) + 1);
-  }
-  return [...n].sort((a, b) => (typeof a[0] === "number" && typeof b[0] === "number" ? a[0] - b[0] : String(a[0]).localeCompare(String(b[0]), "en", { numeric: true })));
-}
-
-// one select: a label, the "any" choice and one option per value
-function pickOne(label, of, value, options, onpick) {
-  const sel = h("select", { onchange: (e) => onpick(e.target.value || null) },
-    h("option", { value: "" }, "any"),
-    options.map(([v, hint]) => h("option", { value: String(v), selected: String(v) === String(value ?? "") }, hint ? `${v} (${hint})` : String(v))));
-  return h("label", { class: "control", "data-ui": "Cells Filter", "data-ui-of": of }, h("span", {}, label), sel);
 }
 
 function filters(st) {

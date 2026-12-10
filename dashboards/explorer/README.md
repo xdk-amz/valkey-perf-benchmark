@@ -108,20 +108,27 @@ The selection is in the URL, so a page opens where a link says:
 | `index.html#s=<scenario>&f.<field>=<value>&binary=<key>&host=<key>&q=<text>&m=tps` | the Cells index, filtered by scenario, by any identity field, by binary or host, and by a search |
 | `cell.html#c=<cell key>&m=tps` | one cell: its identity, and its rundefs side by side with what differs between them |
 | `result.html#r=<rundef fingerprint>&m=tps&off=<series>&hide=<series>` | one result: the pooled median per metric with its reps behind it, and the reps' per-second series |
-| `compare.html#a=<rundef fingerprint>&b=<rundef fingerprint>&m=tps&rel=<%>&abs=<n>` | two results of one cell, metric by metric |
+| `compare.html#s=<scenario>&f.<field>=<value>&a.<side field>=<value>&b.<side field>=<value>&c=<cell key>&m=tps&rel=<%>&abs=<n>` | a comparison over every cell the filters match, a row each; the opened cell metric by metric |
 | `commits.html#c=<cell key>&m=tps` | one cell over the binaries' commit times, a line per rundef |
 | `overlay.html#r=<fingerprint>&r=<fingerprint>&off=&hide=` | several results' per-second series on one set of charts |
 
 `m` is `tps`, `p50`, `p99` or `mem`, and Compare also takes `rel` and `abs` for
 the bar.
 
-### A Compare side is a result
+### Compare takes a selection, and a side is a side of a rundef
 
-A side of Compare is one result: every rep of one rundef, pooled. A rundef is a
-cell, a binary and a host with the declared non-identity inputs, so two results
-of one cell differ in the binary, the host or a setting off the cell's identity
--- which is what makes tiering on against tiering off read like any other two
-results.
+Compare picks its cells the way the Cells index does: a scenario, then one
+filter per identity field that scenario declares, in any combination, and a
+filter may match many cells. The comparison then covers every cell matched, one
+row each, B against A in the tab's metric.
+
+Each side names which rundef of a cell it is, by the rundef's own sides: its
+binary (a commit and the build config), its host, or any leaf of a declared
+non-identity input. A side leaves open every field it does not pick, so a cell
+whose rundefs a side does not name exactly one of is listed and not read, with
+the reason in its row. A side's reading is still one result: every rep of one
+rundef, pooled -- which is what makes tiering on against tiering off read like
+any other two results.
 
 A comparison is **data, not a judgement**: no cell passes or fails here. A
 side's reading is every valid rep of its rundef, pooled, whenever and in

@@ -182,13 +182,28 @@ def publish(
 
 def links(results: List[Dict[str, Any]], site: str = "") -> List[str]:
     """Explorer links to the published results: each result's cell, and for two results of one cell the second
-    against the first in Compare."""
+    against the first in Compare.
+
+    Compare takes a selection, not two fingerprints: the scenario and the cell's identity as the filters, the
+    cell opened, and the binary or the host the two rundefs differ in as the two sides. Two rundefs that differ
+    in neither get the selection without sides, which the reader picks on the page.
+    """
     base = site.rstrip("/") + "/" if site else ""
     out = [
         f"{base}cell.html#{urlencode({'c': k})}"
         for k in dict.fromkeys(d["cell"]["key"] for d in results)
     ]
     if len(results) == 2 and results[0]["cell"]["key"] == results[1]["cell"]["key"]:
-        a, b = (d["rundef"]["fingerprint"] for d in results)
-        out.append(f"{base}compare.html#{urlencode({'a': a, 'b': b})}")
+        a, b = results
+        cell = a["cell"]
+        q = {"s": cell["scenario"]}
+        for field, value in sorted(cell["identity"].items()):
+            if value is not None:
+                q[f"f.{field}"] = value
+        for field in ("binary", "host"):
+            if a["rundef"][field] != b["rundef"][field]:
+                q[f"a.{field}"] = a["rundef"][field]
+                q[f"b.{field}"] = b["rundef"][field]
+        q["c"] = cell["key"]
+        out.append(f"{base}compare.html#{urlencode(q)}")
     return out

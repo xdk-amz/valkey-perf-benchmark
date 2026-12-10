@@ -1,4 +1,15 @@
-/* Compare template: one panel per metric (bar band, change diamond, each side's reps) */
+/* Compare template: the filter row, a row per cell in view, and one panel per metric of an opened cell (bar
+   band, change diamond, each side's reps) */
+.masthead { position: static; } /* the filters and the two sides can be tall: let them scroll away */
+.selectors#filters { flex-wrap: wrap; }
+.selectors.compare .pick > legend { align-self: start; }
+
+/* a row per cell: the cell, each side's median, the change and the outcome */
+table.rows th[scope=row] { max-width: 28rem; }
+table.rows td { font-variant-numeric: tabular-nums; }
+table.rows tr.open { background: var(--paper-2); }
+table.rows .sw.sc { margin-right: var(--s2); }
+
 :root { --cband: oklch(91% 0.004 260); --cband-edge: oklch(60% 0.01 260); --pairdot: oklch(55% 0.01 260); }
 @media (prefers-color-scheme: dark) { :root { --cband: oklch(30% 0.006 260); --cband-edge: oklch(55% 0.01 260);
   --pairdot: oklch(66% 0.01 260); } }

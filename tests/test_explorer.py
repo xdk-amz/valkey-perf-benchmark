@@ -9,6 +9,7 @@ reads: web/model.js, web/common.js, web/series.js and one template in node. The 
 tests/test_explorer_ui.py's, built from the shared core's own fixture.
 """
 
+import copy
 import json
 import os
 import re
@@ -19,7 +20,14 @@ from pathlib import Path
 import pytest
 
 from dashboards.explorer import cells, model, site, store
-from test_explorer_ui import GONE, documents, index_entry, series_for
+from test_explorer_ui import (
+    FIXTURE,
+    GONE,
+    build_result,
+    documents,
+    index_entry,
+    series_for,
+)
 
 HERE = Path(__file__).resolve().parent
 node = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
@@ -45,10 +53,13 @@ def harness(template, query, *files, env=None):
 # ---------- the six views, over the published layout ----------
 
 
-def published(tmp_path, change=None):
+def published(tmp_path, change=None, add=None):
     """The index and the result files as a page reads them, written plain. change(name, doc) may edit a doc
-    before it is written, which is how a state the fixture does not hold is made."""
+    before it is written, and add(docs, binaries, hosts) may put more results in, which is how a state the
+    fixture does not hold is made."""
     docs, binaries, hosts = documents()
+    if add:
+        add(docs, binaries, hosts)
     out = tmp_path / "pub"
     out.mkdir(parents=True, exist_ok=True)
     paths, entries, cells = [], [], {}
@@ -366,6 +377,205 @@ def test_the_class_counts_line_counts_every_class(tmp_path):
     assert got["counts"] == {"faster": 2, "slower": 0, "within": 1, "unclear": 1}
     assert got["line"] == "1 faster · 0 slower · 1 within bar · 0 unclear of 2 metrics"
     assert got["other"]["not comparable"] == 1 and "invalid" not in got["other"]
+
+
+# ---------- Compare's selection: a scenario, identity filters, and a side each ----------
+def over_two_binaries(tmp_path):
+    """The published layout with two more continuous cells, each read on both binaries, so one selection -- a
+    scenario and a binary a side -- compares several cells at once. Returns the binary and host keys too.
+    """
+    rows = {
+        r["name"]: r for r in json.loads(FIXTURE.read_text(encoding="utf-8"))["results"]
+    }
+    seen = {}
+
+    def add(docs, binaries, hosts):
+        seen["binaries"], seen["hosts"] = binaries, hosts
+        for clients, rate in ((100, 400_000), (300, 900_000)):
+            for binary, step in (("a", 0), ("b", 40_000)):
+                row = copy.deepcopy(rows["io-threads 1"])
+                row["binary"] = binary
+                row["sources"]["cell"]["clients"] = clients
+                for i, r in enumerate(row["reps"]):
+                    r["server_ops"] = rate + step + 1000 * i
+                    r["t"] = f"2026-12-04T1{i}:00:00+00:00"
+                docs[f"clients {clients} on {binary}"] = build_result(
+                    row, binaries, hosts
+                )
+
+    files, fp, cell, docs = published(tmp_path, add=add)
+    bkey = {k: model.binary_key(v) for k, v in seen["binaries"].items()}
+    hkey = {k: model.key(v) for k, v in seen["hosts"].items()}
+    return files, fp, cell, docs, bkey, hkey
+
+
+ROWS = (
+    "(async () => { const v = rowsInView(parseHash(%r)); const docs = await rowDocs(v.rows); "
+    "return [v.cells, v.picked > 0, v.rows.map((r) => r.why ? [r.cell.identity.clients, r.why] "
+    ": [r.cell.identity.clients, rowJudge(r, 'server_ops', docs).status, "
+    "Math.round(rowJudge(r, 'server_ops', docs).pct * 10) / 10])]; })()"
+)
+
+
+@node
+def test_compare_selects_cells_the_way_the_cells_view_does(tmp_path):
+    """One filter per identity field, any combination, and a filter may match many cells: the comparison
+    covers exactly the cells the filters match, a row each, and each side is a side of a rundef.
+    """
+    files, fp, cell, docs, bkey, hkey = over_two_binaries(tmp_path)
+    sides = f"a.binary={bkey['a']}&b.binary={bkey['b']}"
+    got = harness(
+        "compare",
+        {
+            "scenario": ROWS % f"#s=continuous&{sides}",
+            "field": ROWS % f"#s=continuous&f.clients=300&{sides}",
+            "no_match": ROWS % f"#s=continuous&f.clients=7&{sides}",
+            "keys": f'rowsInView(parseHash("#s=continuous&{sides}")).rows.map((r) => r.cell.key)',
+            "matching": 'cellsMatching("continuous", {}).map((c) => c.key)',
+        },
+        *files,
+    )
+    # every continuous cell is a row: the two read on both binaries, and the two whose rundefs a side names
+    # several of, which say so instead of reading
+    assert got["scenario"][:2] == [4, True]
+    assert sorted(got["scenario"][2]) == sorted(
+        [
+            [100, "faster", 10.0],
+            [300, "faster", 4.4],
+            [1600, "A names 3 of this cell's rundefs"],
+            [1600, "A names 2 of this cell's rundefs"],
+        ]
+    )
+    # a filter on one identity field narrows the same selection to the cells that hold its value
+    assert got["field"] == [1, True, [[300, "faster", 4.4]]]
+    assert got["no_match"][:2] == [0, True]
+    assert got["no_match"][2] == []
+    assert (
+        got["keys"] == got["matching"]
+    )  # the rows are the cells the selection names, in that order
+
+
+@node
+def test_compare_puts_the_whole_selection_in_the_address(tmp_path):
+    """The scenario, every filter, both sides and the opened cell round-trip through the address, so a
+    comparison is a link; a bare compare.html selects nothing and reads nothing."""
+    files, fp, cell, docs, bkey, hkey = over_two_binaries(tmp_path)
+    hash_ = (
+        f"#s=continuous&f.clients=300&f.io_threads=1&a.binary={bkey['a']}"
+        f"&a.network_path=network%2C+separate+hosts&b.binary={bkey['b']}&c={cell['io-threads 1']}"
+        "&m=p99&rel=3&abs=0"
+    )
+    got = harness(
+        "compare",
+        {
+            "trip": f"toHash(parseHash({hash_!r}))",
+            "read": f"JSON.stringify(parseHash({hash_!r}))",
+            "empty": 'JSON.stringify(parseHash("#"))',
+            "nothing": '(() => { const v = rowsInView(parseHash("#")); return [v.picked, v.rows.length]; })()',
+            "sides": f'(() => {{ const v = rowsInView(parseHash("#s=continuous")); return [v.cells, v.picked]; }})()',
+        },
+        *files,
+    )
+    assert got["trip"] == hash_
+    assert json.loads(got["read"]) == {
+        "s": "continuous",
+        "f": {"clients": "300", "io_threads": "1"},
+        "a": {"binary": bkey["a"], "network_path": "network, separate hosts"},
+        "b": {"binary": bkey["b"]},
+        "c": cell["io-threads 1"],
+        "m": "p99",
+        "bar": [3, 0],
+    }
+    assert json.loads(got["empty"]) == {
+        "s": None,
+        "f": {},
+        "a": {},
+        "b": {},
+        "c": None,
+        "m": "tps",
+        "bar": None,
+    }
+    # no scenario and no side: every cell is in view and none of them is read
+    assert got["nothing"] == [0, 5]
+    assert got["sides"] == [
+        4,
+        0,
+    ]  # a scenario with no side picked: the cells are in view, none read
+
+
+@node
+def test_each_side_lists_the_rundef_sides_once_each(tmp_path):
+    """A side is picked by the rundef's own sides -- its binary, its host, every leaf of a declared input --
+    and each field lists the values its results hold, once each, by the label the data gives them.
+    """
+    files, fp, cell, docs, bkey, hkey = over_two_binaries(tmp_path)
+    got = harness(
+        "compare",
+        {
+            "fields": 'sideFields(cellsMatching("continuous", {}))',
+            "binaries": '(() => { const vs = sideValues(cellsMatching("continuous", {}), "binary"); '
+            'return [vs.map(([v]) => v), vs.map(([v]) => sideText("binary", v))]; })()',
+            "hosts": 'sideValues(cellsMatching("continuous", {}), "host").map(([v]) => sideText("host", v))',
+            "titles": '["binary", "host", "load_generator"].map(sideTitle)',
+            "picked": '(() => { const c = cellsMatching("continuous", { clients: 100 })[0]; '
+            + 'return [c.results.length, sideResults(c, { binary: "%s" }).length]; })()'
+            % bkey["a"],
+            "mixed": 'sideFields(cellsMatching("mixed-rw", {})).filter((f) => f.startsWith("server_config"))',
+        },
+        *files,
+    )
+    assert got["fields"] == [
+        "binary",
+        "host",
+        "config",
+        "harness",
+        "load_generator",
+        "network_path",
+        "server_config",
+        "setup.cores",
+        "setup.pinning",
+    ]
+    assert got["binaries"][0] == [bkey["a"], bkey["b"]]
+    assert got["binaries"][1] == [
+        "unstable · 111111111",
+        "unstable · 222222222",
+    ]  # the labels are the index's own, one per binary, no two alike
+    assert len(set(got["binaries"][1])) == len(got["binaries"][1])
+    assert got["hosts"] == ["c8g.metal-24xl"]
+    assert got["titles"] == ["Binary", "Host", "load generator"]
+    assert got["picked"] == [2, 1]  # a side names one of the cell's two rundefs
+    # an input that is an object is read leaf by leaf, so one server setting is a side field of its own
+    assert got["mixed"] == [
+        "server_config.ext-storage-enabled",
+        "server_config.ext-storage-engine",
+        "server_config.maxmemory",
+    ]
+
+
+@node
+def test_a_pair_of_results_links_to_the_selection_that_names_them(tmp_path):
+    """Cell and Result link into Compare: the link is the selection that names that one cell and the sides the
+    two rundefs differ in, so it reads exactly that pair."""
+    files, fp, cell, docs, bkey, hkey = over_two_binaries(tmp_path)
+    got = harness(
+        "compare",
+        {
+            "href": f'compareHref({fp["tiering off"]!r}, {fp["later binary"]!r}, "tps")',
+            "reads": "(async () => { const u = compareHref(%r, %r, 'tps'); "
+            "const v = rowsInView(parseHash(u.slice(u.indexOf('#')))); const docs = await rowDocs(v.rows); "
+            "return [v.rows.length, v.rows.map((r) => r.why), "
+            "v.rows.map((r) => r.why ? null : rowJudge(r, 'server_ops', docs).status)]; })()"
+            % (fp["tiering off"], fp["later binary"]),
+        },
+        *files,
+    )
+    assert got["href"].startswith("compare.html#s=mixed-rw&f.clients=200&")
+    assert f"a.binary={bkey['a']}" in got["href"]
+    assert f"b.binary={bkey['b']}" in got["href"]
+    assert f"c={cell['tiering off']}" in got["href"]
+    assert got["reads"][0] == 1  # the cell's identity names one cell
+    assert got["reads"][1] == [None]  # and each side names one rundef of it
+    assert got["reads"][2] == ["faster"]
 
 
 @node

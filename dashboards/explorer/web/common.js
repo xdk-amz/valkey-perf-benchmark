@@ -398,12 +398,152 @@ function rundefShort(results) {
   return results.map((_, i) => rows.map((r) => `${r.title} ${r.values[i] === undefined ? "not recorded" : r.values[i]}`).join(", "));
 }
 
+// ---------- selecting cells ----------
+// Every view that works over many cells -- Cells and Compare -- narrows them the same way: a scenario, then
+// one filter per identity field that scenario declares, in any combination. A filter holds one value and may
+// match many cells. The filters are in the address as f.<field>=<value>, so a selection is a link.
+const FILTER_PREFIX = "f.";
+// the filters a query holds, {field: value}; a filter with no value is no filter
+function parseFilters(p) {
+  const f = {};
+  for (const [k, v] of p) if (k.startsWith(FILTER_PREFIX) && v !== "") f[k.slice(FILTER_PREFIX.length)] = v;
+  return f;
+}
+// the same filters back into a query, field by field in one order, so a link is stable
+function writeFilters(p, f) {
+  for (const k of Object.keys(f || {}).sort()) p.set(`${FILTER_PREFIX}${k}`, String(f[k]));
+}
+// The cells a scenario and a set of identity filters name, each with its results, in the index's own order. No
+// scenario means every scenario, and a field a cell does not record is matched by no value.
+function cellsMatching(scenario, filters) {
+  return DATA.cells.filter((c) => {
+    if (scenario && c.scenario !== scenario) return false;
+    for (const [f, v] of Object.entries(filters || {})) if (String((c.identity || {})[f]) !== String(v)) return false;
+    return true;
+  }).map((c) => cellOf(c.key));
+}
+// the values an identity field takes among the cells of a scenario, with how many cells each holds
+function fieldValues(scenario, field) {
+  const n = new Map();
+  for (const c of DATA.cells) {
+    if (scenario && c.scenario !== scenario) continue;
+    const v = (c.identity || {})[field];
+    if (v == null) continue;
+    n.set(v, (n.get(v) || 0) + 1);
+  }
+  return [...n].sort((a, b) => (typeof a[0] === "number" && typeof b[0] === "number" ? a[0] - b[0] : String(a[0]).localeCompare(String(b[0]), "en", { numeric: true })));
+}
+// One filter select: a label, the "any" choice and one option per value. An option is [value, hint, text]; a
+// value that is a key reads as its own text. onpick takes the value, or null for "any".
+function pickOne(label, of, value, options, onpick, ui = "Cells Filter") {
+  const sel = h("select", { onchange: (e) => onpick(e.target.value || null) },
+    h("option", { value: "" }, "any"),
+    options.map(([v, hint, text]) => h("option", { value: String(v), selected: String(v) === String(value ?? "") },
+      `${text === undefined ? v : text}${hint ? ` (${hint})` : ""}`)));
+  return h("label", { class: "control", "data-ui": ui, "data-ui-of": of }, h("span", {}, label), sel);
+}
+
+// ---------- the sides of a rundef ----------
+// A rundef is a cell, a binary, a host and the declared non-identity inputs, so what a comparison picks on
+// each side is one of those: the binary (a commit and the build config), the host, or any leaf of an input the
+// data records. An input is read leaf by leaf, so one key of a server config is a field of its own.
+const SIDE_BINARY = "binary";
+const SIDE_HOST = "host";
+// every side field the results of these cells record, the binary and the host first
+function sideFields(cells) {
+  const paths = new Set();
+  for (const c of cells) {
+    for (const r of c.results) {
+      for (const f of (DATA.spec || {}).inputs || []) {
+        const v = (r.inputs || {})[f];
+        if (v && typeof v === "object" && Object.keys(v).length) for (const [p] of leaves(v, f)) paths.add(p);
+        else paths.add(f);
+      }
+    }
+  }
+  return [SIDE_BINARY, SIDE_HOST, ...[...paths].sort()];
+}
+// A side field a result records nothing in is picked by this value, so a rundef is named by what it does NOT
+// set as much as by what it does -- tiering off is the rundef with no ext-storage setting. No recorded value
+// reads like it, since every recorded one is a string of the data's own.
+const SIDE_NONE = "!none";
+// what one result holds in a side field, as the text a side filter matches; null when it records nothing there
+function sideValue(r, field) {
+  if (field === SIDE_BINARY) return r.binary;
+  if (field === SIDE_HOST) return r.host;
+  const v = atLeaf(r.inputs || {}, field);
+  return v === undefined || v === null ? null : typeof v === "string" ? v : canonical(v);
+}
+// a side field's value in words: the binary and the host read as their labels, anything else as itself
+const sideText = (field, value) => (value === SIDE_NONE ? "not recorded" : field === SIDE_BINARY ? binaryLabel(value)
+  : field === SIDE_HOST ? hostLabel(value) : String(value));
+// a side field's own name
+const sideTitle = (field) => (field === SIDE_BINARY ? "Binary" : field === SIDE_HOST ? "Host"
+  : field.split(".").map(fieldName).join(" "));
+// whether one result is on the side a field's picked value names
+const sideMatch = (r, field, value) => {
+  const got = sideValue(r, field);
+  return value === SIDE_NONE ? got == null : got != null && String(got) === String(value);
+};
+// The values a side field takes among the results of these cells, with how many results hold each, "not
+// recorded" among them when some of them record nothing there.
+function sideValues(cells, field) {
+  const n = new Map();
+  for (const c of cells) {
+    for (const r of c.results) {
+      const v = sideValue(r, field);
+      n.set(v == null ? SIDE_NONE : v, (n.get(v == null ? SIDE_NONE : v) || 0) + 1);
+    }
+  }
+  return [...n].sort((a, b) => sideText(field, a[0]).localeCompare(sideText(field, b[0]), "en", { numeric: true }));
+}
+// the results of one cell a side names: every field the side picks must match
+const sideResults = (cell, side) =>
+  cell.results.filter((r) => Object.entries(side || {}).every(([f, v]) => sideMatch(r, f, v)));
+// the side fields two results of one cell do not agree on
+const sidesApart = (ra, rb) => sideFields([{ results: [ra, rb] }])
+  .filter((f) => String(sideValue(ra, f)) !== String(sideValue(rb, f)));
+// The smallest side that names one result among its cell's results: the fields it differs from the other
+// result in, then any further field that rules a still-matched rundef out. A rundef whose inputs are another's
+// without its extras is told apart by the field it does not record, which is what SIDE_NONE is for.
+function sideFor(cell, r, other) {
+  const side = {};
+  const put = (f) => { const v = sideValue(r, f); side[f] = v == null ? SIDE_NONE : String(v); };
+  for (const f of sidesApart(r, other)) put(f);
+  for (const f of sideFields([cell])) {
+    const n = sideResults(cell, side).length;
+    if (n <= 1) break;
+    if (f in side) continue;
+    put(f);
+    if (sideResults(cell, side).length === n) delete side[f];
+  }
+  return side;
+}
+
 // ---------- links ----------
 const q = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v != null && v !== "")).toString();
 const cellsHref = (p) => `index.html#${q(p || {})}`;
 const cellHref = (key, m) => `cell.html#${q({ c: key, m })}`;
 const resultHref = (fp, m) => `result.html#${q({ r: fp, m })}`;
-const compareHref = (a, b, m) => `compare.html#${q({ a, b, m })}`;
+// Compare over the one cell two results share: the scenario and the cell's identity as the filters, the fields
+// the two rundefs differ in as the sides, and that cell opened.
+function compareHref(a, b, m) {
+  const ra = DATA.byFp.get(a), rb = DATA.byFp.get(b);
+  const c = ra ? cellOf(ra.cell) : null;
+  if (!ra || !rb || !c) return `compare.html#${q({ m })}`;
+  const ident = {};
+  for (const f of identityFields(c.scenario)) if ((c.identity || {})[f] != null) ident[f] = c.identity[f];
+  const p = new URLSearchParams();
+  p.set("s", c.scenario);
+  writeFilters(p, ident);
+  for (const [name, r, other] of [["a", ra, rb], ["b", rb, ra]]) {
+    const picked = sideFor(c, r, other);
+    for (const f of Object.keys(picked).sort()) p.set(`${name}.${f}`, picked[f]);
+  }
+  p.set("c", c.key);
+  if (m) p.set("m", m);
+  return `compare.html#${p}`;
+}
 const commitsHref = (key, m) => `commits.html#${q({ c: key, m })}`;
 const overlayHref = (fps) => `overlay.html#${new URLSearchParams(fps.map((f) => ["r", f]))}`;
 const noticeBlock = (notes) => (notes.length ? h("div", { class: "notice", role: "status", "data-ui": "Notice Block" }, notes.map((n) => h("p", {}, n))) : null);

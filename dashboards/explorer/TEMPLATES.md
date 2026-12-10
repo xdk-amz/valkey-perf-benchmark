@@ -13,7 +13,7 @@ another rundef of it, and nothing splits a result.
 | Cells | `web/index.html`, `web/templates/cells-index.js` | the scenario, any identity field value, a binary, a host, words to find, the metric tab (`#s=`, `#f.<field>=`, `#binary=`, `#host=`, `#q=`, `#m=`) | One table per scenario: a row per cell, a column per identity field that scenario declares, how many rundefs the cell has, and each rundef's median in the metric shown, each median a link to that result. The cell's own words open the Cell view. |
 | Cell | `web/cell.html`, `web/templates/cell.js` | the cell key and the metric tab (`#c=`, `#m=`) | The cell's identity field by field, then its rundefs side by side: a column per rundef (its binary, its host, the settings that tell it apart, and a box that picks it), the reading with its rep spread, how many reps, and then a group of rows per difference -- Binary, Host, Setting -- each row one field the rundefs do not agree on. Two picked rundefs open Compare; two or more open Overlay. |
 | Result | `web/result.html`, `web/templates/result.js` | the rundef fingerprint, the metric tab, the series not drawn and the reps not drawn (`#r=`, `#m=`, `#off=`, `#hide=`) | One result: its cell, its rundef and the keys of its binary, host and inputs, then a panel per metric with the pooled median and every rep drawn as the spread behind it, every rep with its time and the data set it came in, the reps' per-second series, and the one command that makes it again. |
-| Compare | `web/compare.html`, `web/templates/compare.js` | A and B by fingerprint, the metric tab and the bar (`#a=`, `#b=`, `#m=`, `#rel=`, `#abs=`) | Two results of one cell, metric by metric: the outcome, the change against the bar band, each side's median with its reps, and what the two rundefs differ in. The tab's metric comes first. |
+| Compare | `web/compare.html`, `web/templates/compare.js` | the scenario, any identity field value, each side's own fields, the cell opened, the metric tab and the bar (`#s=`, `#f.<field>=`, `#a.<side field>=`, `#b.<side field>=`, `#c=`, `#m=`, `#rel=`, `#abs=`) | One comparison over every cell the filters match: the cells are picked the way the Cells view picks them, each side is a side of a rundef (its binary, its host, or any leaf of a declared input), and the table is a row per cell with each side's median, the change and the outcome in the tab's metric. A row a side does not name exactly one rundef of says so instead. An outcome opens that cell metric by metric: the change against the bar band, each side's median with its reps, and what the two rundefs differ in. |
 | Over commits | `web/commits.html`, `web/templates/commits.js` | the cell key and the metric tab (`#c=`, `#m=`) | One cell's results on the binary's commit axis: a line per rundef (the same host and inputs, only the binary moving), a point per result with its min-to-max whisker, and each point opens that result. |
 | Overlay | `web/overlay.html`, `web/templates/overlay.js` | the results, the series not drawn and the results not drawn (`#r=` once per result, `#off=`, `#hide=`) | The per-second series of several results on one set of charts, a line per result, with a card per result naming its median throughput over the measured phase. |
 
@@ -22,7 +22,13 @@ from Compare. The three views a reader can open with no key in hand -- Cells, Co
 links on every page; the other three are reached by the links of the view above them.
 
 Keys are the only names in a link: a cell is its 12-hex cell key, a result its 64-hex rundef fingerprint. A link
-whose key is not in the published data opens the view's own default and says so in a notice.
+whose key is not in the published data opens the view's own default and says so in a notice. Compare's link
+names a selection instead of two results: the scenario, the identity filters and each side's fields, so one
+link is a comparison over as many cells as the filters match. `web/compare.html` with no selection opens on the
+scenario filter and nothing read.
+
+Cells and Compare narrow cells with the same code (`common.js` `cellsMatching`, `fieldValues`, `pickOne`), and
+the sides a comparison picks are the rundef's own (`common.js` `sideFields`, `sideValue`, `sideResults`).
 
 ## What a page reads
 
