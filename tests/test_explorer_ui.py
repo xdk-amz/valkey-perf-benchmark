@@ -546,8 +546,10 @@ def test_a_result_the_site_does_not_serve_replaces_the_view(report):
     assert [n for n in ("Result Readings", "Reps Table") if n in st["drawn"]] == []
 
 
-def test_no_page_says_run_single_run_session_or_sitting(report):
-    """No rendered page text holds run, single run, session or sitting: the model has none of them."""
+def test_no_page_says_run_single_run_or_sitting(report):
+    """No rendered page text holds run, single run or sitting: the model has none of them. `session` is not
+    on that list: a side's session units are what the interval is estimated over, so the pages print them.
+    """
     assert {s["state"]: s["banned"] for s in report["states"] if s.get("banned")} == {}
 
 

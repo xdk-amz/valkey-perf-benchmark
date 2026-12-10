@@ -503,6 +503,35 @@ function resultPicker(box, name, onpick) {
   } };
 }
 
+// ---------- how a set of comparisons read ----------
+// Every class a comparison can read as, in the order a summary lists them, then the two readings that are not
+// a class. MODEL_CLASSES is web/model.js's own list, which these must stay in step with.
+const CLASS_ORDER = ["faster", "slower", "within", "unclear"];
+const CLASS_OTHER = ["invalid", "not comparable"];
+const CLASS_LABEL = { faster: "faster", slower: "slower", within: "within bar", unclear: "unclear",
+  invalid: "invalid", "not comparable": "not comparable" };
+// how many comparisons read as each class, over the statuses of some comparisons. Every class is present,
+// zeros included, so a summary of two sets reads the same way; the two non-classes only when some comparison
+// is one.
+function classCounts(statuses) {
+  const out = {};
+  for (const c of CLASS_ORDER) out[c] = 0;
+  for (const s of statuses) out[s] = (out[s] || 0) + 1;
+  for (const c of CLASS_OTHER) if (!out[c]) delete out[c];
+  return out;
+}
+// those counts in words: "12 faster · 3 slower · 40 within bar · 7 unclear of 62 cells". `what` names what
+// was counted (cells, metrics); it says nothing about whether the set is good or bad.
+function classCountsText(statuses, what) {
+  const counts = classCounts(statuses);
+  const parts = Object.keys(counts).map((c) => `${counts[c]} ${CLASS_LABEL[c]}`);
+  const n = statuses.length;
+  return `${parts.join(" \u00b7 ")} of ${n} ${n === 1 ? what.one : what.many}`;
+}
+// that line as the element a view draws
+const classCountsLine = (statuses, what, attrs) =>
+  h("p", { class: "counts", "data-ui": "Class Counts", ...(attrs || {}) }, classCountsText(statuses, what));
+
 // ---------- reps and their spread ----------
 const CV_TEXT = "CV: coefficient of variation = std dev / mean \u00d7 100";
 // median, min, max, mean, standard deviation (population) and CV of some values

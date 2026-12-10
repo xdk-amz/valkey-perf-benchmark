@@ -39,13 +39,17 @@ cell, a rundef, a binary or a host is made of.
 ## The comparison
 
 `model.compareResults` is the rule, and Compare adds no reading of its own. Each side is the median of every
-valid rep of that rundef, pooled. The bar is the larger of its relative part and the two sides' rep spreads
-(B's capped at twice A's), and a change must also pass the absolute part: for a metric in ops/s that is
-min(5,000 ops/s, 1% of A). A change exactly on the bar is inside it. A whose own reps are over 5% apart is
-noisy and nothing else makes a comparison noisy; under 2 reps a side is invalid; two results of different cells,
-or measured on different host shapes (the server's and the client's instance type), are not comparable. The
-outcome words are worse, within bar, better, noisy, invalid and not comparable, and the colour of a change is
-its own size on a log ramp from 0.5% to full at 100%, on the side the metric's operator puts it.
+valid rep of that rundef, pooled, and its reps are grouped into session units by their data set. The bar is
+the larger of its relative part and the two sides' rep spreads (B's capped at twice A's), raised to the
+absolute part where that is wider: for a metric in ops/s that is min(5,000 ops/s, 1% of A). The bar is drawn
+as a band on the change scale and the 95% interval around the change as a whisker through the diamond: beyond
+the band on the better side is faster, beyond it on the worse side is slower, entirely inside it is within
+bar, and an interval crossing a band edge is unclear. Under 2 reps a side is invalid; two results of different
+cells, or measured on different host shapes (the server's and the client's instance type), are not comparable.
+The outcome words are slower, within bar, faster, unclear, invalid and not comparable, and the colour of a
+change is its own size on a log ramp from 0.5% to full at 100%, on the side the metric's operator puts it.
+Each panel also prints both sides' reps and session units, and the view's own line counts how many of its
+metrics read as each class.
 
 Two rundefs whose non-identity settings differ are comparable: that is what a cell with several rundefs is for,
 so tiering on against tiering off reads like any other two results. The bar's two parts stay editable on the

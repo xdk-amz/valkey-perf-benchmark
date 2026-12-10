@@ -30,7 +30,7 @@
   --sc-ink-up-1: #000000; --sc-ink-up-2: #000000; --sc-ink-up-3: #ffffff;
   --sc-ink-dn-1: #000000; --sc-ink-dn-2: #000000; --sc-ink-dn-3: #ffffff;
   --sc-ink-page: #1e1e1e;                   /* the scale's own ink, on the neutral */
-  --sc-noisy: #adb5bd;                     /* too spread out to read: striped, never on the ramp */
+  --sc-unclear: #adb5bd;                     /* the interval crosses a bar edge: striped, never on the ramp */
   --sc-void: #ffffff; --sc-void-edge: #ced4da;  /* not measured, or too few reps to judge: off the ramp */
   --font-sans: "Helvetica Neue", Helvetica, Arial, "Liberation Sans", sans-serif;
   --font-mono: "SF Mono", "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
@@ -60,7 +60,7 @@
     --sc-ink-up-1: #ffffff; --sc-ink-up-2: #000000; --sc-ink-up-3: #000000;
     --sc-ink-dn-1: #ffffff; --sc-ink-dn-2: #000000; --sc-ink-dn-3: #000000;
     --sc-ink-page: #e9ecef;
-    --sc-noisy: #6c757d;
+    --sc-unclear: #6c757d;
     --sc-void: #1f2126; --sc-void-edge: #495057;
   }
 }

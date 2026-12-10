@@ -13,10 +13,12 @@ rep      one execution of a rundef: its metric values and what it observed.
 result   every rep of one rundef, pooled: per metric the median, min, max, cv and the rep spread. Reps of one
          rundef are one result wherever they were measured, so no date, data set or file splits it.
 
-comparison  two results of one cell, metric by metric, by the medians rule (compare_values): each side's
-         median, the bar max(the bar's %, A's rep spread, B's capped at twice A's) and the change also past
-         the absolute part. A whose own reps are over 5% apart is noisy; under 2 reps a side is invalid; two
-         results on different host shapes, or of different cells, are not comparable.
+comparison  two results of one cell, metric by metric. Each side's median and the change between them come
+         from compare_values, the bar max(the bar's %, A's rep spread, B's capped at twice A's) and the
+         absolute part from bar_band, and the 95% interval around the change from interval, which reads each
+         side as its session units. classify reads that interval against that bar and is the only thing that
+         says faster, slower, within or unclear. Under 2 reps a side is invalid; two results on different host
+         shapes, or of different cells, are not comparable.
 
 web/model.js holds the same functions for the pages, and tests/test_model.py checks the two agree hash for
 hash and value for value.
@@ -32,11 +34,18 @@ SPEC_PATH = Path(__file__).resolve().parent / "model-fields.json"
 SPEC_SCHEMA = "vpb-model-fields/1"
 RESULT_SCHEMA = "vpb-result/2"
 KEY_HEX = 12
-# A's own reps more than this far apart and there is no change to read against them
-NOISY_PCT = 5
 # the absolute part of a throughput bar: the lower of ABS_OPS ops/s and this share of A
 ABS_REL = 0.01
 ABS_OPS = 5000
+# every class a comparison can read as. There is no fifth and no alias: a comparison whose interval crosses a
+# bar edge is `unclear`.
+CLASSES = ("faster", "slower", "within", "unclear")
+# the rep field the session units are grouped by, the one place the grouping is named
+SESSION_FIELD = "data_set"
+CI_LEVEL = 0.95
+CI_NU0 = 3
+# what interval() raises until its method is ported
+CI_NOT_PORTED = "CI method not ported yet"
 # the value of an identity field nothing the run recorded determines (derive.py). It is a value like any
 # other, so those reps are a cell of their own and never silently join a cell that knows what it ran.
 UNRECORDED = "unrecorded"
@@ -353,10 +362,11 @@ def compare_values(
     abs_part: float = 5000,
     abs_kind: str = "ops",
 ) -> Dict[str, Any]:
-    """The medians rule over two sides' pooled rep values, in no metric direction yet.
+    """Two sides' pooled rep values: each median, the change between them and the bar to read it against.
 
-    class: `missing` under 2 reps a side, `noisy` when A's own reps are over NOISY_PCT apart, else `faster`,
-    `slower` or `tie` -- faster meaning B's median rose, whatever the metric makes of that.
+    `missing` under 2 reps a side. The bar is unchanged from the medians rule -- the relative part widened by
+    each side's rep spread, plus the absolute part -- and no class is decided here: that is `classify` over
+    `bar_band` and `interval`.
     """
     n = min(len(av), len(bv))
     if n < 2:
@@ -367,7 +377,7 @@ def compare_values(
     change = mb / ma - 1 if ma else 0.0
     diff = mb - ma
     gap = min(abs_part, ABS_REL * ma) if abs_kind == "ops" else abs_part
-    out = {
+    return {
         "change_pct": _round(change * 100, 4),
         "change": change,
         "diff": diff,
@@ -380,16 +390,82 @@ def compare_values(
         "a": ma,
         "b": mb,
     }
-    if _round(sa * 100, 9) > NOISY_PCT:
-        return {**out, "class": "noisy"}
-    over = abs(diff) > gap
-    c = _round(change, 12)  # exactly on the bar is inside it
-    return {
-        **out,
-        "class": (
-            "faster" if over and c > bar else "slower" if over and c < -bar else "tie"
-        ),
-    }
+
+
+def bar_band(c: Dict[str, Any]) -> Tuple[float, float]:
+    """One `compare_values` reading's bar as a band on the change scale, in per cent: (-b, +b).
+
+    The band is the whole bar: the relative part the medians rule already computed, raised to the absolute
+    part where that is the wider of the two, so a change inside the band is a change the bar does not read.
+    Nothing about the bar's own size changes here.
+    """
+    rel = c["bar"] * 100
+    abs_rel = 100 * c["gap"] / abs(c["a"]) if c.get("a") else 0.0
+    b = _round(max(rel, abs_rel), 12)
+    return (-b, b)
+
+
+def sessions(reps: List[Dict[str, Any]], metric: str) -> Dict[str, List[float]]:
+    """One side's values in one metric, grouped by the session unit each rep was measured in.
+
+    The CI the class reads needs between-session variance, so a side is its session units, not one pool.
+    SESSION_FIELD is the only place the grouping is named: a rep carries no pod or launch id of its own, and
+    `data_set` -- one published launch -- is the finest grouping a stored result has.
+    """
+    out: Dict[str, List[float]] = {}
+    for r in reps:
+        if valid(r) and r.get(metric) is not None:
+            out.setdefault(str(r.get(SESSION_FIELD) or ""), []).append(r[metric])
+    return out
+
+
+def interval(
+    a_sessions: Dict[str, List[float]],
+    b_sessions: Dict[str, List[float]],
+    floor_pct: Optional[float] = None,
+    op: Optional[str] = None,
+    level: float = CI_LEVEL,
+    nu0: int = CI_NU0,
+) -> Dict[str, Any]:
+    """The confidence interval of B's change against A, in per cent: {"lo", "hi", "delta_pct", "df"}.
+
+    a_sessions, b_sessions: one side's values grouped by session unit (`sessions`). floor_pct: the operating
+    point's session floor, in per cent; op names the operating point when the floor is to be looked up from
+    it. level: the confidence level. nu0: the prior weight of the floor, in session units.
+    """
+    # ---------------- PLACEHOLDER: the CI method is not ported yet ----------------
+    # The method -- the per-session model, the floors, the degrees of freedom and the level -- is settled in
+    # work/measurement-confidence/SPEC.md section 1 and its reference module. The port is its own step: it
+    # fills this body here and `modelInterval` in web/model.js alike, and checks both against the spec's own
+    # test vectors. Nothing here may stand in for it: no interval is better than a made-up one.
+    raise NotImplementedError(CI_NOT_PORTED)
+
+
+def classify(
+    lo: float, hi: float, bar_lo: float, bar_hi: float, operator: str = ">"
+) -> str:
+    """One comparison's class, from its interval against its bar: faster, slower, within or unclear.
+
+    lo, hi: the interval's ends around the change (`interval`). bar_lo, bar_hi: the bar as a band on that
+    same scale (`bar_band`). operator: the metric's own direction, from metrics.json -- ">" when a rise is the
+    better reading, "<" when a fall is.
+
+    faster   the interval lies entirely beyond the bar on the metric's better side
+    slower   entirely beyond it on the worse side
+    within   entirely inside the bar, its edges included
+    unclear  anything else, which is an interval that crosses a bar edge
+    """
+    if lo is None or hi is None:
+        raise ValueError("classify needs both ends of the interval")
+    if operator not in (">", "<"):
+        raise ValueError(f"classify: operator {operator!r} is not '>' or '<'")
+    if hi < lo:
+        lo, hi = hi, lo
+    above, below = lo > bar_hi, hi < bar_lo
+    if above or below:
+        better = above if operator == ">" else below
+        return "faster" if better else "slower"
+    return "within" if lo >= bar_lo and hi <= bar_hi else "unclear"
 
 
 def comparable(ra: Dict[str, Any], rb: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -423,11 +499,15 @@ def compare(
     bar: Tuple[float, float] = (2, 5000),
     unit: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """B against A in one metric: the medians rule, read in the metric's direction.
+    """B against A in one metric: the interval against the bar, read in the metric's direction.
 
     ra, rb: {"rundef", "host", "reps"} -- a result with the reps it pools. operator and unit come from
     metrics.json (B is better than A when B <operator> A). bar is (relative %, absolute part in the metric's
     own unit); a metric in ops/s takes min(the absolute part, 1% of A) instead, the lineage bar.
+
+    status: `faster`, `slower`, `within` or `unclear`, plus `invalid` and `not comparable`. While interval()
+    is a placeholder the status is `unclear` and `why` says the method is not ported, so a page shows the
+    change, the bar and the reps it has and claims no class it cannot compute.
     """
     no = comparable(ra, rb)
     if no:
@@ -455,31 +535,35 @@ def compare(
         abs_kind="ops" if ops else "unit",
     )
     how = f"medians of {len(av)} and {len(bv)} reps"
-    if c["class"] == "missing":
+    if c.get("class") == "missing":
         return {
             "status": "invalid",
             "why": f"too few reps to read: {len(av)} and {len(bv)} reps, the medians rule needs 2 a side",
             "how": how,
             "pct": None,
         }
+    sa, sb = sessions(ra["reps"], metric), sessions(rb["reps"], metric)
+    band = bar_band(c)
     read = {
         "a": c["a"],
         "b": c["b"],
         "na": len(av),
         "nb": len(bv),
+        "sessions_a": len(sa),
+        "sessions_b": len(sb),
         "pct": c["change"] * 100,
         "diff": c["diff"],
-        "how": f"{how}, A rep spread {c['spread_pct']}%, bar {c['bar_pct']}%",
+        "bar_lo": band[0],
+        "bar_hi": band[1],
+        "how": f"{how} over {len(sa)} and {len(sb)} sessions, bar {c['bar_pct']}%",
         "medians": c,
     }
-    if c["class"] == "noisy":
-        return {
-            **read,
-            "status": "noisy",
-            "why": f"noisy: A's reps are {c['spread_pct']}% apart (above {NOISY_PCT}%); "
-            f"B's are {c['b_spread_pct']}%",
-        }
-    up, down = c["class"] == "faster", c["class"] == "slower"
-    worse = down if operator == ">" else up
-    status = "within" if not (up or down) else "worse" if worse else "better"
-    return {**read, "status": status}
+    try:
+        iv = interval(sa, sb)
+    except NotImplementedError as e:
+        return {**read, "ci": None, "status": "unclear", "why": str(e)}
+    return {
+        **read,
+        "ci": iv,
+        "status": classify(iv["lo"], iv["hi"], band[0], band[1], operator),
+    }

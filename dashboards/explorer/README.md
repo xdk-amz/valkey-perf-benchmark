@@ -136,19 +136,34 @@ cell and were measured on the same host shape (the server's and the client's
 with what differs named: `not comparable: different host shape r7gd.4xlarge vs
 c8g.metal-24xl`, or the two cells.
 
-**One rule reads a comparison**, the medians rule, which is the lineage
-tooling's own, in `model.py` and `model.js` so Python and the pages read a cell
-alike: each side's median over its pooled reps, the bar `max(the bar's %, A's
-rep spread, B's capped at twice A's)` where a rep spread is
-`(max - min) / median`, and the change must also pass the absolute part
+**One rule reads a comparison**, in `model.py` and `model.js` so Python and the
+pages read a cell alike: each side's median over its pooled reps, the bar
+`max(the bar's %, A's rep spread, B's capped at twice A's)` where a rep spread
+is `(max - min) / median`, raised to the absolute part where that is wider
 (throughput: `min(5,000 ops/s, 1% of A)`, else the bar's own absolute part in
-the metric's unit). A change exactly on the bar is inside it. A comparison
-whose A side's own pooled reps are more than 5% apart is `Noisy`: too unsteady
-to read a change against, and that spread and nothing else makes one noisy.
+the metric's unit), and a 95% confidence interval around the change which reads
+each side as its session units. `bar_band` turns the bar into a band on the
+change scale, `interval` gives the interval, and `classify` is the only thing
+that names a class:
+
+| Class | The interval against the band |
+|---|---|
+| `faster` | entirely beyond the band on the metric's better side |
+| `slower` | entirely beyond it on the worse side |
+| `within` | entirely inside the band, its edges included |
+| `unclear` | anything else: it crosses a band edge |
+
 Two reps a side are enough; a side with fewer, or a metric measured on neither
-side, is `Invalid`. The words are `Better`, `Worse`, `Within bar`, `Noisy`,
-`Not comparable` and `Invalid`, and which way is better is the metric's own
+side, is `Invalid`. The words are `Faster`, `Slower`, `Within bar`, `Unclear`,
+`Not comparable` and `Invalid`, and which way is faster is the metric's own
 (`operator` in `metrics.json`).
+
+`interval` is a placeholder: its method is settled in
+`work/measurement-confidence/SPEC.md` and ported in its own step. Until then it
+raises `CI method not ported yet`, and a comparison reads as `Unclear` with
+that as its reason, so a page shows the change, the bar, the reps and the
+sessions it has and claims no class it cannot compute. A side's session units
+come from each rep's `data_set`, which is one published launch.
 
 Where the explorer and the lineage tooling still differ: a rep counts here when
 it did not fail and carries a value of the metric being read, where the tooling
@@ -156,8 +171,7 @@ counts a rep by its status and its throughput reading for every metric; a
 metric that is not throughput takes the explorer's absolute bar in the metric's
 unit, where the tooling has none unless a lineage gives it one; and the tooling
 splits a cell by the server boot it was measured in, which the published data
-does not record. The spread, the bar, which side's spread makes a comparison
-noisy and the 5% it is read against are the same in both.
+does not record. The spread and the bar are the same in both.
 
 ## Publishing
 

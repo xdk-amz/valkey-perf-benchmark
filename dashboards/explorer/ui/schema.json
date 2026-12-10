@@ -55,7 +55,7 @@
   "Cell Links": {
    "purpose": "Leaves the cell: all cells, or this cell over the commits.",
    "fields": "none",
-   "format": "the two links, \" · \" between them",
+   "format": "the two links, \" \u00b7 \" between them",
    "hidden": "never on Cell",
    "pages": [
     "Cell"
@@ -97,6 +97,15 @@
     "Cells"
    ]
   },
+  "Class Counts": {
+   "purpose": "How many of a set of comparisons read as each class.",
+   "fields": "model.compare status over the comparisons the view drew",
+   "format": "faster, slower, within bar and unclear with a count each, then of how many",
+   "hidden": "never where a view draws more than nothing",
+   "pages": [
+    "Compare"
+   ]
+  },
   "Commits Graph": {
    "purpose": "The metric by commit, a line per rundef and a point per result.",
    "fields": "results[].metrics, the binaries' times",
@@ -109,7 +118,7 @@
   "Commits Links": {
    "purpose": "Leaves the graph: the cell, or all cells.",
    "fields": "none",
-   "format": "the links, \" · \" between them",
+   "format": "the links, \" \u00b7 \" between them",
    "hidden": "never on Over commits",
    "pages": [
     "Over commits"
@@ -154,7 +163,7 @@
   "Compare Delta Scale": {
    "purpose": "The colour ramp every change is shaded on, and the changes it is read by.",
    "fields": "none",
-   "format": "the ramp with ±1, 2, 5, 10, 25, 50 and 100% named on it, and the rule under it",
+   "format": "the ramp with \u00b11, 2, 5, 10, 25, 50 and 100% named on it, and the rule under it",
    "hidden": "with Compare Legend",
    "pages": [
     "Compare"
@@ -181,7 +190,7 @@
   "Compare Links": {
    "purpose": "Leaves the comparison: the cell, or the two results' series overlaid.",
    "fields": "none",
-   "format": "the links, \" · \" between them",
+   "format": "the links, \" \u00b7 \" between them",
    "hidden": "two results of different cells name no cell",
    "pages": [
     "Compare"
@@ -216,8 +225,8 @@
   },
   "Comparison Outcome": {
    "purpose": "What the comparison counted as, and the numbers behind it.",
-   "fields": "model.compare status, pct, diff, how, why",
-   "format": "the shade, then Worse, Within bar, Better, Noisy, Invalid or Not comparable, then the change, the absolute part and the rule",
+   "fields": "model.compare status, pct, diff, ci, how, why",
+   "format": "the shade, then Slower, Within bar, Faster, Unclear, Invalid or Not comparable, then the change, the absolute part, the 95% interval and the rule",
    "hidden": "never in a panel",
    "pages": [
     "Compare"
@@ -226,7 +235,7 @@
   "Comparison Panel": {
    "purpose": "One metric: the outcome, the change against the bar, the two sides and their reps.",
    "fields": "model.compare over the two results' reps",
-   "format": "the metric, the outcome line, the change chart, the sides table, then each side's rep strip (data-ui-of=\"<metric>\")",
+   "format": "the metric, the outcome line, the change chart, the sides table with each side's reps and sessions, then each side's rep strip (data-ui-of=\"<metric>\")",
    "hidden": "a metric neither side measured has no panel",
    "pages": [
     "Compare"
@@ -262,7 +271,7 @@
   "Data Line": {
    "purpose": "How much published data the page loaded, so an empty or stale site is visible.",
    "fields": "data/index.json cells[], results[]",
-   "format": "\"1,151 cells · 2,643 results · 5 scenarios\", then what the page itself holds (\"· 12 in view\", \"· this result holds 3 reps\"); \"loading data\" until the index is in, \"0 results\" when it holds none",
+   "format": "\"1,151 cells \u00b7 2,643 results \u00b7 5 scenarios\", then what the page itself holds (\"\u00b7 12 in view\", \"\u00b7 this result holds 3 reps\"); \"loading data\" until the index is in, \"0 results\" when it holds none",
    "hidden": "never",
    "pages": [
     "Cells",
@@ -450,7 +459,7 @@
   "Nav": {
    "purpose": "Moves between the three views a reader can open with no key in hand.",
    "fields": "none",
-   "format": "Cells, Compare and Overlay, \" · \" between them; Cell, Result and Over commits are reached from them",
+   "format": "Cells, Compare and Overlay, \" \u00b7 \" between them; Cell, Result and Over commits are reached from them",
    "hidden": "an inlined page (one self-contained file) drops it",
    "pages": [
     "Cells",
@@ -582,7 +591,7 @@
   "Reading": {
    "purpose": "One metric's pooled median, how many reps it is over, and their spread.",
    "fields": "model.result over the result's reps",
-   "format": "the median, then \"median of n reps · CV x% · min to max\", then the rep strip (data-ui-of=\"<metric>\")",
+   "format": "the median, then \"median of n reps \u00b7 CV x% \u00b7 min to max\", then the rep strip (data-ui-of=\"<metric>\")",
    "hidden": "a metric no rep measured has no panel",
    "pages": [
     "Result"
@@ -591,7 +600,7 @@
   "Rep Strip": {
    "purpose": "Every rep drawn behind the median, which is the spread the reading sits on.",
    "fields": "the reps' own values",
-   "format": "a dot per rep, the median as a line, ±1 std dev as a band, the metric's scale under it",
+   "format": "a dot per rep, the median as a line, \u00b11 std dev as a band, the metric's scale under it",
    "hidden": "a metric with no rep value draws none",
    "pages": [
     "Result",
@@ -601,7 +610,7 @@
   "Rep Strip Caption": {
    "purpose": "What the marks on the strip mean.",
    "fields": "none",
-   "format": "\"● rep ○ invalid rep | median ▬ ±1 std dev · n reps pooled\"",
+   "format": "\"\u25cf rep \u25cb invalid rep | median \u25ac \u00b11 std dev \u00b7 n reps pooled\"",
    "hidden": "with Rep Strip",
    "pages": [
     "Result",
@@ -730,7 +739,7 @@
   "Result Subtitle": {
    "purpose": "Which rundef of that cell this is.",
    "fields": "results[].binary, .host, the differing settings",
-   "format": "binary · host · the settings that tell it from the cell's others",
+   "format": "binary \u00b7 host \u00b7 the settings that tell it from the cell's others",
    "hidden": "never on Result",
    "pages": [
     "Result"
@@ -826,7 +835,7 @@
   "Time Chart Readout": {
    "purpose": "Reads every line's value out at the second under the pointer or the arrow keys.",
    "fields": "the lines' own points",
-   "format": "\"<n> s: <label> <value> · ...\"",
+   "format": "\"<n> s: <label> <value> \u00b7 ...\"",
    "hidden": "with Time Chart",
    "pages": [
     "Result",

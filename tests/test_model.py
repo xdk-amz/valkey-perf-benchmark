@@ -230,28 +230,167 @@ def test_a_metric_only_some_reps_measured_is_summarized_over_those():
 # ---------- comparison ----------
 
 
+# ---------- the class: one function over an interval and a bar ----------
+# Each case is the interval's two ends, the bar as a band, the metric's operator and the class a reader works
+# out by hand from the four rules. Nothing here is computed by the model.
+CLASS_CASES = [
+    # entirely above the band
+    ("3.0 to 4.0 above a 2% band", 3.0, 4.0, -2.0, 2.0, ">", "faster"),
+    ("3.0 to 4.0 above a 2% band, lower is better", 3.0, 4.0, -2.0, 2.0, "<", "slower"),
+    # entirely below it
+    ("-4.0 to -2.5 below a 2% band", -4.0, -2.5, -2.0, 2.0, ">", "slower"),
+    (
+        "-4.0 to -2.5 below a 2% band, lower is better",
+        -4.0,
+        -2.5,
+        -2.0,
+        2.0,
+        "<",
+        "faster",
+    ),
+    # entirely inside it
+    ("-1.0 to 1.5 inside a 2% band", -1.0, 1.5, -2.0, 2.0, ">", "within"),
+    (
+        "-1.0 to 1.5 inside a 2% band, lower is better",
+        -1.0,
+        1.5,
+        -2.0,
+        2.0,
+        "<",
+        "within",
+    ),
+    ("the band's own edges are inside it", -2.0, 2.0, -2.0, 2.0, ">", "within"),
+    (
+        "the band's own edges are inside it either way",
+        -2.0,
+        2.0,
+        -2.0,
+        2.0,
+        "<",
+        "within",
+    ),
+    # crossing an edge
+    ("1.0 to 3.0 crosses the upper edge", 1.0, 3.0, -2.0, 2.0, ">", "unclear"),
+    (
+        "1.0 to 3.0 crosses the upper edge, lower is better",
+        1.0,
+        3.0,
+        -2.0,
+        2.0,
+        "<",
+        "unclear",
+    ),
+    ("-3.0 to 3.0 crosses both edges", -3.0, 3.0, -2.0, 2.0, ">", "unclear"),
+    ("-3.0 to 0.5 crosses the lower edge", -3.0, 0.5, -2.0, 2.0, "<", "unclear"),
+    # an end exactly on an edge is on the bar, which is inside it, so the interval crosses that edge
+    ("2.0 to 3.0 starts on the upper edge", 2.0, 3.0, -2.0, 2.0, ">", "unclear"),
+    ("-3.0 to -2.0 ends on the lower edge", -3.0, -2.0, -2.0, 2.0, ">", "unclear"),
+    # a band that is not symmetric, read the same way
+    ("3.5 to 4.0 above a -1 to 3 band", 3.5, 4.0, -1.0, 3.0, ">", "faster"),
+    ("0.0 to 3.0 inside a -1 to 3 band", 0.0, 3.0, -1.0, 3.0, ">", "within"),
+    ("-2.0 to -1.5 below a -1 to 3 band", -2.0, -1.5, -1.0, 3.0, ">", "slower"),
+    (
+        "-2.0 to -1.5 below a -1 to 3 band, lower is better",
+        -2.0,
+        -1.5,
+        -1.0,
+        3.0,
+        "<",
+        "faster",
+    ),
+    ("-1.5 to 0.0 crosses the -1 edge", -1.5, 0.0, -1.0, 3.0, ">", "unclear"),
+]
+
+
+@pytest.mark.parametrize("name,lo,hi,bar_lo,bar_hi,op,want", CLASS_CASES)
+def test_the_class_is_the_interval_against_the_bar(
+    name, lo, hi, bar_lo, bar_hi, op, want
+):
+    assert model.classify(lo, hi, bar_lo, bar_hi, op) == want, name
+
+
+def test_the_classes_are_the_only_four():
+    assert model.CLASSES == ("faster", "slower", "within", "unclear")
+    got = {
+        model.classify(lo, hi, b_lo, b_hi, op)
+        for _, lo, hi, b_lo, b_hi, op, _ in CLASS_CASES
+    }
+    assert got == set(model.CLASSES)
+
+
+def test_the_class_function_refuses_what_it_cannot_read():
+    with pytest.raises(ValueError):
+        model.classify(None, 1.0, -2.0, 2.0, ">")
+    with pytest.raises(ValueError):
+        model.classify(0.0, 1.0, -2.0, 2.0, "higher")
+
+
+@node
+@pytest.mark.parametrize("name,lo,hi,bar_lo,bar_hi,op,want", CLASS_CASES)
+def test_the_class_reads_the_same_in_js(name, lo, hi, bar_lo, bar_hi, op, want):
+    assert js("modelClassify", lo, hi, bar_lo, bar_hi, op) == want, name
+
+
+def test_the_interval_is_not_ported_yet():
+    """The CI method is settled in its own spec and ported in its own step: nothing stands in for it here."""
+    with pytest.raises(NotImplementedError) as e:
+        model.interval({"s1": [1.0, 2.0]}, {"s1": [1.0, 2.0]})
+    assert str(e.value) == model.CI_NOT_PORTED == "CI method not ported yet"
+
+
+@node
+def test_the_interval_is_not_ported_yet_in_js():
+    with pytest.raises(AssertionError) as e:
+        js("modelInterval", {"s1": [1.0, 2.0]}, {"s1": [1.0, 2.0]})
+    assert "CI method not ported yet" in str(e.value)
+
+
+def test_a_sides_reps_are_grouped_into_session_units_by_their_data_set():
+    reps = [
+        {"rep": 1, "ok": True, "server_ops": 100.0, "data_set": "one"},
+        {"rep": 2, "ok": True, "server_ops": 110.0, "data_set": "one"},
+        {"rep": 1, "ok": True, "server_ops": 120.0, "data_set": "two"},
+        {"rep": 2, "ok": False, "server_ops": 999.0, "data_set": "two"},
+        {"rep": 3, "ok": True, "server_ops": 130.0},
+    ]
+    assert model.SESSION_FIELD == "data_set"
+    assert model.sessions(reps, "server_ops") == {
+        "one": [100.0, 110.0],
+        "two": [120.0],
+        "": [130.0],
+    }
+    assert model.sessions(reps, "ops") == {}
+
+
+def test_the_bar_band_is_the_bar_the_medians_rule_computed():
+    """The band is the bar, not a new one: the relative part, or the absolute part where that is wider."""
+    av = [100000.0, 100000.0, 100000.0]
+    c = model.compare_values(av, av, rel_pct=2, abs_part=5000, abs_kind="ops")
+    # the relative part is 2%, the absolute part min(5,000, 1% of 100,000) = 1,000 ops/s, which is 1%
+    assert c["bar_pct"] == 2 and c["gap"] == 1000
+    assert model.bar_band(c) == (-2.0, 2.0)
+    # a side so small that the absolute part is the wider of the two: 1% of 10,000 is 100 ops/s, and the
+    # relative part the medians rule widened to A's own spread is 0.5%
+    bv = [10000.0, 10050.0, 10000.0]
+    c2 = model.compare_values(bv, bv, rel_pct=0.1, abs_part=5000, abs_kind="ops")
+    assert c2["gap"] == 100 and c2["bar_pct"] == 0.5
+    assert model.bar_band(c2) == (-1.0, 1.0)
+
+
 def test_the_medians_rule_matches_the_lineage_rule_on_its_own_cases():
-    """The one rule, on the inputs the lineage tooling's own rule was run over. A cell whose A side's reps are
-    over 5% apart is "noisy" here, where the tooling widens the bar by that spread and reads the cell; the
-    change and the bar are the same either way, so those cases are checked against them all the same.
+    """The change and the bar, on the inputs the lineage tooling's own rule was run over. The class is no
+    longer read off these numbers -- that is classify over an interval -- so only the numbers are checked.
     """
     cases = json.loads((FIX / "cross-cell-cases.json").read_text(encoding="utf-8"))[
         "cases"
     ]
-    was = {
-        "better": "faster",
-        "worse": "slower",
-        "within bar": "tie",
-        "invalid": "missing",
-    }
     for c in cases:
         got, want = model.compare_values(c["a"], c["b"], rel_pct=2), c["want"]
         assert got["pairs"] == want["reps"], c["name"]
         if want["outcome"] == "invalid":
             assert got["class"] == "missing", c["name"]
             continue
-        noisy = want["bar_pct"] > 5  # the bar took an A side over 5% apart
-        assert got["class"] == ("noisy" if noisy else was[want["outcome"]]), c["name"]
+        assert "class" not in got, c["name"]
         for mine, theirs in (
             ("change_pct", "delta_pct"),
             ("bar_pct", "bar_pct"),
@@ -264,21 +403,31 @@ def test_two_results_of_one_cell_compare_however_their_settings_differ():
     """Tiering on against tiering off: two rundefs of one cell, read like any other two results."""
     off, on = built("tiering off"), built("tiering on")
     j = model.compare(off, on, "server_ops", operator=">", bar=(2, 5000), unit="ops/s")
-    assert j["status"] == "worse"
     assert round(j["pct"], 1) == -30.0
     assert j["na"] == 3 and j["nb"] == 3
+    assert j["sessions_a"] == 1 and j["sessions_b"] == 1
+    # the class waits on the interval, and the comparison says so rather than reading one off the medians
+    assert j["status"] == "unclear" and j["why"] == model.CI_NOT_PORTED
+    assert j["ci"] is None
 
 
-def test_a_metric_the_other_way_round_reads_the_other_way_round():
+def test_a_comparison_reads_its_class_off_the_interval_and_the_metrics_direction(
+    monkeypatch,
+):
+    """With an interval to read, the class is classify's, in the metric's own direction. The stub stands in
+    for the method only here, in this test: shipped code calls the placeholder and gets no interval.
+    """
     off, on = built("tiering off"), built("tiering on")
-    j = model.compare(off, on, "p50_ms", operator="<", bar=(2, 0.01), unit="ms")
-    assert j["status"] == "worse"  # latency rose
-    assert (
-        model.compare(on, off, "p50_ms", operator="<", bar=(2, 0.01), unit="ms")[
-            "status"
-        ]
-        == "better"
-    )
+
+    def stub(a_sessions, b_sessions, **kw):
+        # a fall of 30%, far below any bar either metric takes
+        return {"lo": -32.0, "hi": -28.0, "delta_pct": -30.0, "df": 4.0}
+
+    monkeypatch.setattr(model, "interval", stub)
+    up = model.compare(off, on, "server_ops", operator=">", bar=(2, 5000), unit="ops/s")
+    assert up["status"] == "slower" and up["ci"]["lo"] == -32.0
+    down = model.compare(off, on, "p50_ms", operator="<", bar=(2, 0.01), unit="ms")
+    assert down["status"] == "faster"  # the same fall, in a metric a fall is better for
 
 
 def test_two_results_of_different_cells_are_not_comparable():
@@ -373,12 +522,14 @@ def test_js_reads_the_medians_rule_as_python_does():
     for c in cases:
         got = js("compareValues", c["a"], c["b"], {"relPct": 2})
         mine = model.compare_values(c["a"], c["b"], rel_pct=2)
-        assert got["class"] == mine["class"], c["name"]
+        assert got.get("class") == mine.get("class"), c["name"]
         for k in ("pairs",):
             assert got[k] == mine[k], (c["name"], k)
         for k in ("change_pct", "bar_pct", "gap", "spread_pct", "b_spread_pct"):
             if k in mine:
                 assert abs(got[k] - mine[k]) < 1e-9, (c["name"], k)
+        if "class" not in mine:
+            assert js("modelBarBand", got) == list(model.bar_band(mine)), c["name"]
 
 
 @node

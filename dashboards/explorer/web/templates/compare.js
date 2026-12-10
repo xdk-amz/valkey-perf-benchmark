@@ -66,11 +66,12 @@ function deltaShade(pct, worse) {
   if (pct == null || isNaN(pct)) return null; // no change to scale by
   return { dir: worse ? "worse" : "better", t: shadeT(Math.abs(pct)) };
 }
-// the scale class of one mark, and its --t. A noisy comparison and one with nothing to judge are off the ramp.
-const SC_OFF_RAMP = { noisy: "sc-noisy", invalid: "sc-void", "not comparable": "sc-void" };
+// the scale class of one mark, and its --t. An unclear comparison and one with nothing to read are off the
+// ramp: its interval crosses a bar edge, so the direction it points is not one the interval settles.
+const SC_OFF_RAMP = { unclear: "sc-unclear", invalid: "sc-void", "not comparable": "sc-void" };
 function markShade(j, m) {
   if (SC_OFF_RAMP[j.status]) return { cls: SC_OFF_RAMP[j.status] };
-  const worse = j.pct != null && m ? (higherBetter(m) ? j.pct < 0 : j.pct > 0) : j.status === "worse";
+  const worse = j.pct != null && m ? (higherBetter(m) ? j.pct < 0 : j.pct > 0) : j.status === "slower";
   const s = deltaShade(j.pct, worse);
   if (!s && j.status === "within") return { cls: "sc-mid" };
   return { cls: `sc-${worse ? "worse" : "better"}`, style: `--t: ${(s ? s.t : SCALE_UNKNOWN).toFixed(3)}` };
@@ -100,8 +101,11 @@ function scaleKey() {
 }
 
 // ---------- formatting ----------
-const STATUS_TEXT = { worse: "Worse", within: "Within bar", better: "Better", noisy: "Noisy",
+const STATUS_TEXT = { slower: "Slower", within: "Within bar", faster: "Faster", unclear: "Unclear",
   "not comparable": "Not comparable", invalid: "Invalid" };
+// the interval's ends as text, and the reps and sessions one side was read from
+const ciText = (j) => (j.ci ? `${pctText(j.ci.lo)} to ${pctText(j.ci.hi)}` : "no interval yet");
+const sideCount = (n, s) => `${n} ${n === 1 ? "rep" : "reps"} in ${s} ${s === 1 ? "session" : "sessions"}`;
 const pctText = (v) => `${v >= 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(1)}%`;
 const sign = (v) => (v >= 0 ? "+" : "\u2212");
 function nsText(v) {
@@ -129,17 +133,21 @@ function metricsOf(da, db, tab) {
 // one metric's comparison, the rule straight from the model
 const judge = (ra, rb, m) => compareResults(ra, rb, m, operatorOf(m), [barOf(m)[0], barOf(m)[1]], munit(m));
 
-// The change against the bar: a band of ±bar around no change, A at the band's middle and B's change as a
-// diamond shaded by its own size. The axis is the change in per cent, so the band is what "within bar" means.
+// The change against the bar: the bar as a band around no change, A at the band's middle, B's change as a
+// diamond shaded by its own size and the 95% interval around it as a whisker. The axis is the change in per
+// cent, so the band is the bar and where the whisker lies against its edges is the class.
 function changeChart(j, m) {
   const W = 620, L = 10, R = 10, H = 56, y = 24;
-  const bar = j.medians ? j.medians.bar_pct : barOf(m)[0];
-  const lim = Math.max(bar * 1.6, Math.abs(j.pct || 0) * 1.3, 1);
+  const barHi = j.bar_hi != null ? j.bar_hi : j.medians ? j.medians.bar_pct : barOf(m)[0];
+  const barLo = j.bar_lo != null ? j.bar_lo : -barHi;
+  const ends = j.ci ? [j.ci.lo, j.ci.hi] : [];
+  const lim = Math.max(barHi * 1.6, Math.abs(barLo) * 1.6, Math.abs(j.pct || 0) * 1.3,
+    ...ends.map((v) => Math.abs(v) * 1.15), 1);
   const x = (p) => L + ((p + lim) / (2 * lim)) * (W - L - R);
   const sc = markShade(j, m);
   const kids = [
-    svg("rect", { class: "cband", x: x(-bar), y: y - 10, width: Math.max(1, x(bar) - x(-bar)), height: 20 },
-      svg("title", {}, `bar ±${bar}%`)),
+    svg("rect", { class: "cband", x: x(barLo), y: y - 10, width: Math.max(1, x(barHi) - x(barLo)), height: 20 },
+      svg("title", {}, `bar ${+barLo.toFixed(2)}% to +${+barHi.toFixed(2)}%`)),
     svg("line", { class: "axis", x1: L, x2: W - R, y1: y + 14, y2: y + 14 }),
     svg("line", { class: "zero", x1: x(0), x2: x(0), y1: y - 14, y2: y + 14 }),
   ];
@@ -147,13 +155,20 @@ function changeChart(j, m) {
     kids.push(svg("line", { class: "axis", x1: x(t), x2: x(t), y1: y + 14, y2: y + 18 }));
     kids.push(svg("text", { class: "tick", x: x(t), y: y + 30, "text-anchor": "middle" }, `${+t.toFixed(2)}%`));
   }
+  if (j.ci) {
+    kids.push(svg("line", { class: `ci ${sc.cls}`, x1: x(j.ci.lo), x2: x(j.ci.hi), y1: y, y2: y },
+      svg("title", {}, `95% interval ${ciText(j)}`)));
+    for (const e of ends)
+      kids.push(svg("line", { class: `ci-cap ${sc.cls}`, x1: x(e), x2: x(e), y1: y - 6, y2: y + 6 }));
+  }
   if (j.pct != null) {
     kids.push(svg("path", { class: `med ${sc.cls}`, style: sc.style || null,
       d: `M ${x(j.pct)} ${y - 7} L ${x(j.pct) + 7} ${y} L ${x(j.pct)} ${y + 7} L ${x(j.pct) - 7} ${y} Z` },
     svg("title", {}, `${pctText(j.pct)} · ${STATUS_TEXT[j.status]}`)));
   }
   return svg("svg", { class: "dots", viewBox: `0 0 ${W} ${H}`, width: "100%", role: "img",
-    "aria-label": `B against A in ${mlabel(m)}: ${j.pct == null ? STATUS_TEXT[j.status] : pctText(j.pct)}` }, kids);
+    "aria-label": `B against A in ${mlabel(m)}: ${j.pct == null ? STATUS_TEXT[j.status] : pctText(j.pct)}`
+      + `, 95% interval ${ciText(j)}` }, kids);
 }
 
 // one panel per metric: the outcome, the two medians, the change against the bar, and each side's reps
@@ -168,16 +183,19 @@ function metricPanel(j, m, da, db) {
       h("span", { class: `sw sc ${sc.cls}`, style: sc.style || null }),
       h("b", {}, STATUS_TEXT[j.status]),
       hasChange ? ` · ${pctText(j.pct)} · ${absText(m, j.diff)}${unit === "ops/s" ? ` · ${nsText(nsPerCall(j))} per call` : ""}` : "",
+      hasChange ? ` · 95% interval ${ciText(j)}` : "",
       j.why ? ` · ${j.why}` : "",
       hasChange ? ` · ${j.how}` : ""),
     hasChange ? changeChart(j, m) : null,
     h("div", { class: "scroll" }, h("table", { class: "sides" },
       h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Side"), h("th", { scope: "col" }, "Median"),
-        h("th", { scope: "col", class: "num" }, "Reps"), h("th", { scope: "col" }, "Spread"))),
-      h("tbody", {}, [["A", va], ["B", vb]].map(([n, v]) => h("tr", {},
+        h("th", { scope: "col", class: "num" }, "Reps"), h("th", { scope: "col", class: "num" }, "Sessions"),
+        h("th", { scope: "col" }, "Spread"))),
+      h("tbody", {}, [["A", va, j.sessions_a], ["B", vb, j.sessions_b]].map(([n, v, ns]) => h("tr", {},
         h("th", { scope: "row" }, n),
         h("td", {}, v.value == null ? h("span", { class: "nr" }, "not measured") : exact(v.value, unit)),
         h("td", { class: "num" }, v.n),
+        h("td", { class: "num" }, ns == null ? "" : ns),
         h("td", {}, v.spread && v.n ? `${exact(v.spread.min, unit)} to ${exact(v.spread.max, unit)}` : "")))))),
     strip(va), strip(vb));
 }
@@ -226,14 +244,17 @@ function draw(da, db, notes) {
         c ? h("a", { href: cellHref(c.key, S.m), target: "_self" }, "The cell") : null, c ? " · " : null,
         h("a", { href: overlayHref([da.rundef.fingerprint, db.rundef.fingerprint]), target: "_self" }, "Overlay their series"))),
     h("section", { class: "block", "data-ui": "Compare Panels" },
+      classCountsLine(js.map(({ j }) => j.status), { one: "metric", many: "metrics" }),
       h("p", { class: "legend", "data-ui": "Compare Legend" }, scaleKey(),
         h("span", { class: "sw cband" }), `bar: the larger of ${barOf(ms[0] || "server_ops")[0]}% and each side's rep spread`,
         h("span", { class: "sw sdband" }), "\u00b11 std dev"),
       h("p", { class: "note", "data-ui": "Method Note" },
-        "Each side's reading is the median of every valid rep of that rundef, pooled. The bar is the larger of its "
-        + "relative part and the sides' rep spreads, and a change must also pass the absolute part. A whose own reps "
-        + "are over 5% apart is noisy; under 2 reps a side is invalid; two results of different cells or on different "
-        + "host shapes are not comparable."),
+        "Each side's reading is the median of every valid rep of that rundef, pooled, and its reps are grouped into "
+        + "session units. The bar is the larger of its relative part and the sides' rep spreads, raised to its "
+        + "absolute part where that is wider, and it is drawn as the band. A comparison is faster or slower when its "
+        + "95% interval lies entirely beyond the band, within when the interval lies entirely inside it, and unclear "
+        + "when the interval crosses a band edge. Under 2 reps a side is invalid; two results of different cells or "
+        + "on different host shapes are not comparable."),
       ms.length ? h("div", { class: "panels" }, js.map(({ m, j }) => metricPanel(j, m, da, db)))
         : h("p", { class: "note", "data-ui": "Empty Note" }, "Neither result measured a metric the other did.")),
     rundefDiffBlock(ea, eb),

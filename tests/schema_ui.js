@@ -1,6 +1,7 @@
 /* The UI schema's conformance check: in every page and state, each element the page draws is one the schema
    names (dashboards/explorer/ui/schema.json), no visible text sits outside a named element, no visible text
-   holds a word the model does not have (run, single run, session, sitting), and nothing throws.
+   holds a word the model does not have (run, single run, sitting), and nothing throws. `session` is not one
+   of them: the interval the class reads is estimated per session unit, so the pages print a side's sessions.
 
    usage: node tests/schema_ui.js <base url> <shots dir> <states json> <schema json>
    The states file is [{name, page, url, do: [<action>], hash, net404}]; the actions are the ones NEXT below,
@@ -44,7 +45,7 @@ function conformance(names) {
     return !!e.getClientRects().length;
   };
   /* the words the model does not have: a page that still says one of them has a view or a term left over */
-  const BANNED = /\b(single\s+runs?|runs?|sessions?|sittings?)\b/i;
+  const BANNED = /\b(single\s+runs?|runs?|sittings?)\b/i;
   const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let t = w.nextNode(); t; t = w.nextNode()) {
     if (!/\S/.test(t.nodeValue)) continue;

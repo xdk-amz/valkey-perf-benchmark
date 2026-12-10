@@ -247,6 +247,10 @@ def test_compare_reads_two_results_of_one_cell_by_the_medians_rule(tmp_path):
             'const j = judge(side(a), side(b), "server_ops"); '
             "return [j.status, Math.round(j.pct * 10) / 10, j.na, j.nb, STATUS_TEXT[j.status]]; })()"
             % (fp["tiering off"], fp["tiering on"]),
+            "sides": "(async () => { const [a, b] = await Promise.all([getResult(%r), getResult(%r)]); "
+            'const j = judge(side(a), side(b), "server_ops"); '
+            "return [j.sessions_a, j.sessions_b, j.ci, j.why, j.bar_lo, j.bar_hi]; })()"
+            % (fp["tiering off"], fp["tiering on"]),
             "p50": "(async () => { const [a, b] = await Promise.all([getResult(%r), getResult(%r)]); "
             'return judge(side(a), side(b), "p50_ms").status; })()'
             % (fp["tiering off"], fp["tiering on"]),
@@ -261,10 +265,11 @@ def test_compare_reads_two_results_of_one_cell_by_the_medians_rule(tmp_path):
         },
         *files,
     )
-    assert got["tps"] == ["worse", -30.0, 3, 3, "Worse"]
-    assert (
-        got["p50"] == "worse"
-    )  # a lower latency is the better one, so a rise is worse too
+    # the change, the reps and the bar are read; the class waits on the interval, so it is unclear and says so
+    assert got["tps"] == ["unclear", -30.0, 3, 3, "Unclear"]
+    assert got["p50"] == "unclear"
+    assert got["sides"][:4] == [1, 1, None, "CI method not ported yet"]
+    assert got["sides"][4] == -got["sides"][5] and got["sides"][5] > 0
     assert got["same"] is True
     assert got["metrics"] == ["p50_ms", "server_ops"]
 
@@ -302,41 +307,60 @@ def test_compare_says_what_stops_a_comparison(tmp_path):
 
 
 @node
-def test_compare_reads_as_noisy_when_as_own_reps_are_far_apart(tmp_path):
-    """Nothing but A's own rep spread makes a comparison noisy, and the bar in the address is the bar it uses."""
+def test_compare_widens_its_band_with_the_bar_in_the_address(tmp_path):
+    """A side's own rep spread widens the bar, and the bar in the address is the bar the band is drawn from."""
     files, fp, cell, docs = published(tmp_path)
 
     def spread(name, doc):
         if name == "tiering off":
-            doc["reps"][0][
-                "server_ops"
-            ] = 1_200_000  # 21% apart, over the 5% the rule allows
+            doc["reps"][0]["server_ops"] = 1_200_000  # 21% apart
 
-    noisy, nfp, _, _ = published(tmp_path / "noisy", spread)
+    far, nfp, _, _ = published(tmp_path / "far", spread)
     got = harness(
         "compare",
         {
-            "noisy": "(async () => { const [a, b] = await Promise.all([getResult(%r), getResult(%r)]); "
-            'const j = judge(side(a), side(b), "server_ops"); return [j.status, j.why]; })()'
+            "band": "(async () => { const [a, b] = await Promise.all([getResult(%r), getResult(%r)]); "
+            'const j = judge(side(a), side(b), "server_ops"); '
+            "return [j.bar_lo, j.bar_hi, j.medians.spread_pct]; })()"
             % (nfp["tiering off"], nfp["tiering on"]),
         },
-        *noisy,
+        *far,
     )
-    assert got["noisy"][0] == "noisy"
-    assert "apart (above 5%)" in got["noisy"][1]
+    assert got["band"][2] > 5  # A's reps are far apart, which the bar takes
+    assert abs(got["band"][1] - got["band"][2]) < 1e-4
+    assert got["band"][0] == -got["band"][1]
     wide = harness(
         "compare",
         {
             "bar": '(() => { S = parseHash("#rel=40&abs=0"); return barOf("server_ops").slice(0, 2); })()',
             "inside": '(async () => { S = parseHash("#rel=40&abs=0"); '
             "const [a, b] = await Promise.all([getResult(%r), getResult(%r)]); "
-            'return judge(side(a), side(b), "server_ops").status; })()'
+            'const j = judge(side(a), side(b), "server_ops"); '
+            'return [j.bar_hi, modelClassify(j.pct, j.pct, j.bar_lo, j.bar_hi, ">")]; })()'
             % (fp["tiering off"], fp["tiering on"]),
         },
         *files,
     )
     assert wide["bar"] == [40, 0]
-    assert wide["inside"] == "within"  # a 30% fall is inside a 40% bar
+    assert wide["inside"] == [40, "within"]  # a 30% fall is inside a 40% band
+
+
+@node
+def test_the_class_counts_line_counts_every_class(tmp_path):
+    """The counts a view prints over a set of comparisons: every class, zeros included, and how many."""
+    files, fp, cell, docs = published(tmp_path)
+    got = harness(
+        "compare",
+        {
+            "counts": '(() => classCounts(["faster", "faster", "within", "unclear"]))()',
+            "line": '(() => classCountsText(["faster", "within"], { one: "metric", many: "metrics" }))()',
+            "other": '(() => classCounts(["faster", "not comparable"]))()',
+        },
+        *files,
+    )
+    assert got["counts"] == {"faster": 2, "slower": 0, "within": 1, "unclear": 1}
+    assert got["line"] == "1 faster · 0 slower · 1 within bar · 0 unclear of 2 metrics"
+    assert got["other"]["not comparable"] == 1 and "invalid" not in got["other"]
 
 
 @node
@@ -631,8 +655,14 @@ def test_a_metric_only_one_side_measured_reads_as_missing_in_every_view(tmp_path
 
 
 def test_no_page_holds_a_word_the_model_does_not_have():
-    """run, single run, session and sitting are gone from the pages: no view, term, link or URL parameter of
-    them is left in the HTML or in the template code."""
+    """run, single run and sitting are gone from the pages: no view, term, link or URL parameter of them is
+    left in the HTML or in the template code.
+
+    `session` is not on this list. It was, while nothing in the model was a session; the confidence interval
+    the class reads is estimated per session unit -- one launch of one build -- so a session is now a thing
+    the model has and a number the pages print per side. It still never groups a result: the reps of one
+    rundef are one result wherever they were measured.
+    """
     bad = {}
     for p in [
         *site.WEB.glob("*.html"),
@@ -642,7 +672,7 @@ def test_no_page_holds_a_word_the_model_does_not_have():
         hits = sorted(
             set(
                 re.findall(
-                    r"(?i)\b(single[ -]runs?|runs?|sessions?|sittings?)\b",
+                    r"(?i)\b(single[ -]runs?|runs?|sittings?)\b",
                     p.read_text(encoding="utf-8"),
                 )
             )

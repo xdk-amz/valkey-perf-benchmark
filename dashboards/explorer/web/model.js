@@ -7,17 +7,26 @@
 //         cell. Its key is 12 hex of the sha256 of its canonical JSON.
 // rundef  a cell, a binary, a host and the declared non-identity inputs; its fingerprint is 64 hex over those.
 // result  every rep of one rundef, pooled: per metric the median, min, max, cv and the rep spread.
-// comparison  two results of one cell by the medians rule (compareValues).
+// comparison  two results of one cell: the change and the bar from compareValues and modelBarBand, the 95%
+//         interval around the change from modelInterval, and the class from modelClassify, the only thing
+//         that says faster, slower, within or unclear.
 "use strict";
 
 const MODEL_SPEC_SCHEMA = "vpb-model-fields/1";
 const RESULT_SCHEMA = "vpb-result/2";
 const KEY_HEX = 12;
-// A's own reps more than this far apart and there is no change to read against them
-const NOISY_PCT = 5;
 // the absolute part of a throughput bar: the lower of ABS_OPS ops/s and this share of A
 const ABS_REL = 0.01;
 const ABS_OPS = 5000;
+// every class a comparison can read as. There is no fifth and no alias: a comparison whose interval crosses a
+// bar edge is "unclear".
+const MODEL_CLASSES = ["faster", "slower", "within", "unclear"];
+// the rep field the session units are grouped by, the one place the grouping is named
+const SESSION_FIELD = "data_set";
+const CI_LEVEL = 0.95;
+const CI_NU0 = 3;
+// what modelInterval throws until its method is ported
+const CI_NOT_PORTED = "CI method not ported yet";
 // reps carry these; everything else on a rep is a metric value
 const MODEL_REP_KEYS = new Set(["rep", "t", "ok", "why", "data_set", "series", "series_match"]);
 // shortcut: a float is hashed as its shortest decimal, which Python and JS spell alike only below 1e16; a
@@ -220,9 +229,10 @@ const modelValues = (reps, metric) =>
 
 // ---------- comparison ----------
 const modelRound = (x, d) => Math.round(x * 10 ** d) / 10 ** d;
-// The medians rule over two sides' pooled rep values, in no metric direction yet. class: "missing" under 2
-// reps a side, "noisy" when A's own reps are over NOISY_PCT apart, else "faster", "slower" or "tie" --
-// faster meaning B's median rose, whatever the metric makes of that.
+// Two sides' pooled rep values: each median, the change between them and the bar to read it against.
+// "missing" under 2 reps a side. The bar is unchanged from the medians rule -- the relative part widened by
+// each side's rep spread, plus the absolute part -- and no class is decided here: that is modelClassify over
+// modelBarBand and modelInterval.
 function compareValues(av, bv, { relPct = 2, absPart = 5000, absKind = "ops" } = {}) {
   const n = Math.min(av.length, bv.length);
   if (n < 2) return { class: "missing", pairs: n };
@@ -230,12 +240,61 @@ function compareValues(av, bv, { relPct = 2, absPart = 5000, absKind = "ops" } =
   const bar = modelRound(Math.max(relPct / 100, sa, Math.min(sb, 2 * sa)), 12);
   const change = ma ? mb / ma - 1 : 0, diff = mb - ma;
   const gap = absKind === "ops" ? Math.min(absPart, ABS_REL * ma) : absPart;
-  const out = { change_pct: modelRound(change * 100, 4), change, diff, bar_pct: modelRound(bar * 100, 4),
+  return { change_pct: modelRound(change * 100, 4), change, diff, bar_pct: modelRound(bar * 100, 4),
     bar, gap, spread_pct: modelRound(sa * 100, 4), b_spread_pct: modelRound(sb * 100, 4), pairs: n,
     a: ma, b: mb };
-  if (modelRound(sa * 100, 9) > NOISY_PCT) return { ...out, class: "noisy" };
-  const over = Math.abs(diff) > gap, c = modelRound(change, 12); // exactly on the bar is inside it
-  return { ...out, class: over && c > bar ? "faster" : over && c < -bar ? "slower" : "tie" };
+}
+// One compareValues reading's bar as a band on the change scale, in per cent: [-b, +b]. The band is the whole
+// bar: the relative part the medians rule already computed, raised to the absolute part where that is the
+// wider of the two, so a change inside the band is a change the bar does not read. The bar's own size does
+// not change here.
+function modelBarBand(c) {
+  const rel = c.bar * 100;
+  const absRel = c.a ? (100 * c.gap) / Math.abs(c.a) : 0;
+  const b = modelRound(Math.max(rel, absRel), 12);
+  return [-b, b];
+}
+// One side's values in one metric, grouped by the session unit each rep was measured in. The CI the class
+// reads needs between-session variance, so a side is its session units, not one pool. SESSION_FIELD is the
+// only place the grouping is named: a rep carries no pod or launch id of its own, and data_set -- one
+// published launch -- is the finest grouping a stored result has.
+function modelSessions(reps, metric) {
+  const out = new Map();
+  for (const r of reps)
+    if (modelValid(r) && r[metric] != null) {
+      const k = String(r[SESSION_FIELD] || "");
+      out.set(k, (out.get(k) || []).concat(r[metric]));
+    }
+  return out;
+}
+// The confidence interval of B's change against A, in per cent: {lo, hi, delta_pct, df}. aSessions, bSessions:
+// one side's values grouped by session unit (modelSessions). floorPct: the operating point's session floor, in
+// per cent; op names the operating point when the floor is to be looked up from it. level: the confidence
+// level. nu0: the prior weight of the floor, in session units.
+// eslint-disable-next-line no-unused-vars
+function modelInterval(aSessions, bSessions, { floorPct = null, op = null, level = CI_LEVEL, nu0 = CI_NU0 } = {}) {
+  // ---------------- PLACEHOLDER: the CI method is not ported yet ----------------
+  // The method -- the per-session model, the floors, the degrees of freedom and the level -- is settled in
+  // work/measurement-confidence/SPEC.md section 1 and its reference module. The port is its own step: it
+  // fills this body here and interval() in model.py alike, and checks both against the spec's own test
+  // vectors. Nothing here may stand in for it: no interval is better than a made-up one.
+  throw new Error(CI_NOT_PORTED);
+}
+// One comparison's class, from its interval against its bar: faster, slower, within or unclear. lo, hi: the
+// interval's ends around the change (modelInterval). barLo, barHi: the bar as a band on that same scale
+// (modelBarBand). operator: the metric's own direction, from metrics.json -- ">" when a rise is the better
+// reading, "<" when a fall is.
+//   faster   the interval lies entirely beyond the bar on the metric's better side
+//   slower   entirely beyond it on the worse side
+//   within   entirely inside the bar, its edges included
+//   unclear  anything else, which is an interval that crosses a bar edge
+function modelClassify(lo, hi, barLo, barHi, operator = ">") {
+  if (lo == null || hi == null) throw new Error("modelClassify needs both ends of the interval");
+  if (operator !== ">" && operator !== "<") throw new Error(`modelClassify: operator ${operator} is not > or <`);
+  if (hi < lo) [lo, hi] = [hi, lo];
+  const above = lo > barHi, below = hi < barLo;
+  if (above || below) return (operator === ">" ? above : below) ? "faster" : "slower";
+  return lo >= barLo && hi <= barHi ? "within" : "unclear";
 }
 // null when two results may be compared, else the first thing that stops it. Two results are comparable when
 // they are of the same cell and were measured on the same host shape. A non-identity input differing is what
@@ -249,10 +308,13 @@ function comparable(ra, rb) {
     return { field: "host shape", a: sa.join(" + "), b: sb.join(" + ") };
   return null;
 }
-// B against A in one metric: the medians rule, read in the metric's direction. ra, rb: {rundef, host, reps}
-// -- a result with the reps it pools. operator and unit come from metrics.json (B is better than A when B
-// <operator> A). bar is [relative %, absolute part in the metric's own unit]; a metric in ops/s takes
-// min(the absolute part, 1% of A) instead, the lineage bar.
+// B against A in one metric: the interval against the bar, read in the metric's direction. ra, rb: {rundef,
+// host, reps} -- a result with the reps it pools. operator and unit come from metrics.json (B is better than
+// A when B <operator> A). bar is [relative %, absolute part in the metric's own unit]; a metric in ops/s
+// takes min(the absolute part, 1% of A) instead, the lineage bar. status: faster, slower, within or unclear,
+// plus invalid and not comparable. While modelInterval is a placeholder the status is "unclear" and why says
+// the method is not ported, so a page shows the change, the bar and the reps it has and claims no class it
+// cannot compute.
 function compareResults(ra, rb, metric, operator = ">", bar = [2, 5000], unit = null) {
   const no = comparable(ra, rb);
   if (no)
@@ -271,12 +333,16 @@ function compareResults(ra, rb, metric, operator = ">", bar = [2, 5000], unit = 
   if (c.class === "missing")
     return { status: "invalid", pct: null, how,
       why: `too few reps to read: ${av.length} and ${bv.length} reps, the medians rule needs 2 a side` };
-  const read = { a: c.a, b: c.b, na: av.length, nb: bv.length, pct: c.change * 100, diff: c.diff,
-    how: `${how}, A rep spread ${c.spread_pct}%, bar ${c.bar_pct}%`, medians: c };
-  if (c.class === "noisy")
-    return { ...read, status: "noisy",
-      why: `noisy: A's reps are ${c.spread_pct}% apart (above ${NOISY_PCT}%); B's are ${c.b_spread_pct}%` };
-  const up = c.class === "faster", down = c.class === "slower";
-  const worse = operator === ">" ? down : up;
-  return { ...read, status: !(up || down) ? "within" : worse ? "worse" : "better" };
+  const sa = modelSessions(ra.reps, metric), sb = modelSessions(rb.reps, metric);
+  const band = modelBarBand(c);
+  const read = { a: c.a, b: c.b, na: av.length, nb: bv.length, sessions_a: sa.size, sessions_b: sb.size,
+    pct: c.change * 100, diff: c.diff, bar_lo: band[0], bar_hi: band[1],
+    how: `${how} over ${sa.size} and ${sb.size} sessions, bar ${c.bar_pct}%`, medians: c };
+  let iv;
+  try {
+    iv = modelInterval(sa, sb);
+  } catch (e) {
+    return { ...read, ci: null, status: "unclear", why: e.message };
+  }
+  return { ...read, ci: iv, status: modelClassify(iv.lo, iv.hi, band[0], band[1], operator) };
 }

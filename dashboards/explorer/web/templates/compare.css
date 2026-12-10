@@ -14,27 +14,35 @@ svg.dots .val { font-size: 10.5px; }
    the neutral mixed with its own side's full stop at --t in oklab. The stops are app.css's, written once for
    the whole site; this file only says which mark takes which. Every measured cell takes the shade of its own
    change, whatever Compare counted it as, so the colour says the size and the direction and the counts say the
-   outcome. A noisy cell and one with nothing to judge are flat and off the ramp. */
+   outcome. An unclear cell and one with nothing to read are flat and off the ramp. */
 .sw.sc { display: inline-block; width: 10px; height: 10px; margin-right: var(--s1); vertical-align: -1px; }
 .sc-mid { background: var(--sc-mid); }
 .sc-better { background: color-mix(in oklab, var(--sc-up-hi) calc(var(--t, 0.5) * 100%), var(--sc-mid)); }
 .sc-worse { background: color-mix(in oklab, var(--sc-dn-hi) calc(var(--t, 0.5) * 100%), var(--sc-mid)); }
-.sc-noisy { background: repeating-linear-gradient(135deg, var(--sc-noisy) 0 2px, var(--sc-mid) 2px 4px); }
+.sc-unclear { background: repeating-linear-gradient(135deg, var(--sc-unclear) 0 2px, var(--sc-mid) 2px 4px); }
 .sc-void { background: var(--sc-void); box-shadow: inset 0 0 0 1px var(--sc-void-edge); }
 svg.dots .med { stroke: var(--paper); stroke-width: 1; }
 svg.dots .med.sc-mid { fill: var(--sc-mid); }
 svg.dots .med.sc-better { fill: color-mix(in oklab, var(--sc-up-hi) calc(var(--t, 0.5) * 100%), var(--sc-mid)); }
 svg.dots .med.sc-worse { fill: color-mix(in oklab, var(--sc-dn-hi) calc(var(--t, 0.5) * 100%), var(--sc-mid)); }
-/* noisy takes the stripe pattern its own panel defines (fill attribute); nothing to judge takes the void stop */
-svg.dots .med.sc-noisy { stroke: var(--sc-void-edge); stroke-width: 1.2; }
+/* unclear takes the stripe pattern its own panel defines (fill attribute); nothing to read takes the void stop */
+svg.dots .med.sc-unclear { stroke: var(--sc-void-edge); stroke-width: 1.2; }
 svg.dots .med.sc-void { fill: var(--sc-void); stroke: var(--sc-void-edge); stroke-width: 1.2; }
+/* the 95% interval around the change: a whisker through the diamond, capped at each end. It takes the ink of
+   the class it produced, so an unclear interval reads as the off-ramp grey. */
+svg.dots .ci, svg.dots .ci-cap { stroke: var(--ink-2); stroke-width: 1.5; fill: none; }
+svg.dots .ci.sc-better, svg.dots .ci-cap.sc-better { stroke: var(--sc-up-hi); }
+svg.dots .ci.sc-worse, svg.dots .ci-cap.sc-worse { stroke: var(--sc-dn-hi); }
+svg.dots .ci.sc-unclear, svg.dots .ci-cap.sc-unclear { stroke: var(--sc-unclear); }
+/* the class counts over a set of comparisons */
+p.counts { margin: var(--s1) 0; color: var(--ink-2); }
 /* the change beside a row, and in the cell table: the full stop of the side it went, which reads on paper in
    either theme. The shade itself is the diamond's and the swatch's; text only takes the direction. */
 svg.dots .val.sc-better { fill: var(--sc-up-hi); font-weight: 600; }
 svg.dots .val.sc-worse { fill: var(--sc-dn-hi); font-weight: 600; }
 svg.dots .val.sc-mid { fill: var(--mute); }
-svg.dots .val.sc-noisy, svg.dots .val.sc-void { fill: var(--ink-2); font-style: italic; }
-td.v-noisy, td.v-invalid { color: var(--ink-2); font-style: italic; }
+svg.dots .val.sc-unclear, svg.dots .val.sc-void { fill: var(--ink-2); font-style: italic; }
+td.v-unclear, td.v-invalid { color: var(--ink-2); font-style: italic; }
 /* where color-mix is not supported the ramp cannot be mixed, so every shade falls back to its flat colour */
 @supports not (background: color-mix(in oklab, #000 50%, #fff)) {
   .sc-better { background: var(--better); } .sc-worse { background: var(--worse); }
