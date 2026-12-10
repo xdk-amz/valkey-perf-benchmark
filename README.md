@@ -1521,7 +1521,7 @@ reads stay off a measured CPU; it runs unpinned when the run pins neither side, 
 those ranges cover every CPU.
 
 The sampler reads the server through one persistent client per scenario, with the same TLS
-settings as the benchmark when `tls_mode` is on. Each read times out after 2 seconds.
+settings as the benchmark when `tls_mode` is on. Each read times out after 10 seconds.
 
 Rows from every scenario, run and config set are appended to
 `results/<commit>/timeseries.jsonl`, one JSON object per line. Each row holds the same

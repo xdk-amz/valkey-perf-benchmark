@@ -1261,6 +1261,9 @@ class ClientRunner:
                     warmup=scenario.get("warmup_inline", warmup_duration),
                     group_description=group_description,
                 )
+        finally:
+            # Covers a populate or warmup failure as well as the measured run.
+            self._restore_active_expiry()
 
         return None
 
