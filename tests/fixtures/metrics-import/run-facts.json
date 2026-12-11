@@ -1,0 +1,27 @@
+{
+ "harness": {
+  "repo": "valkey-io/valkey-perf-benchmark",
+  "sha": "aca36188713e199076782fdded3163655a041bc9"
+ },
+ "builds": {
+  "e0f56bca209b86899bb434ba7bdc18821fd050eb": {
+   "repo": "valkey-io/valkey",
+   "ref": "unstable",
+   "binary_sha256": "c3084d3c6169ab9aa1639c709083612c3944c333a0b6c8fcae762ac1b77c7066"
+  },
+  "89c8dfd6315e82eb913f4bb5b11dd4e858ec6410": {
+   "repo": "xdk-amz/valkey",
+   "ref": "set-member-ttl",
+   "binary_sha256": "2628eb2acb420da290551f843250448f72e9177cde5264fdbb7f6a7527d90aa5"
+  }
+ },
+ "server_host": {
+  "instance_type": "c8g.metal-24xl",
+  "arch": "aarch64"
+ },
+ "client_host": {
+  "instance_type": "c8g.metal-24xl"
+ },
+ "io_threads": 1,
+ "network_path": "network, separate hosts"
+}

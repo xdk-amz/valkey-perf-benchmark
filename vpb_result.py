@@ -17,6 +17,9 @@ the harness commit. A fact a host cannot report is null. No host identifier is r
 A server on a host the client cannot ssh to has its facts read there at setup, one entry per build in a
 server-facts file (``python vpb_result.py server-facts``), which benchmark.py takes with --server-facts.
 
+A benchmark.py run of a VPB without this module wrote only metrics.json; ``python vpb_result.py import-metrics``
+writes its results through the same writer, from what its rows recorded and a run facts file for the rest.
+
 Standard library only, so matrix_runner.py stays runnable on a bench host's Python 3.9.
 """
 
@@ -1018,10 +1021,12 @@ def read_result(
     reproduce: Optional[str],
     key_names: Optional[Dict[str, Any]] = None,
     sampling: Optional[Dict[str, Any]] = None,
+    harness_sha: Optional[str] = None,
 ) -> Dict[str, Any]:
     """One cell's reps as a result, with its binary, host and config added to the batch. facts: ``server_host``,
     ``client_host``, ``server_cpus``, ``client_cpus``, ``build_info``, ``server_config``, ``load_generator``,
-    ``network_path``, ``io_threads``."""
+    ``network_path``, ``io_threads``. harness_sha: the VPB commit that measured the reps, default this
+    checkout's."""
     check_build(build)
     return reading.result(
         batch,
@@ -1034,7 +1039,7 @@ def read_result(
         setup=setup_of(facts),
         load_generator=facts.get("load_generator"),
         network_path=facts.get("network_path"),
-        harness=harness()["sha"],
+        harness=harness_sha or harness()["sha"],
         reps=reps,
         reproduce=reproduce,
         key_names=key_names,
@@ -1275,14 +1280,17 @@ def benchmark_results(
     facts: Dict[str, Any],
     rerun: str = "",
     reproduce: Optional[str] = None,
+    harness_: Optional[Dict[str, Any]] = None,
 ) -> store.Batch:
     """The results of benchmark.py invocations of one build on one setup: one per cell they measured, with the
     binary, host and config they ran on. facts: ``server_host``, ``client_host``, ``server_cpus``,
     ``client_cpus``, ``build_info``, ``server_config``, ``load_generator``, ``network_path``, ``io_threads``.
-    reproduce replaces the benchmark.py command line (scenario.py runs give their own).
+    reproduce replaces the benchmark.py command line (scenario.py runs give their own). harness_: the VPB
+    ``{"repo", "sha"}`` that measured them, default this checkout (import_metrics names the one a run recorded).
     """
     batch = store.Batch()
-    line = reproduce or benchmark_reproduce(harness(), build, config, rerun)
+    h = harness_ or harness()
+    line = reproduce or benchmark_reproduce(h, build, config, rerun)
     docs = [
         read_result(
             batch,
@@ -1294,6 +1302,7 @@ def benchmark_results(
             reps=cell.pop("reps"),
             reproduce=line,
             key_names=cfg.get("key_names"),
+            harness_sha=h["sha"],
         )
         for cell in benchmark_cells(cfg, invocations, data_set, unit)
     ]
@@ -1461,6 +1470,218 @@ def matrix_results(
     return batch
 
 
+# ---------------------------------------------------------------- metrics.json runs
+# What a run facts file may say: what a benchmark.py run of a VPB without this module did not write down.
+RUN_FACT_KEYS = (
+    "harness",
+    "builds",
+    "server_host",
+    "client_host",
+    "io_threads",
+    "network_path",
+)
+BUILD_FACT_FILE_KEYS = ("repo", "ref", "version", "binary_sha256", "settings", "args")
+# host facts a metrics.json row records, from the host benchmark.py ran on: the client's
+ROW_HOST_FACTS = {
+    "arch": "architecture",
+    "kernel": "env_kernel_version",
+    "os": "env_os",
+}
+
+
+def read_run_facts(path) -> Dict[str, Any]:
+    """A run facts file: what a run that wrote only metrics.json did not record, as the run's own notes say.
+
+        {"harness": {"repo": "<owner>/<name>", "sha": "<40 hex>"},          the VPB commit that measured it
+         "builds": {"<40 hex>": {"ref": "<branch>", "repo": ..., "version": ..., "binary_sha256": ...}},
+         "server_host": {<host fact>: ...}, "client_host": {...},            instance type and the like
+         "io_threads": <int>, "network_path": "<network_path()>"}
+
+    Only "harness" and "builds" (with a ref for each build) are required; a fact left out is null. Raises
+    ValueError on anything else.
+    """
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError(f"{path}: not a run facts file: {e}") from None
+    if not isinstance(doc, dict) or set(doc) - set(RUN_FACT_KEYS):
+        raise ValueError(
+            f"{path}: a run facts file holds only {', '.join(RUN_FACT_KEYS)}"
+        )
+    h = doc.get("harness")
+    if not (
+        isinstance(h, dict)
+        and SHA.match(str(h.get("sha")))
+        and GITHUB_REMOTE.search(f"github.com/{h.get('repo')}")
+    ):
+        raise ValueError(f"{path}: harness needs a repo <owner>/<name> and a full sha")
+    builds = doc.get("builds")
+    if not isinstance(builds, dict) or not builds:
+        raise ValueError(f"{path}: builds names no build")
+    for sha, b in builds.items():
+        if (
+            not SHA.match(sha)
+            or not isinstance(b, dict)
+            or set(b) - set(BUILD_FACT_FILE_KEYS)
+        ):
+            raise ValueError(f"{path}: bad build entry {sha!r}")
+        if not b.get("ref"):
+            raise ValueError(f"{path}: build {sha} names no ref")
+    for side in ("server_host", "client_host"):
+        if set(doc.get(side) or {}) - set(HOST_KEYS):
+            raise ValueError(f"{path}: {side} holds a field that is not a host fact")
+    io = doc.get("io_threads")
+    if io is not None and (not isinstance(io, int) or isinstance(io, bool) or io < 1):
+        raise ValueError(f"{path}: io_threads is not a positive integer")
+    return doc
+
+
+def _agree(what: str, recorded: Any, said: Any) -> Any:
+    """The value the run recorded, else the facts file's; the two differing is a ValueError."""
+    if recorded not in (None, "") and said not in (None, "") and recorded != said:
+        raise ValueError(
+            f"{what}: the run recorded {recorded!r}, the run facts say {said!r}"
+        )
+    return recorded if recorded not in (None, "") else said
+
+
+def metrics_invocations(root: Path) -> List[Dict[str, Any]]:
+    """Every benchmark.py invocation under a run directory, one per scenario per metrics.json, in path order:
+    ``{"scenario", "group", "rows", "time", "path"}``. The rows of one scenario in one file are its parallel
+    clients, so more than one makes it a mixed scenario."""
+    out = []
+    for path in sorted(Path(root).rglob("metrics.json")):
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(rows, list):
+            raise ValueError(f"{path}: not a metrics.json row list")
+        by: Dict[str, List[Dict[str, Any]]] = {}
+        for r in rows:
+            if isinstance(r, dict) and r.get("scenario") and r.get("commit"):
+                by.setdefault(str(r["scenario"]), []).append(r)
+        for sid, rs in by.items():
+            sc = {"id": sid, **({"type": "mixed"} if len(rs) > 1 else {})}
+            # shortcut: metrics.json records no start time (its timestamp is the commit's), so a rep's t is null;
+            # read one from the run's own log if a page ever needs the order reps ran in
+            out.append(
+                {
+                    "scenario": sc,
+                    "group": rs[0].get("group"),
+                    "rows": rs,
+                    "time": None,
+                    "path": path,
+                }
+            )
+    return out
+
+
+def metrics_facts(
+    rows: List[Dict[str, Any]], cfg: Dict[str, Any], run_facts: Dict[str, Any]
+) -> Dict[str, Any]:
+    """The facts of one build's invocations, from what their metrics.json rows recorded and, for what they did
+    not, the run facts file."""
+    first = rows[0]
+
+    def one(field):
+        vals = {r.get(field) for r in rows if r.get(field) not in (None, "")}
+        if len(vals) > 1:
+            raise ValueError(
+                f"the rows of one build record {field} as {sorted(map(str, vals))}"
+            )
+        return next(iter(vals), None)
+
+    client = dict.fromkeys(HOST_KEYS)
+    client.update(run_facts.get("client_host") or {})
+    for k, field in ROW_HOST_FACTS.items():
+        client[k] = _agree(f"client {k}", one(field), client.get(k))
+    server = dict.fromkeys(HOST_KEYS)
+    server.update(run_facts.get("server_host") or {})
+    entry = run_facts["builds"].get(first["commit"]) or {}
+    set_keys = {
+        **(cfg.get("custom-server-configs") or {}),
+        **(first.get("config_set") or {}),
+    }
+    tls = bool(first.get("tls"))
+    path = run_facts.get("network_path")
+    if path and tls and "TLS" not in path:
+        path += ", TLS"
+    return {
+        "server_host": server,
+        "client_host": client,
+        "server_cpus": one("env_server_cpu_range"),
+        "client_cpus": one("env_client_cpu_range"),
+        "build_info": {
+            "version": entry.get("version"),
+            "source_date_epoch": None,
+            "settings": entry.get("settings"),
+            "args": entry.get("args"),
+            "binary_sha256": entry.get("binary_sha256"),
+        },
+        # the settings the run set itself; it read no CONFIG GET
+        "server_config": server_config(set_keys, list(set_keys)) or None,
+        "load_generator": one("env_benchmark_tool_version"),
+        "network_path": path,
+        "io_threads": run_facts.get("io_threads"),
+    }
+
+
+def import_metrics(
+    roots: List[Path],
+    cfg: Dict[str, Any],
+    run_facts: Dict[str, Any],
+    *,
+    data_set: str,
+) -> List[store.Batch]:
+    """The results of benchmark.py runs that wrote only metrics.json, one batch per session unit and build.
+
+    roots: one run directory per session unit (one pod's run in one launch), named by that unit, holding the
+    run's metrics.json files at any depth. cfg: the config the run measured with. run_facts: read_run_facts.
+    Every rep records its root's name as its unit, so the sessions stay apart in the interval.
+    """
+    h = run_facts["harness"]
+    rerun = "--mode client --use-running-server --target-ip <server-ip>"
+    config = harness_config(cfg, None)
+    out = []
+    for root in roots:
+        unit = _unit(Path(root).name)
+        by_sha: Dict[str, List[Dict[str, Any]]] = {}
+        for inv in metrics_invocations(Path(root)):
+            by_sha.setdefault(inv["rows"][0]["commit"], []).append(inv)
+        for sha, invs in sorted(by_sha.items()):
+            rows = [r for inv in invs for r in inv["rows"]]
+            entry = run_facts["builds"].get(sha)
+            if entry is None:
+                raise ValueError(f"{root}: the run facts name no build {sha}")
+            repos = {r.get("repository") for r in rows if r.get("repository")}
+            if len(repos) > 1:
+                raise ValueError(
+                    f"{root}: build {sha} records repositories {sorted(repos)}"
+                )
+            times = {r.get("timestamp") for r in rows if r.get("timestamp")}
+            build = {
+                "repo": _agree(
+                    f"build {sha} repo", next(iter(repos), None), entry.get("repo")
+                ),
+                "ref": entry["ref"],
+                "sha": sha,
+                # upstream benchmark.py stamps every row with the commit's time
+                "time": next(iter(times)) if len(times) == 1 else None,
+            }
+            out.append(
+                benchmark_results(
+                    cfg,
+                    invs,
+                    data_set=data_set,
+                    unit=unit,
+                    build=build,
+                    config=config,
+                    facts=metrics_facts(rows, cfg, run_facts),
+                    rerun=rerun,
+                    harness_=h,
+                )
+            )
+    return out
+
+
 def server_build(
     info: Dict[str, Any], run: Optional[Run], executable: Optional[str], sha: str
 ) -> Dict[str, Any]:
@@ -1531,9 +1752,47 @@ def loopback(target: str) -> bool:
 def main(argv: Optional[List[str]] = None) -> int:
     p = argparse.ArgumentParser(
         prog="vpb_result.py",
-        description="Server facts for the results a runner writes.",
+        description="Server facts for the results a runner writes, and results from a run that wrote only "
+        "metrics.json.",
     )
     sub = p.add_subparsers(dest="cmd", required=True)
+    m = sub.add_parser(
+        "import-metrics",
+        help="write the results of benchmark.py runs that wrote only metrics.json (a VPB without this module) "
+        "to OUT/vpb-results/",
+    )
+    m.add_argument(
+        "runs",
+        nargs="+",
+        type=Path,
+        help="one run directory per session unit, named by that unit (e.g. m035-P01), with its metrics.json "
+        "files at any depth",
+    )
+    m.add_argument(
+        "--config",
+        required=True,
+        type=Path,
+        help="the config file the runs measured with",
+    )
+    m.add_argument(
+        "--facts",
+        required=True,
+        type=Path,
+        help="run facts file: the harness commit, each build's ref, and the host facts the runs did not record "
+        "(read_run_facts)",
+    )
+    m.add_argument(
+        "--out",
+        required=True,
+        type=Path,
+        help="results directory; the results go in OUT/vpb-results/",
+    )
+    m.add_argument(
+        "--data-set",
+        default="community",
+        type=_data_set,
+        help="data set of the results (default community)",
+    )
     f = sub.add_parser(
         "server-facts",
         help="on the server's host, with a build's server running: add its entry to a server-facts file",
@@ -1550,6 +1809,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    if a.cmd == "import-metrics":
+        try:
+            cfgs = json.loads(a.config.read_text(encoding="utf-8"))
+            cfg = cfgs[0] if isinstance(cfgs, list) and len(cfgs) == 1 else cfgs
+            if not isinstance(cfg, dict):
+                raise ValueError(f"{a.config}: not one config")
+            batches = import_metrics(
+                a.runs, cfg, read_run_facts(a.facts), data_set=a.data_set
+            )
+        except (OSError, ValueError) as e:
+            p.error(str(e))
+        for batch in batches:
+            write_results(a.out, batch)
+        return 0
     if not SHA.match(a.sha):
         p.error(f"not a full commit SHA: {a.sha}")
     if a.peer and not PEER.match(a.peer):
