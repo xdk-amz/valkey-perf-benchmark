@@ -43,7 +43,12 @@ const CI_DEFAULT_FLOOR = 2.12; // an operating point the table lacks takes the l
 // the 0.975 quantile of the standard normal, which an infinite df falls back to
 const CI_NORMAL_975 = 1.959963984540054;
 // reps carry these; everything else on a rep is a metric value
-const MODEL_REP_KEYS = new Set(["rep", "t", "ok", "why", "data_set", "unit", "series", "series_match"]);
+const MODEL_REP_KEYS = new Set(["rep", "t", "ok", "why", "data_set", "unit", "pair", "series", "series_match"]);
+// the rep field that ties a rep to the other build's rep of the same block, in the same session unit
+const PAIR_FIELD = "pair";
+// session units a side needs before its class is read off the interval against the bar itself (SPEC.md
+// section 1); with fewer, the bar is widened by the rep spreads
+const CI_MIN_SESSIONS = 2;
 // shortcut: a float is hashed as its shortest decimal, which Python and JS spell alike only below 1e16; a
 // larger or non-finite identity value is refused rather than hashed two ways.
 const FLOAT_MAX = 1e16;
@@ -263,8 +268,10 @@ function compareValues(av, bv, { relPct = 2, absPart = 5000, absKind = "ops" } =
 // bar: the relative part the medians rule already computed, raised to the absolute part where that is the
 // wider of the two, so a change inside the band is a change the bar does not read. The bar's own size does
 // not change here.
-function modelBarBand(c) {
-  const rel = c.bar * 100;
+// relPct replaces the relative part with the bar's own, not widened by the rep spreads: the bar a comparison
+// over session units reads (SPEC.md section 1).
+function modelBarBand(c, relPct = null) {
+  const rel = relPct == null ? c.bar * 100 : Number(relPct);
   const absRel = c.a ? (100 * c.gap) / Math.abs(c.a) : 0;
   const b = modelRound(Math.max(rel, absRel), 12);
   return [-b, b];
@@ -280,6 +287,32 @@ function modelSessions(reps, metric) {
       const k = String(r[SESSION_FIELD] || r[SESSION_FALLBACK] || "");
       out.set(k, (out.get(k) || []).concat(r[metric]));
     }
+  return out;
+}
+// B over A in one metric, block by block, grouped by session unit: a Map unit -> [b / a, ...]. A block is the
+// pair id two reps of one session unit share, one on each side (PAIR_FIELD). Empty unless both sides record
+// pairs, and empty when a pair names two reps on one side. Blocks are taken in (unit, pair) order.
+function modelPairs(aReps, bReps, metric) {
+  const by = (reps) => {
+    const out = new Map();
+    for (const r of reps) {
+      if (!modelValid(r) || r[metric] == null || r[PAIR_FIELD] == null) continue;
+      const u = String(r[SESSION_FIELD] || r[SESSION_FALLBACK] || ""), p = String(r[PAIR_FIELD]);
+      const k = JSON.stringify([u, p]);
+      if (out.has(k)) return null;
+      out.set(k, { u, p, v: r[metric] });
+    }
+    return out;
+  };
+  const a = by(aReps), b = by(bReps);
+  const out = new Map();
+  if (!a || !b || !a.size || !b.size) return out;
+  const keys = [...a.keys()].filter((k) => b.has(k)).map((k) => a.get(k))
+    .sort((x, y) => (x.u < y.u ? -1 : x.u > y.u ? 1 : x.p < y.p ? -1 : x.p > y.p ? 1 : 0));
+  for (const { u, p } of keys) {
+    const k = JSON.stringify([u, p]), av = a.get(k).v, bv = b.get(k).v;
+    if (av > 0 && bv > 0) out.set(u, (out.get(u) || []).concat(bv / av));
+  }
   return out;
 }
 // ---------- the interval ----------
@@ -414,6 +447,17 @@ function modelInterval(aSessions, bSessions, { floorPct = null, op = null, level
   return { lo: (Math.exp(d - h) - 1) * 100, hi: (Math.exp(d + h) - 1) * 100,
     delta_pct: (Math.exp(d) - 1) * 100, df };
 }
+// The confidence interval of B's change against A from blocks that ran both builds, in per cent: {lo, hi,
+// delta_pct, df} (SPEC.md section 5). ratios: B over A per block by session unit (modelPairs), read as one
+// side on y = ln(ratio), with nu0 + J - 1 degrees of freedom.
+function modelPairedInterval(ratios, { floorPct = null, op = null, level = CI_LEVEL, nu0 = CI_NU0 } = {}) {
+  const f = floorPct == null ? floorFor(op || "") : floorPct;
+  const s = ciSide(ratios, f, nu0);
+  if (!s) throw new Error("the paired interval needs a positive value in a block");
+  const h = tQuantile(0.5 + level / 2, s.df) * Math.sqrt(s.V);
+  return { lo: (Math.exp(s.M - h) - 1) * 100, hi: (Math.exp(s.M + h) - 1) * 100,
+    delta_pct: (Math.exp(s.M) - 1) * 100, df: s.df };
+}
 // One comparison's class, from its interval against its bar: faster, slower, within or unclear. lo, hi: the
 // interval's ends around the change (modelInterval). barLo, barHi: the bar as a band on that same scale
 // (modelBarBand). operator: the metric's own direction, from metrics.json -- ">" when a rise is the better
@@ -447,7 +491,10 @@ function comparable(ra, rb) {
 // point whose session floor the interval takes. operator and unit come from metrics.json (B is better than A
 // when B <operator> A). bar is [relative %, absolute part in the metric's own unit]; a metric in ops/s takes
 // min(the absolute part, 1% of A) instead, the lineage bar. op names the operating point outright, for a
-// caller that has it to hand. status: faster, slower, within or unclear, plus invalid and not comparable.
+// caller that has it to hand. With CI_MIN_SESSIONS session units a side or more, the class is the interval
+// against the bar itself (SPEC.md section 1), and the paired interval when both sides record block pairs over
+// that many units; with fewer, the bar is the medians rule's. method says which: "paired", "unpaired" or
+// "spread bar". status: faster, slower, within or unclear, plus invalid and not comparable.
 function compareResults(ra, rb, metric, operator = ">", bar = [2, 5000], unit = null, op = null) {
   const no = comparable(ra, rb);
   if (no)
@@ -467,14 +514,20 @@ function compareResults(ra, rb, metric, operator = ">", bar = [2, 5000], unit = 
     return { status: "invalid", pct: null, how,
       why: `too few reps to read: ${av.length} and ${bv.length} reps, the medians rule needs 2 a side` };
   const sa = modelSessions(ra.reps, metric), sb = modelSessions(rb.reps, metric);
-  const band = modelBarBand(c);
+  const bySessions = sa.size >= CI_MIN_SESSIONS && sb.size >= CI_MIN_SESSIONS;
+  const blocks = bySessions ? modelPairs(ra.reps, rb.reps, metric) : new Map();
+  const method = blocks.size >= CI_MIN_SESSIONS ? "paired" : bySessions ? "unpaired" : "spread bar";
+  const band = modelBarBand(c, bySessions ? bar[0] : null);
+  const barText = bySessions ? modelRound(band[1], 4) : c.bar_pct;
+  const pairedText = method === "paired"
+    ? `, paired over ${[...blocks.values()].reduce((n, v) => n + v.length, 0)} blocks` : "";
   const read = { a: c.a, b: c.b, na: av.length, nb: bv.length, sessions_a: sa.size, sessions_b: sb.size,
     pct: c.change * 100, diff: c.diff, bar_lo: band[0], bar_hi: band[1],
-    how: `${how} over ${sa.size} and ${sb.size} sessions, bar ${c.bar_pct}%`, medians: c };
+    how: `${how} over ${sa.size} and ${sb.size} sessions, bar ${barText}%${pairedText}`, medians: c, method };
   const point = op == null ? operatingPoint((ra.cell || {}).identity || {}) : op;
   let iv;
   try {
-    iv = modelInterval(sa, sb, { op: point });
+    iv = method === "paired" ? modelPairedInterval(blocks, { op: point }) : modelInterval(sa, sb, { op: point });
   } catch (e) {
     return { ...read, ci: null, status: "invalid", why: e.message };
   }

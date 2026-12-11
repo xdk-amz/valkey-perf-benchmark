@@ -176,6 +176,61 @@ def test_a_build_the_facts_do_not_name_is_refused(tmp_path):
         )
 
 
+def paired_import(tmp_path):
+    for batch in vpb_result.import_metrics(
+        UNITS, config(), facts(), data_set="community", blocks=r"b[0-9]+"
+    ):
+        vpb_result.write_results(tmp_path, batch)
+    return store.read(tmp_path / vpb_result.RESULTS_DIR)
+
+
+def test_blocks_are_recorded_as_each_reps_pair(tmp_path):
+    st = paired_import(tmp_path)
+    assert cli.check_store(st, cli.cells.load_metrics(cli.cells.METRICS_PATH)) == []
+    docs = by_cell(st)
+    pairs = sorted(
+        (r["unit"], r["pair"])
+        for r in docs[("listpack16.none.sismember.P1", PR)]["reps"]
+    )
+    assert pairs == [("P1", "b1"), ("P1", "b2"), ("P2", "b1"), ("P2", "b2")]
+
+
+def test_without_blocks_no_rep_has_a_pair(imported):
+    assert all("pair" not in r for _, d in store.pairs(imported) for r in d["reps"])
+
+
+def test_a_paired_import_compares_over_the_block_ratios(tmp_path):
+    st = paired_import(tmp_path)
+    docs = by_cell(st)
+    a, b = (docs[("listpack16.none.sismember.P1", s)] for s in (UNSTABLE, PR))
+
+    def side(d):
+        return {
+            "rundef": d["rundef"],
+            "host": st.blobs["host"][d["rundef"]["host"]],
+            "reps": d["reps"],
+            "cell": d["cell"],
+        }
+
+    c = model.compare(side(a), side(b), "server_ops", ">", (2, 20), unit="ops/s")
+    assert c["method"] == "paired" and "paired over 4 blocks" in c["how"]
+    ratios = model.pairs(a["reps"], b["reps"], "server_ops")
+    assert c["ci"] == model.paired_interval(ratios, op="p1-iot1")
+
+
+def test_a_file_outside_every_block_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="blocks pattern"):
+        vpb_result.import_metrics(
+            UNITS, config(), facts(), data_set="community", blocks="blk[0-9]+"
+        )
+
+
+def test_a_rep_pair_must_be_a_label():
+    doc = {"rep": 1, "t": None, "ok": True, "pair": "b 1/x"}
+    errors = vpb_result.schema._check_reps([doc], "r", {})
+    assert any("pair" in e for e in errors)
+
+
 def test_a_unit_must_be_a_unit_name(tmp_path):
     bad = tmp_path / "not a unit"
     bad.mkdir()

@@ -1248,6 +1248,7 @@ def benchmark_cells(
                 data_set=data_set,
                 unit=unit,
                 series=inv.get("series"),
+                pair=inv.get("pair"),
             )
         )
     for c in out.values():  # a cell's reps are 1..n in its own result
@@ -1545,12 +1546,30 @@ def _agree(what: str, recorded: Any, said: Any) -> Any:
     return recorded if recorded not in (None, "") else said
 
 
-def metrics_invocations(root: Path) -> List[Dict[str, Any]]:
+def block_of(root: Path, path: Path, blocks: Optional[str]) -> Optional[str]:
+    """The block a run's metrics.json ran in: the first directory between the run directory and the file whose
+    name matches the blocks pattern, else None. Both builds of a block ran back to back on the same servers, so
+    the block is the pair id their reps share."""
+    if not blocks:
+        return None
+    for part in path.relative_to(root).parts[:-1]:
+        if re.fullmatch(blocks, part):
+            if not schema.PAIR.match(part):
+                raise ValueError(f"{path}: block {part!r} is not a label")
+            return part
+    raise ValueError(f"{path}: no directory matches the blocks pattern {blocks!r}")
+
+
+def metrics_invocations(
+    root: Path, blocks: Optional[str] = None
+) -> List[Dict[str, Any]]:
     """Every benchmark.py invocation under a run directory, one per scenario per metrics.json, in path order:
-    ``{"scenario", "group", "rows", "time", "path"}``. The rows of one scenario in one file are its parallel
-    clients, so more than one makes it a mixed scenario."""
+    ``{"scenario", "group", "rows", "time", "path", "pair"}``. The rows of one scenario in one file are its
+    parallel clients, so more than one makes it a mixed scenario. blocks: block_of's pattern.
+    """
     out = []
     for path in sorted(Path(root).rglob("metrics.json")):
+        pair = block_of(Path(root), path, blocks)
         rows = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(rows, list):
             raise ValueError(f"{path}: not a metrics.json row list")
@@ -1569,6 +1588,7 @@ def metrics_invocations(root: Path) -> List[Dict[str, Any]]:
                     "rows": rs,
                     "time": None,
                     "path": path,
+                    "pair": pair,
                 }
             )
     return out
@@ -1630,12 +1650,15 @@ def import_metrics(
     run_facts: Dict[str, Any],
     *,
     data_set: str,
+    blocks: Optional[str] = None,
 ) -> List[store.Batch]:
     """The results of benchmark.py runs that wrote only metrics.json, one batch per session unit and build.
 
     roots: one run directory per session unit (one pod's run in one launch), named by that unit, holding the
     run's metrics.json files at any depth. cfg: the config the run measured with. run_facts: read_run_facts.
-    Every rep records its root's name as its unit, so the sessions stay apart in the interval.
+    Every rep records its root's name as its unit, so the sessions stay apart in the interval. blocks: a
+    pattern for the directory in each file's path that names the block it ran in (block_of), for a run that
+    ran both builds of each block back to back on the same servers; each rep then records it as its pair.
     """
     h = run_facts["harness"]
     rerun = "--mode client --use-running-server --target-ip <server-ip>"
@@ -1644,7 +1667,7 @@ def import_metrics(
     for root in roots:
         unit = _unit(Path(root).name)
         by_sha: Dict[str, List[Dict[str, Any]]] = {}
-        for inv in metrics_invocations(Path(root)):
+        for inv in metrics_invocations(Path(root), blocks):
             by_sha.setdefault(inv["rows"][0]["commit"], []).append(inv)
         for sha, invs in sorted(by_sha.items()):
             rows = [r for inv in invs for r in inv["rows"]]
@@ -1793,6 +1816,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         type=_data_set,
         help="data set of the results (default community)",
     )
+    m.add_argument(
+        "--blocks",
+        default=None,
+        help="for a run that ran both builds of each block back to back on the same servers: a pattern for "
+        "the directory in each metrics.json path that names its block (e.g. 'b[0-9]+'); each rep records it as "
+        "its pair, and Compare reads the comparison over the block ratios",
+    )
     f = sub.add_parser(
         "server-facts",
         help="on the server's host, with a build's server running: add its entry to a server-facts file",
@@ -1816,7 +1846,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             if not isinstance(cfg, dict):
                 raise ValueError(f"{a.config}: not one config")
             batches = import_metrics(
-                a.runs, cfg, read_run_facts(a.facts), data_set=a.data_set
+                a.runs,
+                cfg,
+                read_run_facts(a.facts),
+                data_set=a.data_set,
+                blocks=a.blocks,
             )
         except (OSError, ValueError) as e:
             p.error(str(e))

@@ -43,6 +43,11 @@ CLASSES = ("faster", "slower", "within", "unclear")
 # the rep field the session units are grouped by, and the one it falls back to for a rep that carries no unit
 SESSION_FIELD = "unit"
 SESSION_FALLBACK = "data_set"
+# the rep field that ties a rep to the other build's rep of the same block, in the same session unit
+PAIR_FIELD = "pair"
+# session units a side needs before its class is read off the interval against the bar itself (SPEC.md
+# section 1); with fewer, the bar is widened by the rep spreads
+CI_MIN_SESSIONS = 2
 CI_LEVEL = 0.95
 CI_NU0 = 3
 # The session floor F per operating point, in per cent: the median per-cell between-session SD measured from
@@ -80,7 +85,17 @@ CI_NORMAL_975 = 1.959963984540054
 # other, so those reps are a cell of their own and never silently join a cell that knows what it ran.
 UNRECORDED = "unrecorded"
 # reps carry these; everything else on a rep is a metric value
-REP_KEYS = ("rep", "t", "ok", "why", "data_set", "unit", "series", "series_match")
+REP_KEYS = (
+    "rep",
+    "t",
+    "ok",
+    "why",
+    "data_set",
+    "unit",
+    "pair",
+    "series",
+    "series_match",
+)
 # shortcut: a float is hashed as its shortest decimal, which Python and JS spell alike only below 1e16; a
 # larger or non-finite identity value is refused rather than hashed two ways. Raise it when an identity field
 # needs such a number.
@@ -422,14 +437,15 @@ def compare_values(
     }
 
 
-def bar_band(c: Dict[str, Any]) -> Tuple[float, float]:
+def bar_band(c: Dict[str, Any], rel_pct: Optional[float] = None) -> Tuple[float, float]:
     """One `compare_values` reading's bar as a band on the change scale, in per cent: (-b, +b).
 
     The band is the whole bar: the relative part the medians rule already computed, raised to the absolute
     part where that is the wider of the two, so a change inside the band is a change the bar does not read.
-    Nothing about the bar's own size changes here.
+    rel_pct replaces that relative part with the bar's own, not widened by the rep spreads: the bar a
+    comparison over session units reads (SPEC.md section 1).
     """
-    rel = c["bar"] * 100
+    rel = c["bar"] * 100 if rel_pct is None else float(rel_pct)
     abs_rel = 100 * c["gap"] / abs(c["a"]) if c.get("a") else 0.0
     b = _round(max(rel, abs_rel), 12)
     return (-b, b)
@@ -448,6 +464,40 @@ def sessions(reps: List[Dict[str, Any]], metric: str) -> Dict[str, List[float]]:
         if valid(r) and r.get(metric) is not None:
             unit = r.get(SESSION_FIELD) or r.get(SESSION_FALLBACK) or ""
             out.setdefault(str(unit), []).append(r[metric])
+    return out
+
+
+def pairs(
+    a_reps: List[Dict[str, Any]], b_reps: List[Dict[str, Any]], metric: str
+) -> Dict[str, List[float]]:
+    """B over A in one metric, block by block, grouped by session unit: {unit: [b / a, ...]}.
+
+    A block is the pair id two reps of one session unit share, one on each side (PAIR_FIELD): the two ran back
+    to back on the same servers. Empty unless both sides record pairs, and empty when a pair names two reps on
+    one side, since then which two belong together is not recorded. Blocks are taken in (unit, pair) order.
+    """
+
+    def by(reps):
+        out: Dict[Tuple[str, str], float] = {}
+        for r in reps:
+            if not valid(r) or r.get(metric) is None or r.get(PAIR_FIELD) is None:
+                continue
+            k = (
+                str(r.get(SESSION_FIELD) or r.get(SESSION_FALLBACK) or ""),
+                str(r[PAIR_FIELD]),
+            )
+            if k in out:
+                return None
+            out[k] = r[metric]
+        return out
+
+    a, b = by(a_reps), by(b_reps)
+    if not a or not b:
+        return {}
+    out: Dict[str, List[float]] = {}
+    for k in sorted(set(a) & set(b)):
+        if a[k] > 0 and b[k] > 0:
+            out.setdefault(k[0], []).append(b[k] / a[k])
     return out
 
 
@@ -629,6 +679,33 @@ def interval(
     }
 
 
+def paired_interval(
+    ratios: Dict[str, List[float]],
+    floor_pct: Optional[float] = None,
+    op: Optional[str] = None,
+    level: float = CI_LEVEL,
+    nu0: int = CI_NU0,
+) -> Dict[str, Any]:
+    """The confidence interval of B's change against A from blocks that ran both builds, in per cent:
+    {"lo", "hi", "delta_pct", "df"} (SPEC.md section 5, the same-session paired reference).
+
+    ratios: B over A per block, grouped by session unit (`pairs`). The block ratios are read as one side, on
+    y = ln(ratio), the way `interval` reads a side -- unit means, the pooled within-unit variance and the
+    operating point's floor raised by what the units disagree by -- with nu0 + J - 1 degrees of freedom.
+    """
+    f = floor_pct if floor_pct is not None else floor_for(op or "")
+    s = _ci_side(ratios, f, nu0)
+    if not s:
+        raise ValueError("the paired interval needs a positive value in a block")
+    h = t_quantile(0.5 + level / 2.0, s["df"]) * math.sqrt(s["V"])
+    return {
+        "lo": (math.exp(s["M"] - h) - 1) * 100,
+        "hi": (math.exp(s["M"] + h) - 1) * 100,
+        "delta_pct": (math.exp(s["M"]) - 1) * 100,
+        "df": s["df"],
+    }
+
+
 def classify(
     lo: float, hi: float, bar_lo: float, bar_hi: float, operator: str = ">"
 ) -> str:
@@ -696,6 +773,11 @@ def compare(
     own unit); a metric in ops/s takes min(the absolute part, 1% of A) instead, the lineage bar. op names the
     operating point outright, for a caller that has it to hand.
 
+    With CI_MIN_SESSIONS session units a side or more, the class is the interval against the bar itself
+    (SPEC.md section 1), not the bar widened by the rep spreads; when both sides record block pairs (`pairs`)
+    over that many units, the interval is the paired one (`paired_interval`). With fewer, the bar is the
+    medians rule's. `method` says which: "paired", "unpaired" or "spread bar".
+
     status: `faster`, `slower`, `within` or `unclear`, plus `invalid` and `not comparable`.
     """
     no = comparable(ra, rb)
@@ -732,7 +814,19 @@ def compare(
             "pct": None,
         }
     sa, sb = sessions(ra["reps"], metric), sessions(rb["reps"], metric)
-    band = bar_band(c)
+    by_sessions = len(sa) >= CI_MIN_SESSIONS and len(sb) >= CI_MIN_SESSIONS
+    blocks = pairs(ra["reps"], rb["reps"], metric) if by_sessions else {}
+    if len(blocks) >= CI_MIN_SESSIONS:
+        method = "paired"
+    else:
+        method = "unpaired" if by_sessions else "spread bar"
+    band = bar_band(c, bar[0] if by_sessions else None)
+    bar_text = _round(band[1], 4) if by_sessions else c["bar_pct"]
+    paired_text = (
+        f", paired over {sum(len(v) for v in blocks.values())} blocks"
+        if method == "paired"
+        else ""
+    )
     read = {
         "a": c["a"],
         "b": c["b"],
@@ -744,8 +838,9 @@ def compare(
         "diff": c["diff"],
         "bar_lo": band[0],
         "bar_hi": band[1],
-        "how": f"{how} over {len(sa)} and {len(sb)} sessions, bar {c['bar_pct']}%",
+        "how": f"{how} over {len(sa)} and {len(sb)} sessions, bar {bar_text}%{paired_text}",
         "medians": c,
+        "method": method,
     }
     point = (
         op
@@ -753,7 +848,10 @@ def compare(
         else operating_point((ra.get("cell") or {}).get("identity") or {})
     )
     try:
-        iv = interval(sa, sb, op=point)
+        if method == "paired":
+            iv = paired_interval(blocks, op=point)
+        else:
+            iv = interval(sa, sb, op=point)
     except ValueError as e:
         return {**read, "ci": None, "status": "invalid", "why": str(e)}
     return {
