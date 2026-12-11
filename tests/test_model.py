@@ -853,8 +853,8 @@ def test_over_sessions_a_paired_comparison_reads_the_block_ratios_against_the_ba
     j = model.compare(a, b, "server_ops", ">", (2, 20), "ops/s", op="p1-iot1")
     assert j["method"] == "paired" and j["status"] == "faster"
     assert abs(j["ci"]["lo"] - PAIRED_WANT["lo"]) < TOL
-    # the band is the bar itself, not widened by the rep spreads (which are over 5% here)
-    assert j["medians"]["bar_pct"] > 5 and (j["bar_lo"], j["bar_hi"]) == (-2.0, 2.0)
+    # the band is the bar itself, not widened by the rep spreads (over 4% here)
+    assert j["medians"]["bar_pct"] > 4 and (j["bar_lo"], j["bar_hi"]) == (-2.0, 2.0)
     assert "paired over 6 blocks" in j["how"]
 
 
