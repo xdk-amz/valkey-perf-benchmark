@@ -179,6 +179,7 @@ def rep(
     data_set: Optional[str] = None,
     unit: Optional[str] = None,
     series: Optional[Dict[str, Any]] = None,
+    pair: Optional[str] = None,
 ) -> Dict[str, Any]:
     """One rep of a result: its number in that result, its start, whether it measured anything, the data set it
     was published in, the session unit it was measured in, the value of every metric it measured and, when the
@@ -194,6 +195,8 @@ def rep(
         r["data_set"] = data_set
     if unit is not None:
         r["unit"] = unit
+    if pair is not None:
+        r["pair"] = pair
     r.update({k: num(v) for k, v in values.items()})
     if series:
         r["series"] = series

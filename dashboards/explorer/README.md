@@ -54,7 +54,10 @@ per session unit (named by the unit, so each rep keeps it), with a run facts
 file for what `metrics.json` does not record: the VPB commit that measured it,
 each build's branch, and host facts such as the instance types
 (`vpb_result.read_run_facts`). A fact `metrics.json` does record wins, and a
-facts file that says otherwise stops the import.
+facts file that says otherwise stops the import. A run that ran both builds of
+each block back to back on the same servers names the block's directory with
+`--blocks` (a pattern such as `'b[0-9]+'`); each rep records it as its `pair`,
+and Compare then reads the comparison over the block ratios.
 
 ```
 python vpb_result.py import-metrics <run-dir>... --config <config.json> --facts run-facts.json --out <dir>

@@ -796,3 +796,97 @@ def test_reps_that_all_read_the_same_pool_to_no_variation():
     # the summation is the one web/model.js does, not the builtin's
     vs = [1e16, 1.0, -1e16]
     assert model._total(vs) == 0.0
+
+
+# ---------- comparisons over session units ----------
+# Two session units, three blocks each, both builds back to back in every block: B runs ~3% above A in each
+# block, while the units themselves sit ~3% apart, so the unpaired interval is wide and the paired one is not.
+BLOCK_A = {"u1": [100000, 101000, 99500], "u2": [103000, 102500, 103800]}
+BLOCK_B = {"u1": [103100, 104200, 102300], "u2": [106300, 105400, 107200]}
+# measurement-confidence/ci.py at the p1 iot1 floor, 0.30%: side() over the block ratios (paired), and
+# cell_ci() over the two sides (unpaired)
+PAIRED_WANT = {"lo": 2.412786, "hi": 3.721411, "df": 4}
+UNPAIRED_WANT = {"lo": 0.3938, "hi": 5.8073}
+
+
+def block_reps(values, paired=True):
+    out = []
+    for u, vs in values.items():
+        for k, v in enumerate(vs):
+            r = {"rep": len(out) + 1, "t": None, "ok": True, "unit": u, "server_ops": v}
+            if paired:
+                r["pair"] = f"b{k + 1}"
+            out.append(r)
+    return out
+
+
+def block_sides(paired=True):
+    base = built("tiering off")
+    return [
+        dict(base, reps=block_reps(BLOCK_A, paired)),
+        dict(base, reps=block_reps(BLOCK_B, paired)),
+    ]
+
+
+def test_pairs_are_the_block_ratios_by_session_unit():
+    a, b = block_sides()
+    got = model.pairs(a["reps"], b["reps"], "server_ops")
+    assert list(got) == ["u1", "u2"]
+    assert got["u1"] == [bv / av for av, bv in zip(BLOCK_A["u1"], BLOCK_B["u1"])]
+    # a side without pairs, or a pair naming two reps on one side, gives no blocks
+    assert model.pairs(block_reps(BLOCK_A, False), b["reps"], "server_ops") == {}
+    twice = b["reps"] + [dict(b["reps"][0], rep=99)]
+    assert model.pairs(a["reps"], twice, "server_ops") == {}
+
+
+def test_the_paired_interval_matches_the_reference_module():
+    a, b = block_sides()
+    got = model.paired_interval(
+        model.pairs(a["reps"], b["reps"], "server_ops"), op="p1-iot1"
+    )
+    for k, want in PAIRED_WANT.items():
+        assert abs(got[k] - want) < TOL, (k, got[k], want)
+
+
+def test_over_sessions_a_paired_comparison_reads_the_block_ratios_against_the_bar():
+    a, b = block_sides()
+    j = model.compare(a, b, "server_ops", ">", (2, 20), "ops/s", op="p1-iot1")
+    assert j["method"] == "paired" and j["status"] == "faster"
+    assert abs(j["ci"]["lo"] - PAIRED_WANT["lo"]) < TOL
+    # the band is the bar itself, not widened by the rep spreads (over 4% here)
+    assert j["medians"]["bar_pct"] > 4 and (j["bar_lo"], j["bar_hi"]) == (-2.0, 2.0)
+    assert "paired over 6 blocks" in j["how"]
+
+
+def test_over_sessions_without_pairs_the_comparison_is_the_unpaired_interval():
+    a, b = block_sides(paired=False)
+    j = model.compare(a, b, "server_ops", ">", (2, 20), "ops/s", op="p1-iot1")
+    assert j["method"] == "unpaired" and j["status"] == "unclear"
+    assert abs(j["ci"]["lo"] - UNPAIRED_WANT["lo"]) < TOL
+    assert abs(j["ci"]["hi"] - UNPAIRED_WANT["hi"]) < TOL
+    assert (j["bar_lo"], j["bar_hi"]) == (-2.0, 2.0)
+
+
+def test_under_two_sessions_the_bar_is_still_the_medians_rule():
+    off, on = built("tiering off"), built("tiering on")
+    j = model.compare(off, on, "server_ops", ">", (2, 5000), "ops/s")
+    assert j["method"] == "spread bar"
+    assert j["bar_hi"] == model.bar_band(j["medians"])[1]
+
+
+@node
+def test_js_compares_over_sessions_as_python_does():
+    for paired in (True, False):
+        a, b = block_sides(paired)
+        sides = [
+            {"rundef": x["rundef"], "host": x["host"], "reps": x["reps"]}
+            for x in (a, b)
+        ]
+        got = js(
+            "compareResults", *sides, "server_ops", ">", [2, 20], "ops/s", "p1-iot1"
+        )
+        mine = model.compare(a, b, "server_ops", ">", (2, 20), "ops/s", op="p1-iot1")
+        assert got["method"] == mine["method"] and got["status"] == mine["status"]
+        assert [got["bar_lo"], got["bar_hi"]] == [mine["bar_lo"], mine["bar_hi"]]
+        for k in ("lo", "hi", "delta_pct", "df"):
+            assert abs(got["ci"][k] - mine["ci"][k]) < 1e-9, (paired, k)

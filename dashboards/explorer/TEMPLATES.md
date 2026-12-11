@@ -45,9 +45,12 @@ cell, a rundef, a binary or a host is made of.
 ## The comparison
 
 `model.compareResults` is the rule, and Compare adds no reading of its own. Each side is the median of every
-valid rep of that rundef, pooled, and its reps are grouped into session units by their data set. The bar is
-the larger of its relative part and the two sides' rep spreads (B's capped at twice A's), raised to the
-absolute part where that is wider: for a metric in ops/s that is min(5,000 ops/s, 1% of A). The bar is drawn
+valid rep of that rundef, pooled, and its reps are grouped into session units (`unit`, else the data set).
+With 2 or more units a side the bar is its relative part, raised to the absolute part where that is wider: for
+a metric in ops/s that is min(5,000 ops/s, 1% of A); and when both sides record blocks (`pair`) over 2 or more
+units, the interval is read over the block ratios (paired, measurement-confidence SPEC.md section 5), else over
+the two sides (section 1). With fewer units the bar is also raised to the two sides' rep spreads (B's capped
+at twice A's). The bar is drawn
 as a band on the change scale and the 95% interval around the change as a whisker through the diamond: beyond
 the band on the better side is faster, beyond it on the worse side is slower, entirely inside it is within
 bar, and an interval crossing a band edge is unclear. Under 2 reps a side is invalid; two results of different

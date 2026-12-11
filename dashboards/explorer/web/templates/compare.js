@@ -335,15 +335,19 @@ function cellDetail(da, db) {
     h("section", { class: "block", "data-ui": "Compare Panels" },
       classCountsLine(js.map(({ j }) => j.status), { one: "metric", many: "metrics" }),
       h("p", { class: "legend", "data-ui": "Compare Legend" }, scaleKey(),
-        h("span", { class: "sw cband" }), `bar: the larger of ${barOf(ms[0] || "server_ops")[0]}% and each side's rep spread`,
+        h("span", { class: "sw cband" }), js.length && js[0].j.method && js[0].j.method !== "spread bar"
+          ? `bar: ${barOf(ms[0] || "server_ops")[0]}%`
+          : `bar: the larger of ${barOf(ms[0] || "server_ops")[0]}% and each side's rep spread`,
         h("span", { class: "sw sdband" }), "\u00b11 std dev"),
       h("p", { class: "note", "data-ui": "Method Note" },
         "Each side's reading is the median of every valid rep of that rundef, pooled, and its reps are grouped into "
         + "session units -- one pod in one launch, or the whole launch for a rep that names no unit. The 95% "
         + "interval comes from each side's unit means, their spread within and between units, and a floor on the "
-        + "between-unit spread set by the cell's pipeline and io-threads. The bar is the larger of its relative "
-        + "part and the sides' rep spreads, raised to its "
-        + "absolute part where that is wider, and it is drawn as the band. A comparison is faster or slower when its "
+        + "between-unit spread set by the cell's pipeline and io-threads. When both sides record blocks that ran "
+        + "the two builds back to back on the same servers, over 2 or more units, the interval is read over the "
+        + "block ratios instead (paired). With 2 or more units a side the bar is its relative part, raised to its "
+        + "absolute part where that is wider; with fewer it is also raised to the sides' rep spreads. The bar is "
+        + "drawn as the band. A comparison is faster or slower when its "
         + "95% interval lies entirely beyond the band, within when the interval lies entirely inside it, and unclear "
         + "when the interval crosses a band edge. Under 2 reps a side is invalid; two results of different cells or "
         + "on different host shapes are not comparable."),
