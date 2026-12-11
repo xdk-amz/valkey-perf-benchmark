@@ -48,6 +48,18 @@ python vpb_result.py server-facts server-facts.json --sha <commit> --host <serve
 A later invocation of a rundef already written adds its reps to that result, so
 a run split over several invocations is one result per rundef either way.
 
+A `benchmark.py` run of a VPB without this writer left only `metrics.json`.
+`import-metrics` writes its results through the same writer, one run directory
+per session unit (named by the unit, so each rep keeps it), with a run facts
+file for what `metrics.json` does not record: the VPB commit that measured it,
+each build's branch, and host facts such as the instance types
+(`vpb_result.read_run_facts`). A fact `metrics.json` does record wins, and a
+facts file that says otherwise stops the import.
+
+```
+python vpb_result.py import-metrics <run-dir>... --config <config.json> --facts run-facts.json --out <dir>
+```
+
 ## Views from a VPB run
 
 From the VPB checkout:

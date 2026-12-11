@@ -1,0 +1,57 @@
+[
+ {
+  "test_name": "Set commands",
+  "set_matrix": {
+   "duration": 16,
+   "window": [
+    3,
+    13
+   ],
+   "clients": 50,
+   "pipelines": [
+    1
+   ],
+   "ttl_seconds": 100000000,
+   "shapes": {
+    "listpack16": {
+     "members": 16,
+     "member_size": 16,
+     "encoding": "listpack",
+     "encoding_with_ttl": "listpack",
+     "toggles": 8,
+     "population": 10000000
+    }
+   },
+   "ttl_mixes": {
+    "none": {}
+   },
+   "commands": {
+    "sismember": {
+     "command": "SISMEMBER {key} {member}",
+     "on_expired": true
+    },
+    "srem_sadd": {
+     "writes": [
+      "SREM {key} {toggle}",
+      "SADD {key} {toggle}"
+     ],
+     "layout": "toggle"
+    }
+   }
+  },
+  "per_second_sampling": {
+   "sources": {
+    "valkey_info": {}
+   }
+  },
+  "custom-server-configs": {
+   "maxmemory-policy": "noeviction",
+   "enable-debug-command": "yes"
+  },
+  "port": 6379,
+  "cluster_mode": false,
+  "tls_mode": false,
+  "server_cpu_range": "1-9",
+  "client_cpu_range": "16-95"
+ }
+]
