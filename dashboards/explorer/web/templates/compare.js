@@ -191,11 +191,26 @@ function readings(st, docs) {
     return j.status === "invalid" ? { c: v.c, why: j.why } : { c: v.c, j };
   });
 }
-// the result files the cells need
-function pairDocs(st) {
+// A set reads hundreds of result files, so they are fetched a few at a time and a failed fetch is tried again:
+// one dropped request must not cost the whole view.
+const FETCH_AT_ONCE = 16;
+const FETCH_TRIES = 3;
+const getResultAgain = (fp, n = FETCH_TRIES) => getResult(fp).catch((e) => (n > 1 ? getResultAgain(fp, n - 1) : Promise.reject(e)));
+// the result files the cells need, by fingerprint
+async function pairDocs(st) {
   const ga = groupOf(st.a), gb = groupOf(st.b);
-  const fps = setCells(st.s).map((c) => cellPair(c, ga, gb)).filter((v) => v && !v.why).flatMap((v) => [v.a.rundef, v.b.rundef]);
-  return Promise.all([...new Set(fps)].map((fp) => getResult(fp))).then((ds) => new Map(ds.map((d) => [d.rundef.fingerprint, d])));
+  const fps = [...new Set(setCells(st.s).map((c) => cellPair(c, ga, gb)).filter((v) => v && !v.why)
+    .flatMap((v) => [v.a.rundef, v.b.rundef]))];
+  const out = new Map();
+  let next = 0;
+  const worker = async () => {
+    while (next < fps.length) {
+      const d = await getResultAgain(fps[next++]);
+      out.set(d.rundef.fingerprint, d);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(FETCH_AT_ONCE, fps.length) }, worker));
+  return out;
 }
 // a cell that is not read counts as the model's own word for why: not comparable, or invalid
 const statusOf = (v) => (v.j ? v.j.status : /^not comparable/.test(v.why) ? "not comparable" : "invalid");
