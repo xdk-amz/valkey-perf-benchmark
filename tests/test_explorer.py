@@ -247,121 +247,6 @@ def test_a_results_series_are_read_from_the_file_beside_it(tmp_path):
 
 
 @node
-def test_compare_reads_two_results_of_one_cell_by_the_medians_rule(tmp_path):
-    """Two rundefs of one cell compare like any other two results -- tiering on against tiering off -- and the
-    page's own reading is web/model.js's, argument for argument."""
-    files, fp, cell, docs = published(tmp_path)
-    got = harness(
-        "compare",
-        {
-            "tps": "(async () => { const [a, b] = await Promise.all([getResult(%r), getResult(%r)]); "
-            'const j = judge(side(a), side(b), "server_ops"); '
-            "return [j.status, Math.round(j.pct * 10) / 10, j.na, j.nb, STATUS_TEXT[j.status]]; })()"
-            % (fp["tiering off"], fp["tiering on"]),
-            "sides": "(async () => { const [a, b] = await Promise.all([getResult(%r), getResult(%r)]); "
-            'const j = judge(side(a), side(b), "server_ops"); '
-            "return [j.sessions_a, j.sessions_b, j.ci, j.why, j.bar_lo, j.bar_hi]; })()"
-            % (fp["tiering off"], fp["tiering on"]),
-            "p50": "(async () => { const [a, b] = await Promise.all([getResult(%r), getResult(%r)]); "
-            'return judge(side(a), side(b), "p50_ms").status; })()'
-            % (fp["tiering off"], fp["tiering on"]),
-            "same": "(async () => { const [a, b] = await Promise.all([getResult(%r), getResult(%r)]); "
-            'return JSON.stringify(judge(side(a), side(b), "server_ops")) === '
-            'JSON.stringify(compareResults(side(a), side(b), "server_ops", operatorOf("server_ops"), '
-            '[metricBar("server_ops")[0], metricBar("server_ops")[1]], munit("server_ops"))); })()'
-            % (fp["tiering off"], fp["tiering on"]),
-            "metrics": "(async () => { const [a, b] = await Promise.all([getResult(%r), getResult(%r)]); "
-            'return metricsOf(a, b, "p50"); })()'
-            % (fp["tiering off"], fp["tiering on"]),
-        },
-        *files,
-    )
-    # a fall of 30% in throughput and a rise of 50% in p50, on one session a side: both intervals lie
-    # entirely on the worse side of the bar, each in its metric's own direction
-    assert got["tps"] == ["slower", -30.0, 3, 3, "Slower"]
-    assert got["p50"] == "slower"
-    assert got["sides"][:2] == [1, 1]
-    ci = got["sides"][2]
-    assert ci["lo"] < ci["delta_pct"] < ci["hi"] and ci["df"] > 0
-    assert got["sides"][3] is None
-    assert got["sides"][4] == -got["sides"][5] and got["sides"][5] > 0
-    assert ci["hi"] < got["sides"][4]
-    assert got["same"] is True
-    assert got["metrics"] == ["p50_ms", "server_ops"]
-
-
-@node
-def test_compare_says_what_stops_a_comparison(tmp_path):
-    """Another host shape, another cell and under two reps a side each stop a comparison, in those words and
-    with no change shown."""
-    files, fp, cell, docs = published(tmp_path)
-    expr = (
-        "(async () => { const [a, b] = await Promise.all([getResult(%r), getResult(%r)]); "
-        'const j = judge(side(a), side(b), "server_ops"); return [j.status, j.pct, j.why]; })()'
-    )
-    got = harness(
-        "compare",
-        {
-            "shape": expr % (fp["tiering off"], fp["other shape"]),
-            "cell": expr % (fp["tiering off"], fp["io-threads 1"]),
-            "thin": expr % (fp["io-threads 1"], fp["one rep"]),
-            "void": expr % (fp["io-threads 1"], fp["nothing measured"]),
-        },
-        *files,
-    )
-    assert got["shape"][:2] == ["not comparable", None]
-    assert got["shape"][2] == (
-        "not comparable: different host shape c8g.metal-24xl + c8g.metal-24xl vs "
-        "r7g.2xlarge + r7g.2xlarge"
-    )
-    assert got["cell"][:2] == ["not comparable", None]
-    assert "different cell" in got["cell"][2]
-    assert got["thin"][:2] == ["invalid", None]
-    assert "the medians rule needs 2 a side" in got["thin"][2]
-    assert got["void"][:2] == ["invalid", None]
-    assert "was not measured" in got["void"][2]
-
-
-@node
-def test_compare_widens_its_band_with_the_bar_in_the_address(tmp_path):
-    """A side's own rep spread widens the bar, and the bar in the address is the bar the band is drawn from."""
-    files, fp, cell, docs = published(tmp_path)
-
-    def spread(name, doc):
-        if name == "tiering off":
-            doc["reps"][0]["server_ops"] = 1_200_000  # 21% apart
-
-    far, nfp, _, _ = published(tmp_path / "far", spread)
-    got = harness(
-        "compare",
-        {
-            "band": "(async () => { const [a, b] = await Promise.all([getResult(%r), getResult(%r)]); "
-            'const j = judge(side(a), side(b), "server_ops"); '
-            "return [j.bar_lo, j.bar_hi, j.medians.spread_pct]; })()"
-            % (nfp["tiering off"], nfp["tiering on"]),
-        },
-        *far,
-    )
-    assert got["band"][2] > 5  # A's reps are far apart, which the bar takes
-    assert abs(got["band"][1] - got["band"][2]) < 1e-4
-    assert got["band"][0] == -got["band"][1]
-    wide = harness(
-        "compare",
-        {
-            "bar": '(() => { S = parseHash("#rel=40&abs=0"); return barOf("server_ops").slice(0, 2); })()',
-            "inside": '(async () => { S = parseHash("#rel=40&abs=0"); '
-            "const [a, b] = await Promise.all([getResult(%r), getResult(%r)]); "
-            'const j = judge(side(a), side(b), "server_ops"); '
-            'return [j.bar_hi, modelClassify(j.pct, j.pct, j.bar_lo, j.bar_hi, ">")]; })()'
-            % (fp["tiering off"], fp["tiering on"]),
-        },
-        *files,
-    )
-    assert wide["bar"] == [40, 0]
-    assert wide["inside"] == [40, "within"]  # a 30% fall is inside a 40% band
-
-
-@node
 def test_the_class_counts_line_counts_every_class(tmp_path):
     """The counts a view prints over a set of comparisons: every class, zeros included, and how many."""
     files, fp, cell, docs = published(tmp_path)
@@ -379,10 +264,10 @@ def test_the_class_counts_line_counts_every_class(tmp_path):
     assert got["other"]["not comparable"] == 1 and "invalid" not in got["other"]
 
 
-# ---------- Compare's selection: a scenario, identity filters, and a side each ----------
+# ---------- Compare: two rundefs over a set, as a heat map ----------
 def over_two_binaries(tmp_path):
-    """The published layout with two more continuous cells, each read on both binaries, so one selection -- a
-    scenario and a binary a side -- compares several cells at once. Returns the binary and host keys too.
+    """The published layout with two more continuous cells, each read on both binaries, so two rundefs over
+    the continuous set share two cells. Returns the binary and host keys too.
     """
     rows = {
         r["name"]: r for r in json.loads(FIXTURE.read_text(encoding="utf-8"))["results"]
@@ -409,173 +294,270 @@ def over_two_binaries(tmp_path):
     return files, fp, cell, docs, bkey, hkey
 
 
-ROWS = (
-    "(async () => { const v = rowsInView(parseHash(%r)); const docs = await rowDocs(v.rows); "
-    "return [v.cells, v.picked > 0, v.rows.map((r) => r.why ? [r.cell.identity.clients, r.why] "
-    ": [r.cell.identity.clients, rowJudge(r, 'server_ops', docs).status, "
-    "Math.round(rowJudge(r, 'server_ops', docs).pct * 10) / 10])]; })()"
+# every rundef over a set: its label and how many of the set's cells it holds
+SET_RUNDEFS = "setRundefs(%r).map((x) => [x.g.label, x.n])"
+# the key of the rundef a result is in
+GROUP_OF = "groupOfResult(%r).key"
+
+
+@node
+def test_compare_groups_results_into_rundefs_over_a_set(tmp_path):
+    """A rundef over a set is every result of one binary, host shape, harness and load generator, split by the
+    server settings that tell two of its results of one cell apart: tiering on and off are two rundefs, and
+    each label names what tells it from the binary's other rundefs."""
+    files, fp, cell, docs, bkey, hkey = over_two_binaries(tmp_path)
+    got = harness(
+        "compare",
+        {
+            "continuous": SET_RUNDEFS % "continuous",
+            "mixed": SET_RUNDEFS % "mixed-rw",
+            "same": f"[{GROUP_OF % fp['io-threads 1']}, {GROUP_OF % fp['clients 100 on a']}, "
+            f"{GROUP_OF % fp['tiering off']}]",
+            "split": f"{GROUP_OF % fp['tiering off']} !== {GROUP_OF % fp['tiering on']}",
+            "shape": f"groupOfResult({fp['other shape']!r}).shape",
+            "labels": "new Set([...rundefGroups().values()].map((g) => g.label)).size === rundefGroups().size",
+        },
+        *files,
+    )
+    a = "unstable · 111111111 · harness 33333333 · c8g.metal-24xl + c8g.metal-24xl"
+    assert got["continuous"] == [
+        [f"{a} · ext-storage-enabled not set", 4],
+        ["unstable · 222222222", 2],
+        [
+            "unstable · 111111111 · harness 44444444 · c8g.metal-24xl + c8g.metal-24xl",
+            1,
+        ],
+    ]
+    assert sorted(got["mixed"]) == sorted(
+        [
+            [f"{a} · ext-storage-enabled not set", 1],
+            [f"{a} · ext-storage-enabled yes", 1],
+            ["unstable · 111111111 · harness 33333333 · r7g.2xlarge + r7g.2xlarge", 1],
+            ["unstable · 222222222", 1],
+        ]
+    )
+    # one rundef across cells and scenarios: the same binary, shape, harness and load generator
+    assert len(set(got["same"])) == 1
+    assert got["split"] is True
+    assert got["shape"] == "r7g.2xlarge + r7g.2xlarge"
+    assert got["labels"] is True
+
+
+READ = (
+    "(async () => { const st = { ...parseHash(%r) }; const [a, b] = defaultPair(st.s); "
+    "st.a = st.a || a; st.b = st.b || b; const docs = await pairDocs(st); "
+    "return readings(st, docs).map((v) => [v.c.identity.clients, v.c.identity.io_threads, "
+    "v.j ? v.j.status : v.why, v.j ? Math.round(v.j.pct * 10) / 10 : null]); })()"
 )
 
 
 @node
-def test_compare_selects_cells_the_way_the_cells_view_does(tmp_path):
-    """One filter per identity field, any combination, and a filter may match many cells: the comparison
-    covers exactly the cells the filters match, a row each, and each side is a side of a rundef.
+def test_compare_reads_every_cell_both_rundefs_hold(tmp_path):
+    """A set's default pair is the base branch's widest rundef against the newest one on its host shape that
+    shares the most cells with it. Every cell both hold is B against A in the tab's metric, through
+    web/model.js's interval against a flat 2% bar; a cell only one side holds is not drawn, and one a side
+    names several results of, or that is on two host shapes, says why instead of reading.
     """
     files, fp, cell, docs, bkey, hkey = over_two_binaries(tmp_path)
-    sides = f"a.binary={bkey['a']}&b.binary={bkey['b']}"
+    ga, gb = (
+        f"groupOfResult({fp[n]!r}).key"
+        for n in ("clients 100 on a", "clients 100 on b")
+    )
+    # A against itself: the cell whose rundef holds three results under it
     got = harness(
         "compare",
         {
-            "scenario": ROWS % f"#s=continuous&{sides}",
-            "field": ROWS % f"#s=continuous&f.clients=300&{sides}",
-            "no_match": ROWS % f"#s=continuous&f.clients=7&{sides}",
-            "keys": f'rowsInView(parseHash("#s=continuous&{sides}")).rows.map((r) => r.cell.key)',
-            "matching": 'cellsMatching("continuous", {}).map((c) => c.key)',
+            "pair": f'JSON.stringify(defaultPair("continuous")) === JSON.stringify([{ga}, {gb}])',
+            "default": READ % "#s=continuous",
+            "p99": READ % "#s=continuous&m=p99",
+            "several": f"(async () => {{ const st = {{ s: 'continuous', a: {ga}, b: {ga}, m: 'tps' }}; "
+            "const docs = await pairDocs(st); return readings(st, docs).map((v) => v.why).filter(Boolean); })()",
+            "shape": "(async () => { const st = { s: 'mixed-rw', a: groupOfResult(%r).key, "
+            "b: groupOfResult(%r).key, m: 'tps' }; const docs = await pairDocs(st); "
+            "return readings(st, docs).map((v) => [v.why, statusOf(v)]); })()"
+            % (fp["tiering off"], fp["other shape"]),
+            "counts": "(async () => { const st = { s: 'continuous', a: %s, b: %s, m: 'tps' }; "
+            "const docs = await pairDocs(st); return classCountsText(readings(st, docs).map(statusOf), "
+            "{ one: 'cell', many: 'cells' }); })()" % (ga, gb),
+            "same": "(async () => { const [a, b] = await Promise.all([getResult(%r), getResult(%r)]); "
+            "const j = judgeReps(a.reps, b.reps, 'server_ops', 'p1-iot1'); "
+            "const iv = modelInterval(modelSessions(a.reps, 'server_ops'), modelSessions(b.reps, 'server_ops'), "
+            "{ op: 'p1-iot1' }); return [j.lo === iv.lo, j.hi === iv.hi, j.status === "
+            "modelClassify(iv.lo, iv.hi, -2, 2, '>')]; })()"
+            % (fp["clients 100 on a"], fp["clients 100 on b"]),
         },
         *files,
     )
-    # every continuous cell is a row: the two read on both binaries, and the two whose rundefs a side names
-    # several of, which say so instead of reading
-    assert got["scenario"][:2] == [4, True]
-    assert sorted(got["scenario"][2]) == sorted(
+    assert got["pair"] is True
+    assert sorted(got["default"]) == [[100, 1, "faster", 10.0], [300, 1, "faster", 4.4]]
+    assert sorted(x[:2] for x in got["p99"]) == [[100, 1], [300, 1]]
+    assert got["several"] == ["A names 3 results of this cell"]
+    assert got["shape"] == [
         [
-            [100, "faster", 10.0],
-            [300, "faster", 4.4],
-            [1600, "A names 3 of this cell's rundefs"],
-            [1600, "A names 2 of this cell's rundefs"],
+            "not comparable: different host shape c8g.metal-24xl + c8g.metal-24xl vs "
+            "r7g.2xlarge + r7g.2xlarge",
+            "not comparable",
         ]
-    )
-    # a filter on one identity field narrows the same selection to the cells that hold its value
-    assert got["field"] == [1, True, [[300, "faster", 4.4]]]
-    assert got["no_match"][:2] == [0, True]
-    assert got["no_match"][2] == []
-    assert (
-        got["keys"] == got["matching"]
-    )  # the rows are the cells the selection names, in that order
+    ]
+    assert got["counts"] == "2 faster · 0 slower · 0 within bar · 0 unclear of 2 cells"
+    assert got["same"] == [True, True, True]
+
+
+# readings over a grid of cells, built in the page: workload x pipeline (clients follows it) x io-threads,
+# with (pipeline 16, io-threads 2) never measured, and one cell per class
+GRID = (
+    "(() => { const vs = []; const cls = ['faster', 'slower', 'within', 'unclear']; let i = 0; "
+    "for (const workload of ['get', 'set']) for (const [pipeline, clients] of [[1, 9600], [16, 2400]]) "
+    "for (const io_threads of [1, 2]) { if (pipeline === 16 && io_threads === 2) continue; "
+    "vs.push({ c: { scenario: 'continuous', identity: { workload, command: 'get', data_size: 16, keyspace: 1000000, "
+    "pipeline, clients, io_threads } }, j: { status: cls[i++ % 4], pct: 1, metric: 'server_ops' } }); } "
+    "return vs; })()"
+)
+PIVOT = (
+    "(() => { const p = pivot(%s, 'continuous', %s, %s); return { levels: p.levels, rowFields: p.rowFields, "
+    "cols: p.cols.map((c) => c.split(SEP)), rows: p.rows.map((r) => [r.vals, [...r.at.keys()].length]), "
+    "tied: p.tied, varying: p.varying, outer: p.levels.length > 1 ? spans(p, 1).map((s) => [groupLabel(p, s.t, 1), s.n]) : [], "
+    "counts: classCountsText(p.vs.map(statusOf), { one: 'cell', many: 'cells' }) }; })()"
+)
 
 
 @node
-def test_compare_puts_the_whole_selection_in_the_address(tmp_path):
-    """The scenario, every filter, both sides and the opened cell round-trip through the address, so a
-    comparison is a link; a bare compare.html selects nothing and reads nothing."""
-    files, fp, cell, docs, bkey, hkey = over_two_binaries(tmp_path)
-    hash_ = (
-        f"#s=continuous&f.clients=300&f.io_threads=1&a.binary={bkey['a']}"
-        f"&a.network_path=network%2C+separate+hosts&b.binary={bkey['b']}&c={cell['io-threads 1']}"
-        "&m=p99&rel=3&abs=0"
+def test_compare_nests_columns_and_merges_rows(tmp_path):
+    """Columns is io-threads unless the reader picks another field; each '+' adds an outer level over it. Rows
+    carry every other varying cell field, so cells that differ only in the column fields share a row, and a
+    field an outer level's values fix (clients follows pipeline) rides in that level's header.
+    """
+    files, fp, cell, docs = published(tmp_path)
+    got = harness(
+        "compare",
+        {
+            "one": PIVOT % (GRID, "[]", "{}"),
+            "two": PIVOT % (GRID, "['io_threads', 'pipeline']", "{}"),
+            "bad": PIVOT
+            % (GRID, "['ttl', 'command', 'io_threads', 'io_threads']", "{}"),
+        },
+        *files,
     )
+    one = got["one"]
+    assert one["varying"] == ["workload", "pipeline", "clients", "io_threads"]
+    assert one["levels"] == ["io_threads"]
+    assert one["rowFields"] == ["workload", "pipeline", "clients"]
+    assert one["cols"] == [["1"], ["2"]]
+    assert [r[0] for r in one["rows"]] == [
+        ["get", "1", "9,600"],
+        ["get", "16", "2,400"],
+        ["set", "1", "9,600"],
+        ["set", "16", "2,400"],
+    ]
+    two = got["two"]
+    assert two["levels"] == ["io_threads", "pipeline"]
+    assert two["tied"] == ["clients"]
+    assert two["rowFields"] == ["workload"]
+    # every (pipeline, io-threads) pair that holds a reading, outer level first; (16, 2) holds none
+    assert two["cols"] == [["1", "1"], ["2", "1"], ["1", "16"]]
+    assert two["outer"] == [
+        ["Pipeline 1 · Clients 9,600", 2],
+        ["Pipeline 16 · Clients 2,400", 1],
+    ]
+    assert two["rows"] == [[["get"], 3], [["set"], 3]]
+    # a field that does not vary, or is named twice, is no level
+    assert got["bad"]["levels"] == ["io_threads"]
+
+
+@node
+def test_compare_filters_values_and_drops_what_is_left_empty(tmp_path):
+    """An unchecked value hides its readings in every table that uses the field; a column or row left with no
+    reading is dropped, and the counts read only the readings left showing."""
+    files, fp, cell, docs = published(tmp_path)
+    got = harness(
+        "compare",
+        {
+            "all": PIVOT % (GRID, "['io_threads', 'pipeline']", "{}"),
+            "p16": PIVOT % (GRID, "['io_threads', 'pipeline']", "{ pipeline: ['16'] }"),
+            "iot1": PIVOT % (GRID, "[]", "{ io_threads: ['1'] }"),
+            "none": PIVOT % (GRID, "[]", "{ io_threads: ['1', '2'] }"),
+            "rows": PIVOT % (GRID, "['workload']", "{ io_threads: ['2'] }"),
+        },
+        *files,
+    )
+    assert (
+        got["all"]["counts"]
+        == "2 faster · 2 slower · 1 within bar · 1 unclear of 6 cells"
+    )
+    assert got["p16"]["cols"] == [["1", "1"], ["2", "1"]]
+    assert (
+        got["p16"]["counts"]
+        == "2 faster · 1 slower · 0 within bar · 1 unclear of 4 cells"
+    )
+    # io-threads 2 alone: the pipeline 16 rows hold nothing there, so they go
+    assert got["iot1"]["cols"] == [["2"]]
+    assert [r[0] for r in got["iot1"]["rows"]] == [
+        ["get", "1", "9,600"],
+        ["set", "1", "9,600"],
+    ]
+    assert (
+        got["iot1"]["counts"]
+        == "1 faster · 1 slower · 0 within bar · 0 unclear of 2 cells"
+    )
+    assert got["none"]["cols"] == [[]] or got["none"]["cols"] == []
+    assert got["none"]["rows"] == []
+    assert (
+        got["none"]["counts"]
+        == "0 faster · 0 slower · 0 within bar · 0 unclear of 0 cells"
+    )
+    # the checkboxes are a column level's: a value unchecked on a field that is no longer a level hides nothing
+    assert got["rows"]["levels"] == ["workload"]
+    assert got["rows"]["counts"].endswith("of 6 cells")
+
+
+@node
+def test_compare_puts_the_whole_view_in_the_address(tmp_path):
+    """The set, both rundefs, the tab, the column levels and every unchecked value round-trip through the
+    address, so a view is a link; Cell and Result link into Compare with the set and the rundefs of the two
+    results they pair."""
+    files, fp, cell, docs, bkey, hkey = over_two_binaries(tmp_path)
+    hash_ = "#s=continuous&a=aaaaaaaaaaaa&b=bbbbbbbbbbbb&m=p99&cols=io_threads%2Cclients&x.clients=100&x.clients=1%2C600"
     got = harness(
         "compare",
         {
             "trip": f"toHash(parseHash({hash_!r}))",
             "read": f"JSON.stringify(parseHash({hash_!r}))",
             "empty": 'JSON.stringify(parseHash("#"))',
-            "nothing": '(() => { const v = rowsInView(parseHash("#")); return [v.picked, v.rows.length]; })()',
-            "sides": f'(() => {{ const v = rowsInView(parseHash("#s=continuous")); return [v.cells, v.picked]; }})()',
+            "mem": 'parseHash("#m=mem").m',
+            "href": f'compareHref({fp["tiering off"]!r}, {fp["later binary"]!r}, "p50")',
+            "keys": f"[groupOfResult({fp['tiering off']!r}).key, groupOfResult({fp['later binary']!r}).key]",
+            "opened": f"[sideKey({fp['tiering off']!r}), sideKey({fp['later binary']!r})]",
+            "kept": 'sideKey("aaaaaaaaaaaa")',
         },
         *files,
     )
     assert got["trip"] == hash_
     assert json.loads(got["read"]) == {
         "s": "continuous",
-        "f": {"clients": "300", "io_threads": "1"},
-        "a": {"binary": bkey["a"], "network_path": "network, separate hosts"},
-        "b": {"binary": bkey["b"]},
-        "c": cell["io-threads 1"],
+        "a": "aaaaaaaaaaaa",
+        "b": "bbbbbbbbbbbb",
         "m": "p99",
-        "bar": [3, 0],
+        "cols": ["io_threads", "clients"],
+        "hide": {"clients": ["100", "1,600"]},
     }
     assert json.loads(got["empty"]) == {
         "s": None,
-        "f": {},
-        "a": {},
-        "b": {},
-        "c": None,
+        "a": None,
+        "b": None,
         "m": "tps",
-        "bar": None,
+        "cols": [],
+        "hide": {},
     }
-    # no scenario and no side: every cell is in view and none of them is read
-    assert got["nothing"] == [0, 5]
-    assert got["sides"] == [
-        4,
-        0,
-    ]  # a scenario with no side picked: the cells are in view, none read
-
-
-@node
-def test_each_side_lists_the_rundef_sides_once_each(tmp_path):
-    """A side is picked by the rundef's own sides -- its binary, its host, every leaf of a declared input --
-    and each field lists the values its results hold, once each, by the label the data gives them.
-    """
-    files, fp, cell, docs, bkey, hkey = over_two_binaries(tmp_path)
-    got = harness(
-        "compare",
-        {
-            "fields": 'sideFields(cellsMatching("continuous", {}))',
-            "binaries": '(() => { const vs = sideValues(cellsMatching("continuous", {}), "binary"); '
-            'return [vs.map(([v]) => v), vs.map(([v]) => sideText("binary", v))]; })()',
-            "hosts": 'sideValues(cellsMatching("continuous", {}), "host").map(([v]) => sideText("host", v))',
-            "titles": '["binary", "host", "load_generator"].map(sideTitle)',
-            "picked": '(() => { const c = cellsMatching("continuous", { clients: 100 })[0]; '
-            + 'return [c.results.length, sideResults(c, { binary: "%s" }).length]; })()'
-            % bkey["a"],
-            "mixed": 'sideFields(cellsMatching("mixed-rw", {})).filter((f) => f.startsWith("server_config"))',
-        },
-        *files,
+    assert got["mem"] == "tps"  # Compare has no memory tab
+    assert (
+        got["href"]
+        == f"compare.html#s=mixed-rw&a={fp['tiering off']}&b={fp['later binary']}&m=p50"
     )
-    assert got["fields"] == [
-        "binary",
-        "host",
-        "config",
-        "harness",
-        "load_generator",
-        "network_path",
-        "server_config",
-        "setup.cores",
-        "setup.pinning",
-    ]
-    assert got["binaries"][0] == [bkey["a"], bkey["b"]]
-    assert got["binaries"][1] == [
-        "unstable · 111111111",
-        "unstable · 222222222",
-    ]  # the labels are the index's own, one per binary, no two alike
-    assert len(set(got["binaries"][1])) == len(got["binaries"][1])
-    assert got["hosts"] == ["c8g.metal-24xl"]
-    assert got["titles"] == ["Binary", "Host", "load generator"]
-    assert got["picked"] == [2, 1]  # a side names one of the cell's two rundefs
-    # an input that is an object is read leaf by leaf, so one server setting is a side field of its own
-    assert got["mixed"] == [
-        "server_config.ext-storage-enabled",
-        "server_config.ext-storage-engine",
-        "server_config.maxmemory",
-    ]
-
-
-@node
-def test_a_pair_of_results_links_to_the_selection_that_names_them(tmp_path):
-    """Cell and Result link into Compare: the link is the selection that names that one cell and the sides the
-    two rundefs differ in, so it reads exactly that pair."""
-    files, fp, cell, docs, bkey, hkey = over_two_binaries(tmp_path)
-    got = harness(
-        "compare",
-        {
-            "href": f'compareHref({fp["tiering off"]!r}, {fp["later binary"]!r}, "tps")',
-            "reads": "(async () => { const u = compareHref(%r, %r, 'tps'); "
-            "const v = rowsInView(parseHash(u.slice(u.indexOf('#')))); const docs = await rowDocs(v.rows); "
-            "return [v.rows.length, v.rows.map((r) => r.why), "
-            "v.rows.map((r) => r.why ? null : rowJudge(r, 'server_ops', docs).status)]; })()"
-            % (fp["tiering off"], fp["later binary"]),
-        },
-        *files,
-    )
-    assert got["href"].startswith("compare.html#s=mixed-rw&f.clients=200&")
-    assert f"a.binary={bkey['a']}" in got["href"]
-    assert f"b.binary={bkey['b']}" in got["href"]
-    assert f"c={cell['tiering off']}" in got["href"]
-    assert got["reads"][0] == 1  # the cell's identity names one cell
-    assert got["reads"][1] == [None]  # and each side names one rundef of it
-    assert got["reads"][2] == ["faster"]
+    # the page reads each result's fingerprint as the rundef over the set that result is in
+    assert got["opened"] == got["keys"]
+    assert (
+        got["kept"] == "aaaaaaaaaaaa"
+    )  # a key the data does not hold is the page's notice to give
 
 
 @node
@@ -792,11 +774,8 @@ def test_a_metric_only_one_side_measured_reads_as_missing_in_every_view(tmp_path
         "compare",
         {
             "better": 'higherBetter("%s")' % saved,
-            "panels": "(async () => { const [da, db] = await Promise.all([getResult(%r), getResult(%r)]); "
-            'return metricsOf(da, db, "tps").includes("%s"); })()' % (a, b, saved),
             "judged": "(async () => { const [da, db] = await Promise.all([getResult(%r), getResult(%r)]); "
-            'const j = judge(side(da), side(db), "%s"); '
-            "return [j.status, j.pct, j.diff === undefined, j.why]; })()"
+            'const j = judgeReps(da.reps, db.reps, "%s", ""); return [j.status, j.pct, j.why]; })()'
             % (a, b, saved),
             "sides": "(async () => { const [da, db] = await Promise.all([getResult(%r), getResult(%r)]); "
             'return [metricView(da, "%s").value, metricView(db, "%s").value]; })()'
@@ -805,11 +784,9 @@ def test_a_metric_only_one_side_measured_reads_as_missing_in_every_view(tmp_path
         *files,
     )
     assert got["better"] is True
-    assert (
-        got["panels"] is True
-    )  # the metric still gets its own panel, which says what is missing
-    assert got["judged"][:3] == ["invalid", None, True]
-    assert got["judged"][3] == "no data on B: %s was not measured" % saved
+    # the comparison is invalid, never a change against zero
+    assert got["judged"][:2] == ["invalid", None]
+    assert got["judged"][2].startswith("no ") and got["judged"][2].endswith(" on B")
     assert got["sides"] == [4002000.0, None]
 
     rows = harness(

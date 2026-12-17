@@ -2,24 +2,6 @@
  "version": 3,
  "source": "valkey-perf-benchmark explorer: every element the six views of the model draw",
  "elements": {
-  "Bar Controls": {
-   "purpose": "The bar the comparison is read against.",
-   "fields": "bars.json, or the address (rel=, abs=)",
-   "format": "the relative part in per cent and the absolute part in the metric's own unit",
-   "hidden": "never on Compare",
-   "pages": [
-    "Compare"
-   ]
-  },
-  "Bar Input": {
-   "purpose": "One part of the bar.",
-   "fields": "none",
-   "format": "a number box (data-ui-of=\"relative|absolute\")",
-   "hidden": "with Bar Controls",
-   "pages": [
-    "Compare"
-   ]
-  },
   "Built With Footer": {
    "purpose": "The VPB commit the site was built from, so a page's code can be read back.",
    "fields": "none (the checkout the build ran in)",
@@ -49,8 +31,7 @@
    "format": "the cell in words (its identity fields with values)",
    "hidden": "never in a table row",
    "pages": [
-    "Cells",
-    "Compare"
+    "Cells"
    ]
   },
   "Cell Links": {
@@ -77,8 +58,7 @@
    "format": "a labelled select whose first choice is \"any\", each value with how many cells hold it (data-ui-of=\"<field>|scenario|binary|host|words\")",
    "hidden": "the identity-field filters appear once a scenario is picked",
    "pages": [
-    "Cells",
-    "Compare"
+    "Cells"
    ]
   },
   "Cells Filters": {
@@ -87,8 +67,7 @@
    "format": "scenario, then one select per identity field the scenario declares; on Cells a binary, a host and a find box follow",
    "hidden": "never on Cells",
    "pages": [
-    "Cells",
-    "Compare"
+    "Cells"
    ]
   },
   "Cells Table": {
@@ -102,9 +81,54 @@
   },
   "Class Counts": {
    "purpose": "How many of a set of comparisons read as each class.",
-   "fields": "model.compare status over the comparisons the view drew",
-   "format": "faster, slower, within bar and unclear with a count each, then of how many",
+   "fields": "the classes of the tiles the heat map shows",
+   "format": "faster, slower, within bar and unclear with a count each, not comparable and invalid when some are, then of how many cells",
    "hidden": "never where a view draws more than nothing",
+   "pages": [
+    "Compare"
+   ]
+  },
+  "Column Add Button": {
+   "purpose": "Adds an outer column level over the others.",
+   "fields": "none",
+   "format": "+",
+   "hidden": "every varying field is a column level",
+   "pages": [
+    "Compare"
+   ]
+  },
+  "Column Level Picker": {
+   "purpose": "Picks the cell field one column level is.",
+   "fields": "cells[].identity",
+   "format": "a select of the fields that vary over the set (data-ui-of=\"<level>\")",
+   "hidden": "with Column Levels",
+   "pages": [
+    "Compare"
+   ]
+  },
+  "Column Levels": {
+   "purpose": "Which cell fields the columns are, innermost first, and which of their values show.",
+   "fields": "cells[].identity",
+   "format": "Columns, then each outer level with its remove button, then '+' while a field is left (cols=)",
+   "hidden": "a set whose cells differ in no field",
+   "pages": [
+    "Compare"
+   ]
+  },
+  "Column Remove Button": {
+   "purpose": "Removes one outer column level.",
+   "fields": "none",
+   "format": "\u00d7 beside the level's select",
+   "hidden": "a heat map with one column level",
+   "pages": [
+    "Compare"
+   ]
+  },
+  "Column Values": {
+   "purpose": "Which values of a column level's field show, in every table that uses the field.",
+   "fields": "cells[].identity",
+   "format": "a checkbox per value the field takes over the set (data-ui-of=\"<field>\", x.<field>= per unchecked value)",
+   "hidden": "with Column Levels",
    "pages": [
     "Compare"
    ]
@@ -163,46 +187,28 @@
     "Over commits"
    ]
   },
-  "Compare Delta Scale": {
-   "purpose": "The colour ramp every change is shaded on, and the changes it is read by.",
-   "fields": "none",
-   "format": "the ramp with \u00b11, 2, 5, 10, 25, 50 and 100% named on it, and the rule under it",
-   "hidden": "with Compare Legend",
+  "Compare Cell Fields": {
+   "purpose": "The cell fields of each heat map row.",
+   "fields": "cells[].identity, bar the column fields and the fields an outer level fixes",
+   "format": "a table, a column per field and a row per cell group, aligned with the tiles",
+   "hidden": "every column unchecked",
    "pages": [
     "Compare"
    ]
   },
-  "Compare Header": {
-   "purpose": "Which two results are being compared, and the ways out of the comparison.",
-   "fields": "the two result files",
-   "format": "the cell, then A and B as links, then the links",
-   "hidden": "never on Compare",
+  "Compare Heat Map": {
+   "purpose": "One tile per cell: B's change against A, shaded by its size and direction.",
+   "fields": "model.js interval and class over the two results' reps",
+   "format": "the change in per cent, the bar's band neutral, unclear striped, 'no data' where the row holds no cell under a column, the class, interval and medians on hover",
+   "hidden": "every column unchecked",
    "pages": [
     "Compare"
    ]
   },
   "Compare Legend": {
-   "purpose": "What the marks and the bands in the panels mean.",
-   "fields": "the bar in force",
-   "format": "the delta scale, then the bar and the std dev bands",
-   "hidden": "never on Compare",
-   "pages": [
-    "Compare"
-   ]
-  },
-  "Compare Links": {
-   "purpose": "Leaves the comparison: the cell, or the two results' series overlaid.",
-   "fields": "none",
-   "format": "the links, \" \u00b7 \" between them",
-   "hidden": "two results of different cells name no cell",
-   "pages": [
-    "Compare"
-   ]
-  },
-  "Compare Panels": {
-   "purpose": "The comparison, metric by metric.",
-   "fields": "the two results' reps",
-   "format": "the legend, the method, then a panel per metric",
+   "purpose": "What a tile's shade means.",
+   "fields": "none (the bar is a flat 2%)",
+   "format": "the ramp from worse to better at 100, 25, 5 and 2%, then the within-bar neutral and the unclear stripe",
    "hidden": "never on Compare",
    "pages": [
     "Compare"
@@ -217,65 +223,29 @@
     "Cell"
    ]
   },
-  "Compare Sides": {
-   "purpose": "What A and B are, in words, above the rows.",
-   "fields": "the address (a., b.)",
-   "format": "a definition list, each side its picked fields with values, \"any rundef\" when it picks nothing",
-   "hidden": "with Comparison Rows",
+  "Compare Rundef Picker": {
+   "purpose": "Picks one side: a rundef over the set, which names one result per cell.",
+   "fields": "results[].binary, results[].host, results[].inputs",
+   "format": "a select (data-ui-of=\"A|B\"), each option the branch and commit, then the harness, host shape or settings that tell it from the binary's other rundefs, then its cell count (a=, b=)",
+   "hidden": "no set has a rundef",
    "pages": [
     "Compare"
    ]
   },
-  "Compare Title": {
-   "purpose": "Names the cell the two results are of.",
-   "fields": "cells[].label",
-   "format": "the identity fields in words",
-   "hidden": "never on Compare",
+  "Compare Set Picker": {
+   "purpose": "Picks the benchmark set the comparison covers.",
+   "fields": "cells[].scenario",
+   "format": "a select, a set per option with its cell count (s=)",
+   "hidden": "no set has a rundef",
    "pages": [
     "Compare"
    ]
   },
-  "Comparison Outcome": {
-   "purpose": "What the comparison counted as, and the numbers behind it.",
-   "fields": "model.compare status, pct, diff, ci, how, why",
-   "format": "the shade, then Slower, Within bar, Faster, Unclear, Invalid or Not comparable, then the change, the absolute part, the 95% interval and the rule",
-   "hidden": "never in a panel",
-   "pages": [
-    "Compare"
-   ]
-  },
-  "Comparison Panel": {
-   "purpose": "One metric: the outcome, the change against the bar, the two sides and their reps.",
-   "fields": "model.compare over the two results' reps",
-   "format": "the metric, the outcome line, the change chart, the sides table with each side's reps and sessions, then each side's rep strip (data-ui-of=\"<metric>\")",
-   "hidden": "a metric neither side measured has no panel",
-   "pages": [
-    "Compare"
-   ]
-  },
-  "Comparison Row Link": {
-   "purpose": "Opens one cell's comparison metric by metric, below the rows.",
-   "fields": "cells[].key",
-   "format": "the row's outcome in words (data-ui-of=\"<cell key>\")",
-   "hidden": "on a row that is not read",
-   "pages": [
-    "Compare"
-   ]
-  },
-  "Comparison Rows": {
-   "purpose": "The comparison itself: a row per cell the filters match, B against A in the tab's metric.",
-   "fields": "data/index.json cells[], data/<rundef>/result.json reps",
-   "format": "a table of the cell, each side's median, the change in per cent and the outcome; a cell a side does not name exactly one rundef of says so instead of a reading",
-   "hidden": "until a scenario and at least one side field are picked",
-   "pages": [
-    "Compare"
-   ]
-  },
-  "Config Diff Table": {
-   "purpose": "Key by key, what each rundef holds, the differing rows marked.",
-   "fields": "the differences the model declares",
-   "format": "a table of key, A and B",
-   "hidden": "two rundefs that differ in nothing say so instead",
+  "Compare Table": {
+   "purpose": "B against A over every cell of the set both hold, as a heat map.",
+   "fields": "the two rundefs' results, read by model.js",
+   "format": "the class counts, the column levels, then the cell fields and the tiles side by side",
+   "hidden": "A and B share no cell in the set",
    "pages": [
     "Compare"
    ]
@@ -337,15 +307,6 @@
    "hidden": "a group whose every field is unrecorded has no table",
    "pages": [
     "Result"
-   ]
-  },
-  "Differences Only Toggle": {
-   "purpose": "Hides the rows the two rundefs agree on.",
-   "fields": "none",
-   "format": "a checkbox and how many of the keys differ, on when any do",
-   "hidden": "with Config Diff Table",
-   "pages": [
-    "Compare"
    ]
   },
   "Drawer Close Button": {
@@ -457,7 +418,6 @@
    "pages": [
     "Cells",
     "Cell",
-    "Compare",
     "Over commits"
    ]
   },
@@ -628,8 +588,7 @@
    "format": "a dot per rep, the median as a line, \u00b11 std dev as a band, the metric's scale under it",
    "hidden": "a metric with no rep value draws none",
    "pages": [
-    "Result",
-    "Compare"
+    "Result"
    ]
   },
   "Rep Strip Caption": {
@@ -638,8 +597,7 @@
    "format": "\"\u25cf rep \u25cb invalid rep | median \u25ac \u00b11 std dev \u00b7 n reps pooled\"",
    "hidden": "with Rep Strip",
    "pages": [
-    "Result",
-    "Compare"
+    "Result"
    ]
   },
   "Reps Table": {
@@ -778,15 +736,6 @@
     "Result"
    ]
   },
-  "Rundef Differences": {
-   "purpose": "What the two rundefs differ in, which is what a cell with several rundefs is for.",
-   "fields": "the two results' binary, host and inputs",
-   "format": "the heading, then the A against B table",
-   "hidden": "never on Compare",
-   "pages": [
-    "Compare"
-   ]
-  },
   "Rundefs Table": {
    "purpose": "The cell's rundefs side by side: a column per rundef and a row per thing that differs between them.",
    "fields": "results[].binary, .host, .inputs, .metrics, .reps",
@@ -844,24 +793,6 @@
    "pages": [
     "Result",
     "Overlay"
-   ]
-  },
-  "Side Filter": {
-   "purpose": "One side field of a side: its binary, its host, or any leaf of a declared input.",
-   "fields": "results[].binary, results[].host, results[].inputs",
-   "format": "a labelled select whose first choice is \"any\", each value with how many rundefs hold it (data-ui-of=\"binary|host|<input path>\")",
-   "hidden": "with its Side Picker",
-   "pages": [
-    "Compare"
-   ]
-  },
-  "Side Picker": {
-   "purpose": "One side of the comparison: which rundef of each cell in view it is.",
-   "fields": "results[].binary, results[].host, results[].inputs",
-   "format": "a fieldset named A or B (data-ui-of=\"A|B\") holding one Side Filter per side field",
-   "hidden": "never on Compare",
-   "pages": [
-    "Compare"
    ]
   },
   "Time Chart": {

@@ -13,22 +13,19 @@ another rundef of it, and nothing splits a result.
 | Cells | `web/index.html`, `web/templates/cells-index.js` | the scenario, any identity field value, a binary, a host, words to find, the metric tab (`#s=`, `#f.<field>=`, `#binary=`, `#host=`, `#q=`, `#m=`) | One table per scenario: a row per cell, a column per identity field that scenario declares, how many rundefs the cell has, and each rundef's median in the metric shown, each median a link to that result. The cell's own words open the Cell view. |
 | Cell | `web/cell.html`, `web/templates/cell.js` | the cell key and the metric tab (`#c=`, `#m=`) | The cell's identity field by field, then its rundefs side by side: a column per rundef (its binary, its host, the settings that tell it apart, and a box that picks it), the reading with its rep spread, how many reps, and then a group of rows per difference -- Binary, Host, Setting -- each row one field the rundefs do not agree on. Two picked rundefs open Compare; two or more open Overlay. |
 | Result | `web/result.html`, `web/templates/result.js` | the rundef fingerprint, the metric tab, the series not drawn and the reps not drawn (`#r=`, `#m=`, `#off=`, `#hide=`) | One result: its cell, its rundef and the keys of its binary, host and inputs, then a panel per metric with the pooled median and every rep drawn as the spread behind it, every rep with its time and the data set it came in, the reps' per-second series, and the one command that makes it again. |
-| Compare | `web/compare.html`, `web/templates/compare.js` | the scenario, any identity field value, each side's own fields, the cell opened, the metric tab and the bar (`#s=`, `#f.<field>=`, `#a.<side field>=`, `#b.<side field>=`, `#c=`, `#m=`, `#rel=`, `#abs=`) | One comparison over every cell the filters match: the cells are picked the way the Cells view picks them, each side is a side of a rundef (its binary, its host, or any leaf of a declared input), and the table is a row per cell with each side's median, the change and the outcome in the tab's metric. A row a side does not name exactly one rundef of says so instead. An outcome opens that cell metric by metric: the change against the bar band, each side's median with its reps, and what the two rundefs differ in. |
+| Compare | `web/compare.html`, `web/templates/compare.js` | the set, the two rundefs, the metric tab, the column levels and the unchecked values (`#s=`, `#a=`, `#b=`, `#m=`, `#cols=`, `#x.<field>=`) | Two rundefs over every cell of one set, as a heat map. A rundef over a set is every result of one binary, host shape, harness and load generator, split by the server settings that tell two of its results of one cell apart. The left table holds the cell fields, the right one a tile per cell shaded by B's change against A, under the column levels: Columns, '+' for an outer level, 'x' to remove one, and a checkbox per value of each level's field. Empty columns and rows are dropped and the counts read the tiles shown. |
 | Over commits | `web/commits.html`, `web/templates/commits.js` | the cell key and the metric tab (`#c=`, `#m=`) | One cell's results on the binary's commit axis: a line per rundef (the same host and inputs, only the binary moving), a point per result with its min-to-max whisker, and each point opens that result. |
 | Overlay | `web/overlay.html`, `web/templates/overlay.js` | the results, the series not drawn and the results not drawn (`#r=` once per result, `#off=`, `#hide=`) | The per-second series of several results on one set of charts, a line per result, with a card per result naming its median throughput over the measured phase. |
 
-Navigation is Cells to Cell to Result to Compare. Over commits is reached from a cell; Overlay from a result and
-from Compare. The three views a reader can open with no key in hand -- Cells, Compare and Overlay -- are the nav
+Navigation is Cells to Cell to Result to Compare. Over commits is reached from a cell; Overlay from a cell and
+from a result. The three views a reader can open with no key in hand -- Cells, Compare and Overlay -- are the nav
 links on every page; the other three are reached by the links of the view above them.
 
 Keys are the only names in a link: a cell is its 12-hex cell key, a result its 64-hex rundef fingerprint. A link
 whose key is not in the published data opens the view's own default and says so in a notice. Compare's link
-names a selection instead of two results: the scenario, the identity filters and each side's fields, so one
-link is a comparison over as many cells as the filters match. `web/compare.html` with no selection opens on the
-scenario filter and nothing read.
-
-Cells and Compare narrow cells with the same code (`common.js` `cellsMatching`, `fieldValues`, `pickOne`), and
-the sides a comparison picks are the rundef's own (`common.js` `sideFields`, `sideValue`, `sideResults`).
+names a set and two rundefs over it, by the rundef's key or by a result's fingerprint, which reads as the
+rundef that result is in. `web/compare.html` with no selection opens on the perf matrix set, else the first
+set, and its default pair.
 
 ## What a page reads
 
@@ -44,32 +41,20 @@ cell, a rundef, a binary or a host is made of.
 
 ## The comparison
 
-`model.compareResults` is the rule, and Compare adds no reading of its own. Each side is the median of every
-valid rep of that rundef, pooled, and its reps are grouped into session units (`unit`, else the data set).
-With 2 or more units a side the bar is its relative part, raised to the absolute part where that is wider: for
-a metric in ops/s that is min(5,000 ops/s, 1% of A); and when both sides record blocks (`pair`) over 2 or more
-units, the interval is read over the block ratios (paired, measurement-confidence SPEC.md section 5), else over
-the two sides (section 1). With fewer units the bar is also raised to the two sides' rep spreads (B's capped
-at twice A's). The bar is drawn
-as a band on the change scale and the 95% interval around the change as a whisker through the diamond: beyond
-the band on the better side is faster, beyond it on the worse side is slower, entirely inside it is within
-bar, and an interval crossing a band edge is unclear. Under 2 reps a side is invalid; two results of different
-cells, or measured on different host shapes (the server's and the client's instance type), are not comparable.
-The outcome words are slower, within bar, faster, unclear, invalid and not comparable, and the colour of a
-change is its own size on a log ramp from 0.5% to full at 100%, on the side the metric's operator puts it.
-Each panel also prints both sides' reps and session units, and the view's own line counts how many of its
-metrics read as each class.
-
-Two rundefs whose non-identity settings differ are comparable: that is what a cell with several rundefs is for,
-so tiering on against tiering off reads like any other two results. The bar's two parts stay editable on the
-page (`rel=`, `abs=`).
+Compare reads each tile through `web/model.js`: each side's reps grouped into session units (`unit`, else the
+data set), the 95% interval around the change (`modelInterval`), or over the block ratios when both sides
+record blocks (`pair`) over 2 or more units (`modelPairedInterval`), and `modelClassify` against a flat 2% bar.
+Beyond the bar on the better side is faster, beyond it on the worse side is slower, entirely inside it is
+within bar, and an interval crossing a bar edge is unclear. A side with no value in the metric is invalid, and
+two rundefs on different host shapes are not comparable. A tile's colour is its own change on a log ramp from
+0.5% to full at 100%, the bar's band neutral and an unclear tile striped.
 
 ## Metric tabs
 
 On every page but Overlay, in the same place under the title: TPS (the server-side rate when the results have
-it, else the client's), p50, p99 and memory per key (B). The chosen tab drives every table, chart and
-comparison on the page and stays in the address (`m=tps`, `p50`, `p99`, `mem`). Overlay has no tabs: it draws
-every series.
+it, else the client's), p50, p99 and memory per key (B); Compare has the first three. The chosen tab drives
+every table, chart and comparison on the page and stays in the address (`m=tps`, `p50`, `p99`, `mem`).
+Overlay has no tabs: it draws every series.
 
 ## Named elements
 

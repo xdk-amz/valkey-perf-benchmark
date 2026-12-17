@@ -245,28 +245,49 @@ def write_site(out: Path, docs, binaries, hosts):
     return entries
 
 
+def compare_cells(docs, binaries, hosts):
+    """Two more continuous cells, each read on both binaries, so two rundefs over the continuous set share
+    cells that differ in clients as well as io-threads."""
+    src = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    row = next(r for r in src["results"] if r["name"] == "io-threads 1")
+    for clients, rate in ((100, 400_000), (300, 900_000)):
+        for binary, step in (("a", 0), ("b", 40_000)):
+            r = copy.deepcopy(row)
+            r["binary"] = binary
+            r["sources"]["cell"]["clients"] = clients
+            for i, rep in enumerate(r["reps"]):
+                rep["server_ops"] = rate + step + 1000 * i
+            docs[f"clients {clients} on {binary}"] = build_result(r, binaries, hosts)
+
+
+def rundef_groups(site, docs):
+    """The key of the rundef over a set each named result is in, as the page itself computes it."""
+    expr = (
+        "Object.fromEntries(%s.map(([n, fp]) => [n, groupOfResult(fp).key]))"
+        % json.dumps([[n, d["rundef"]["fingerprint"]] for n, d in docs.items()])
+    )
+    out = subprocess.run(
+        [
+            "node",
+            str(HERE / "explorer_harness.js"),
+            "compare",
+            json.dumps({"g": expr}),
+            str(site / "data" / f"index.json{GZ}"),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(out.stdout)["g"]
+
+
 # ---------- the states, one per view the schema describes ----------
-def states(docs):
+def states(docs, group):
+    """Every state the schema check walks. group: the key of the rundef over a set each named result is in,
+    as the page computes it (rundef_groups)."""
     fp = {name: d["rundef"]["fingerprint"] for name, d in docs.items()}
     cell = {name: d["rundef"]["cell"] for name, d in docs.items()}
     tier, cont = quote("mixed-rw"), "continuous"
-    # the binary and host blobs by the name the fixture gives them, as the results name them
-    binary = {
-        "a": docs["tiering off"]["rundef"]["binary"],
-        "b": docs["later binary"]["rundef"]["binary"],
-    }
-    host = {
-        "a": docs["tiering off"]["rundef"]["host"],
-        "b": docs["other shape"]["rundef"]["host"],
-    }
-    # one cell, a side each: the second binary against the rundef that turned tiering on
-    pair = f"a.binary={binary['b']}&b.server_config.ext-storage-enabled=yes"
-    # two cells of one scenario, one read and one whose rundefs A names two of
-    many = (
-        f"a.load_generator={quote('valkey-benchmark 8.2.0')}"
-        f"&a.network_path={quote('network, separate hosts')}"
-        f"&b.load_generator={quote('valkey-benchmark 8.1.0')}"
-    )
     return [
         {"name": "cells", "page": "Cells", "url": "index.html#", "do": []},
         {
@@ -366,67 +387,49 @@ def states(docs):
             "do": [],
             "net404": True,
         },
-        # Compare takes a selection: the scenario, the identity filters and a side each. The pair below is the
-        # tiering-on rundef against the second binary of the same cell, each named by a side of its own.
+        # Compare: a set and two rundefs over it, by the keys the page gives them (group)
+        {"name": "compare", "page": "Compare", "url": "compare.html#", "do": []},
         {
-            "name": "compare",
+            "name": "compare-two-levels",
             "page": "Compare",
-            "url": f"compare.html#s={tier}&{pair}",
+            "url": f"compare.html#s={cont}&a={group['io-threads 1']}&b={group['io-threads 1']}"
+            "&cols=io_threads%2Cclients",
             "do": [],
         },
         {
-            "name": "compare-opened",
+            "name": "compare-add-level",
             "page": "Compare",
-            "url": f"compare.html#s={tier}&{pair}&c={cell['tiering off']}",
+            "url": f"compare.html#s={cont}&a={group['io-threads 1']}&b={group['io-threads 1']}&m=p99",
             "do": [],
         },
         {
-            "name": "compare-bar",
+            "name": "compare-one-cell",
             "page": "Compare",
-            "url": f"compare.html#s={tier}&{pair}&c={cell['tiering off']}&rel=40&abs=0",
-            "do": [],
-        },
-        {
-            "name": "compare-rows",
-            "page": "Compare",
-            "url": f"compare.html#s={cont}&{many}&c={cell['io-threads 1']}",
+            "url": f"compare.html#s={tier}&m=p50",
             "do": [],
         },
         {
             "name": "compare-not-comparable",
             "page": "Compare",
-            "url": f"compare.html#s={tier}&a.host={host['b']}&b.binary={binary['b']}"
-            f"&c={cell['tiering off']}",
+            "url": f"compare.html#s={tier}&a={group['tiering off']}&b={group['other shape']}",
             "do": [],
         },
         {
-            "name": "compare-no-side",
+            "name": "compare-unchecked",
             "page": "Compare",
-            "url": f"compare.html#s={tier}",
-            "do": [],
-        },
-        {
-            "name": "compare-no-cell",
-            "page": "Compare",
-            "url": f"compare.html#s={cont}&f.io_threads=99&b.binary={binary['b']}",
-            "do": [],
-        },
-        {
-            "name": "compare-empty",
-            "page": "Compare",
-            "url": "compare.html#",
+            "url": f"compare.html#s={cont}&x.clients=100&x.clients=300&x.clients=1600",
             "do": [],
         },
         {
             "name": "compare-notice",
             "page": "Compare",
-            "url": f"compare.html#s={tier}&{pair}&c=no-such-cell",
+            "url": f"compare.html#s={cont}&a=no-such-rundef",
             "do": [],
         },
         {
             "name": "compare-load-error",
             "page": "Compare",
-            "url": f"compare.html#s={cont}&a.harness={'4' * 40}&b.harness={'3' * 40}",
+            "url": f"compare.html#s={cont}&a={group['io-threads 1']}&b={group[GONE]}",
             "do": [],
             "net404": True,
         },
@@ -501,6 +504,7 @@ def served(tmp_path_factory):
         pytest.skip("node or playwright-core not available")
     d = tmp_path_factory.mktemp("ui")
     docs, binaries, hosts = documents()
+    compare_cells(docs, binaries, hosts)
     write_site(d / "site", docs, binaries, hosts)
     gone = docs[GONE]["rundef"]["fingerprint"]
     (d / "site" / "data" / gone / f"result.json{GZ}").unlink()
@@ -518,7 +522,7 @@ def served(tmp_path_factory):
 def report(served):
     base, d, docs = served
     sfile = d / "states.json"
-    sfile.write_text(json.dumps(states(docs)))
+    sfile.write_text(json.dumps(states(docs, rundef_groups(d / "site", docs))))
     out = subprocess.run(
         [
             "node",

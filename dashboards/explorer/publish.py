@@ -184,9 +184,8 @@ def links(results: List[Dict[str, Any]], site: str = "") -> List[str]:
     """Explorer links to the published results: each result's cell, and for two results of one cell the second
     against the first in Compare.
 
-    Compare takes a selection, not two fingerprints: the scenario and the cell's identity as the filters, the
-    cell opened, and the binary or the host the two rundefs differ in as the two sides. Two rundefs that differ
-    in neither get the selection without sides, which the reader picks on the page.
+    Compare takes the set and two rundefs over it, and reads a result's fingerprint as the rundef that result is
+    in, so the link names the cell's scenario and the two fingerprints.
     """
     base = site.rstrip("/") + "/" if site else ""
     out = [
@@ -195,15 +194,10 @@ def links(results: List[Dict[str, Any]], site: str = "") -> List[str]:
     ]
     if len(results) == 2 and results[0]["cell"]["key"] == results[1]["cell"]["key"]:
         a, b = results
-        cell = a["cell"]
-        q = {"s": cell["scenario"]}
-        for field, value in sorted(cell["identity"].items()):
-            if value is not None:
-                q[f"f.{field}"] = value
-        for field in ("binary", "host"):
-            if a["rundef"][field] != b["rundef"][field]:
-                q[f"a.{field}"] = a["rundef"][field]
-                q[f"b.{field}"] = b["rundef"][field]
-        q["c"] = cell["key"]
+        q = {
+            "s": a["cell"]["scenario"],
+            "a": a["rundef"]["fingerprint"],
+            "b": b["rundef"]["fingerprint"],
+        }
         out.append(f"{base}compare.html#{urlencode(q)}")
     return out

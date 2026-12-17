@@ -70,9 +70,6 @@ const munit = (m) => (DATA.metrics[m] ? DATA.metrics[m].unit : "");
 // a metric's direction: metrics.json gives it the operator ">" or "<", B being better than A when B <op> A
 const operatorOf = (m) => (DATA.metrics[m] ? DATA.metrics[m].operator : ">");
 const higherBetter = (m) => operatorOf(m) === ">";
-// a metric's default bar: [relative %, absolute part, the absolute part's unit] from bars.json; a metric with no
-// bar of its own is judged on the relative part alone
-const metricBar = (m) => DATA.bars[m] || [2, 0, munit(m)];
 // absolute values for rows and ticks: latency in µs below 1 ms, everything else 3 significant digits
 function fmtv(v, unit) {
   if (unit === "ms") return v < 1 ? `${+(v * 1000).toPrecision(3)} µs` : `${+v.toPrecision(3)} ms`;
@@ -98,18 +95,18 @@ function tabMetric(tab, results) {
   const rs = results || DATA.results;
   return rs.some((r) => (r.metrics || {}).server_ops) ? "server_ops" : "ops";
 }
-// One Tab stop (the chosen tab); arrows, Home and End move along the tabs and choose. The page re-renders on a
-// choice, so the new bar takes the focus back when the old one had it.
-function tabBar(cur, pick) {
+// One Tab stop (the chosen tab); arrows, Home and End move along the tabs (TABS, or the page's own) and choose.
+// The page re-renders on a choice, so the new bar takes the focus back when the old one had it.
+function tabBar(cur, pick, tabs = TABS) {
   const go = (t) => { tabBar.refocus = true; pick(t); };
   const keys = (e) => {
-    const i = TABS.findIndex(([t]) => t === cur);
-    const n = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: TABS.length - 1 }[e.key];
+    const i = tabs.findIndex(([t]) => t === cur);
+    const n = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
     if (n === undefined) return;
     e.preventDefault();
-    go(TABS[(n + TABS.length) % TABS.length][0]);
+    go(tabs[(n + tabs.length) % tabs.length][0]);
   };
-  const bar = h("div", { class: "tabs", role: "tablist", "aria-label": "Metric", "data-ui": "Metric Tabs", onkeydown: keys }, TABS.map(([t, label]) =>
+  const bar = h("div", { class: "tabs", role: "tablist", "aria-label": "Metric", "data-ui": "Metric Tabs", onkeydown: keys }, tabs.map(([t, label]) =>
     h("button", { type: "button", role: "tab", class: "tab", "aria-selected": t === cur ? "true" : "false",
       "data-ui": "Metric Tab", "data-ui-of": t, tabindex: t === cur ? "0" : "-1", onclick: () => go(t) }, label)));
   if (tabBar.refocus) {
@@ -443,106 +440,16 @@ function pickOne(label, of, value, options, onpick, ui = "Cells Filter") {
   return h("label", { class: "control", "data-ui": ui, "data-ui-of": of }, h("span", {}, label), sel);
 }
 
-// ---------- the sides of a rundef ----------
-// A rundef is a cell, a binary, a host and the declared non-identity inputs, so what a comparison picks on
-// each side is one of those: the binary (a commit and the build config), the host, or any leaf of an input the
-// data records. An input is read leaf by leaf, so one key of a server config is a field of its own.
-const SIDE_BINARY = "binary";
-const SIDE_HOST = "host";
-// every side field the results of these cells record, the binary and the host first
-function sideFields(cells) {
-  const paths = new Set();
-  for (const c of cells) {
-    for (const r of c.results) {
-      for (const f of (DATA.spec || {}).inputs || []) {
-        const v = (r.inputs || {})[f];
-        if (v && typeof v === "object" && Object.keys(v).length) for (const [p] of leaves(v, f)) paths.add(p);
-        else paths.add(f);
-      }
-    }
-  }
-  return [SIDE_BINARY, SIDE_HOST, ...[...paths].sort()];
-}
-// A side field a result records nothing in is picked by this value, so a rundef is named by what it does NOT
-// set as much as by what it does -- tiering off is the rundef with no ext-storage setting. No recorded value
-// reads like it, since every recorded one is a string of the data's own.
-const SIDE_NONE = "!none";
-// what one result holds in a side field, as the text a side filter matches; null when it records nothing there
-function sideValue(r, field) {
-  if (field === SIDE_BINARY) return r.binary;
-  if (field === SIDE_HOST) return r.host;
-  const v = atLeaf(r.inputs || {}, field);
-  return v === undefined || v === null ? null : typeof v === "string" ? v : canonical(v);
-}
-// a side field's value in words: the binary and the host read as their labels, anything else as itself
-const sideText = (field, value) => (value === SIDE_NONE ? "not recorded" : field === SIDE_BINARY ? binaryLabel(value)
-  : field === SIDE_HOST ? hostLabel(value) : String(value));
-// a side field's own name
-const sideTitle = (field) => (field === SIDE_BINARY ? "Binary" : field === SIDE_HOST ? "Host"
-  : field.split(".").map(fieldName).join(" "));
-// whether one result is on the side a field's picked value names
-const sideMatch = (r, field, value) => {
-  const got = sideValue(r, field);
-  return value === SIDE_NONE ? got == null : got != null && String(got) === String(value);
-};
-// The values a side field takes among the results of these cells, with how many results hold each, "not
-// recorded" among them when some of them record nothing there.
-function sideValues(cells, field) {
-  const n = new Map();
-  for (const c of cells) {
-    for (const r of c.results) {
-      const v = sideValue(r, field);
-      n.set(v == null ? SIDE_NONE : v, (n.get(v == null ? SIDE_NONE : v) || 0) + 1);
-    }
-  }
-  return [...n].sort((a, b) => sideText(field, a[0]).localeCompare(sideText(field, b[0]), "en", { numeric: true }));
-}
-// the results of one cell a side names: every field the side picks must match
-const sideResults = (cell, side) =>
-  cell.results.filter((r) => Object.entries(side || {}).every(([f, v]) => sideMatch(r, f, v)));
-// the side fields two results of one cell do not agree on
-const sidesApart = (ra, rb) => sideFields([{ results: [ra, rb] }])
-  .filter((f) => String(sideValue(ra, f)) !== String(sideValue(rb, f)));
-// The smallest side that names one result among its cell's results: the fields it differs from the other
-// result in, then any further field that rules a still-matched rundef out. A rundef whose inputs are another's
-// without its extras is told apart by the field it does not record, which is what SIDE_NONE is for.
-function sideFor(cell, r, other) {
-  const side = {};
-  const put = (f) => { const v = sideValue(r, f); side[f] = v == null ? SIDE_NONE : String(v); };
-  for (const f of sidesApart(r, other)) put(f);
-  for (const f of sideFields([cell])) {
-    const n = sideResults(cell, side).length;
-    if (n <= 1) break;
-    if (f in side) continue;
-    put(f);
-    if (sideResults(cell, side).length === n) delete side[f];
-  }
-  return side;
-}
-
 // ---------- links ----------
 const q = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v != null && v !== "")).toString();
 const cellsHref = (p) => `index.html#${q(p || {})}`;
 const cellHref = (key, m) => `cell.html#${q({ c: key, m })}`;
 const resultHref = (fp, m) => `result.html#${q({ r: fp, m })}`;
-// Compare over the one cell two results share: the scenario and the cell's identity as the filters, the fields
-// the two rundefs differ in as the sides, and that cell opened.
+// Compare over the set two results' cell is in, each side named by its result: the page reads a result's
+// fingerprint as the rundef over the set that result is in
 function compareHref(a, b, m) {
-  const ra = DATA.byFp.get(a), rb = DATA.byFp.get(b);
-  const c = ra ? cellOf(ra.cell) : null;
-  if (!ra || !rb || !c) return `compare.html#${q({ m })}`;
-  const ident = {};
-  for (const f of identityFields(c.scenario)) if ((c.identity || {})[f] != null) ident[f] = c.identity[f];
-  const p = new URLSearchParams();
-  p.set("s", c.scenario);
-  writeFilters(p, ident);
-  for (const [name, r, other] of [["a", ra, rb], ["b", rb, ra]]) {
-    const picked = sideFor(c, r, other);
-    for (const f of Object.keys(picked).sort()) p.set(`${name}.${f}`, picked[f]);
-  }
-  p.set("c", c.key);
-  if (m) p.set("m", m);
-  return `compare.html#${p}`;
+  const ra = DATA.byFp.get(a), c = ra ? cellOf(ra.cell) : null;
+  return `compare.html#${q({ s: c ? c.scenario : null, a, b, m: m && m !== "tps" ? m : null })}`;
 }
 const commitsHref = (key, m) => `commits.html#${q({ c: key, m })}`;
 const overlayHref = (fps) => `overlay.html#${new URLSearchParams(fps.map((f) => ["r", f]))}`;
@@ -795,29 +702,8 @@ function pathSegments(rest) {
   for (const m of String(rest).matchAll(/\[(\d+)\]|\.?([^.[\]]+)/g)) out.push(m[1] === undefined ? m[2] : Number(m[1]));
   return out;
 }
-// rows of an A/B table: every key either side has, in the order they first appear; a key one side lacks is undefined
-function diffRows(a, b) {
-  const ma = new Map(a || []), mb = new Map(b || []);
-  return [...new Set([...ma.keys(), ...mb.keys()])].map((k) => ({ key: k, a: ma.get(k), b: mb.get(k), same: ma.get(k) === mb.get(k) }));
-}
 // the mark a differing value carries, for a reader and for a screen reader
 const diffMark = () => [h("span", { class: "mark", "aria-hidden": "true" }, "\u2260\u00a0"), h("span", { class: "sr" }, "differs: ")];
-// A table of key | A | B with the differing rows marked, and a toggle that hides the rest (on when any differ)
-function diffTable(rows, names = ["A", "B"]) {
-  const nd = rows.filter((r) => !r.same).length;
-  const val = (v) => (v === undefined ? h("span", { class: "nr" }, "not recorded") : h("span", { class: "mono" }, v));
-  const table = h("table", { class: `difftable${nd ? " only-diff" : ""}` },
-    h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Key"), names.map((n) => h("th", { scope: "col" }, n)))),
-    h("tbody", {}, rows.map((r) => h("tr", { class: r.same ? "same" : "diff" },
-      h("th", { scope: "row" }, r.same ? null : diffMark(), r.key),
-      h("td", {}, val(r.a)), h("td", {}, val(r.b))))));
-  const only = h("input", { type: "checkbox", checked: nd > 0 });
-  only.addEventListener("change", () => table.classList.toggle("only-diff", only.checked));
-  return h("div", { class: "diff", "data-ui": "Config Diff Table" },
-    nd ? h("label", { class: "diff-only", "data-ui": "Differences Only Toggle" }, only, ` Differences only (${nd} of ${rows.length} keys differ)`)
-      : h("p", { class: "note", "data-ui": "Differences Only Toggle" }, `${names[0]} and ${names[1]} match on all ${rows.length} keys.`),
-    h("div", { class: "scroll" }, table));
-}
 // a <details> whose body is built the first time it opens
 function lazyDetails(summary, body, attrs) {
   const d = h("details", attrs || {}, h("summary", {}, summary));

@@ -123,27 +123,32 @@ The selection is in the URL, so a page opens where a link says:
 | `index.html#s=<scenario>&f.<field>=<value>&binary=<key>&host=<key>&q=<text>&m=tps` | the Cells index, filtered by scenario, by any identity field, by binary or host, and by a search |
 | `cell.html#c=<cell key>&m=tps` | one cell: its identity, and its rundefs side by side with what differs between them |
 | `result.html#r=<rundef fingerprint>&m=tps&off=<series>&hide=<series>` | one result: the pooled median per metric with its reps behind it, and the reps' per-second series |
-| `compare.html#s=<scenario>&f.<field>=<value>&a.<side field>=<value>&b.<side field>=<value>&c=<cell key>&m=tps&rel=<%>&abs=<n>` | a comparison over every cell the filters match, a row each; the opened cell metric by metric |
+| `compare.html#s=<set>&a=<rundef key>&b=<rundef key>&m=tps&cols=<field>,<field>&x.<field>=<value>` | two rundefs over every cell of a set, as a heat map: a tile per cell under the column fields, the values `x.` names hidden |
 | `commits.html#c=<cell key>&m=tps` | one cell over the binaries' commit times, a line per rundef |
 | `overlay.html#r=<fingerprint>&r=<fingerprint>&off=&hide=` | several results' per-second series on one set of charts |
 
-`m` is `tps`, `p50`, `p99` or `mem`, and Compare also takes `rel` and `abs` for
-the bar.
+`m` is `tps`, `p50`, `p99` or `mem`; Compare has no `mem` tab.
 
-### Compare takes a selection, and a side is a side of a rundef
+### Compare reads two rundefs over a set
 
-Compare picks its cells the way the Cells index does: a scenario, then one
-filter per identity field that scenario declares, in any combination, and a
-filter may match many cells. The comparison then covers every cell matched, one
-row each, B against A in the tab's metric.
+A set is a scenario. A rundef over a set is every result that shares a binary,
+a host shape, a harness and a load generator, split by the server settings that
+tell two of its results of one cell apart, so tiering on and tiering off are two
+rundefs. A and B are two rundefs over the set, picked from the ones that ran it;
+with none in the link, A is the base branch's (`unstable`) rundef with the most
+cells and B the newest rundef on A's host shape that shares the most cells with
+it. A side may also be a result's fingerprint, which reads as the rundef that
+result is in: that is the link Cell, Result and `publish` give.
 
-Each side names which rundef of a cell it is, by the rundef's own sides: its
-binary (a commit and the build config), its host, or any leaf of a declared
-non-identity input. A side leaves open every field it does not pick, so a cell
-whose rundefs a side does not name exactly one of is listed and not read, with
-the reason in its row. A side's reading is still one result: every rep of one
-rundef, pooled -- which is what makes tiering on against tiering off read like
-any other two results.
+Every cell both rundefs hold is one tile, B against A in the tab's metric: the
+95% interval below against a flat 2% bar, so the class is the interval's alone.
+The left table holds the cell fields, the right one the tiles under the column
+fields. Columns is io-threads unless the reader picks another field, and each
+`+` adds an outer level over it; a field an outer level's values fix (clients
+follows pipeline) rides in that level's header, and rows carry every other
+field that varies. Each column level has a checkbox per value; an unchecked
+value hides its tiles, a column or row left with no tile is dropped, and the
+counts read the tiles shown.
 
 A comparison is **data, not a judgement**: no cell passes or fails here. A
 side's reading is every valid rep of its rundef, pooled, whenever and in
