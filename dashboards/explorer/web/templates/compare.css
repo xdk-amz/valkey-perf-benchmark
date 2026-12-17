@@ -51,6 +51,9 @@ table.sp th, table.sp td { height: 1.75rem; box-sizing: border-box; padding: 0 8
 table.sp thead tr.cg th { color: var(--ink); text-align: center; font-weight: 600; box-shadow: inset 0 -1px 0 var(--mute); }
 table.sp thead tr:last-child th { color: var(--mute); font-weight: 600; box-shadow: inset 0 -1px 0 var(--mute); }
 table.sp thead tr.gap th { box-shadow: none; }
+/* the Columns values, with the fields they fix in a row under them */
+table.sp thead tr.lv th { color: var(--mute); font-weight: 600; }
+table.sp thead tr.tie th { font-weight: 400; }
 table.sp.fields thead tr:last-child th { text-align: left; padding-left: 0; }
 table.sp.fields th, table.sp.fields td { padding-right: 14px; }
 table.sp.fields td { color: var(--ink-2); padding-left: 0; box-shadow: inset 0 -1px 0 var(--hair); }

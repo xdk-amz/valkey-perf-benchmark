@@ -226,20 +226,25 @@ const valCmp = (a, b) => {
 };
 // a field's values over every cell of the set, in order, as the checkboxes list them
 const setValues = (s, f) => [...new Set(setCells(s).map((c) => fv(c, f)))].sort(valCmp);
+// Hand-written names for a cell (workload: unif80-v128 holds the read %, access pattern and data size the cell
+// fields hold too), not cell fields. One is never a column, and is a row field only where the cell fields leave
+// two readings in one tile.
+const LABEL_FIELDS = ["workload"];
 // The heat map's layout over every reading `all` holds. levels[0] is the Columns field and each further level
-// sits outside it. A varying field that one outer level's values fix (clients follows pipeline) rides in that
-// level's header. Rows carry every other field. `hide` lists the unchecked values per field: those readings are
-// dropped, then every column and row left with no reading.
+// sits outside it. A varying field that one level's values fix (clients follows pipeline, keyspace follows data
+// size) rides in that level's header, the outermost such level. Rows carry every other field. `hide` lists the
+// unchecked values per field: those readings are dropped, then every column and row left with no reading.
 function pivot(all, s, want, hide) {
   const fields = identityFields(s);
-  const varying = fields.filter((f) => new Set(all.map((v) => fv(v.c, f))).size > 1);
+  const varies = (f) => new Set(all.map((v) => fv(v.c, f))).size > 1;
+  const varying = fields.filter((f) => !LABEL_FIELDS.includes(f) && varies(f));
   const levels = [];
   for (const f of want || []) if (varying.includes(f) && !levels.includes(f)) levels.push(f);
   if (!levels.length && varying.length) levels.push(varying.includes("io_threads") ? "io_threads" : varying[varying.length - 1]);
   const tie = new Map();
   for (const f of varying) {
     if (levels.includes(f)) continue;
-    for (let k = levels.length - 1; k >= 1; k--) {
+    for (let k = levels.length - 1; k >= 0; k--) {
       const m = new Map();
       const fixed = all.every((v) => {
         const g = levels.slice(k).map((x) => fv(v.c, x)).join(SEP), x = fv(v.c, f);
@@ -248,7 +253,11 @@ function pivot(all, s, want, hide) {
       if (fixed) { tie.set(f, { k, m }); break; }
     }
   }
-  const rowFields = fields.filter((f) => !levels.includes(f) && !tie.has(f) && varying.includes(f));
+  let rowFields = fields.filter((f) => !levels.includes(f) && !tie.has(f) && varying.includes(f));
+  // two readings in one tile are two cells only a label tells apart: the label comes back as a row field
+  const tile = (v, fs) => [...fs, ...levels].map((f) => fv(v.c, f)).join(SEP);
+  const merges = (fs) => new Set(all.map((v) => tile(v, fs))).size < all.length;
+  if (merges(rowFields)) rowFields = fields.filter((f) => rowFields.includes(f) || (LABEL_FIELDS.includes(f) && varies(f)));
   const vs = all.filter((v) => levels.every((f) => !(hide[f] || []).includes(fv(v.c, f))));
   const vals = levels.map((f) => [...new Set(vs.map((v) => fv(v.c, f)))].sort(valCmp));
   // a leaf column is kept only where some reading sits under it, at every level
@@ -272,9 +281,10 @@ function pivot(all, s, want, hide) {
     tied: [...tie.keys()], tie, vs };
 }
 // the header text of an outer group: its own value, then the fields it fixes
-const groupLabel = (p, t, k) => [`${fieldTitle(p.levels[k])} ${t[k]}`].concat([...p.tie]
+const tiedText = (p, t, k) => [...p.tie]
   .filter(([, x]) => x.k === k).map(([f, x]) => [f, x.m.get(t.slice(k).join(SEP))])
-  .filter(([, x]) => x != null && x !== MISSING).map(([f, x]) => `${fieldTitle(f)} ${x}`)).join(" \u00b7 ");
+  .filter(([, x]) => x != null && x !== MISSING).map(([f, x]) => `${fieldTitle(f)} ${x}`).join(" \u00b7 ");
+const groupLabel = (p, t, k) => [`${fieldTitle(p.levels[k])} ${t[k]}`, tiedText(p, t, k)].filter(Boolean).join(" \u00b7 ");
 // stretches of leaf columns that share their values from level k outward: one header cell each
 function spans(p, k) {
   const out = [];
@@ -372,9 +382,11 @@ function heatMap(p) {
   const gcls = (i, base) => [base, gs.has(i) ? "gs" : null].filter(Boolean).join(" ") || null;
   const where = (t) => t.map((x, k) => `${fieldTitle(p.levels[k])} ${x}`).reverse().join(", ");
   const span = Math.max(1, p.rowFields.length);
+  // the fields the Columns values fix, in a header row of their own under those values
+  const leafTie = L && [...p.tie.values()].some((x) => x.k === 0);
   const fields = h("table", { class: "sp fields", "data-ui": "Compare Cell Fields" },
     h("thead", {}, h("tr", { class: "cg" }, h("th", { colspan: span, scope: "colgroup" }, "Cell")),
-      Array.from({ length: L - 1 }, () => h("tr", { class: "gap", "aria-hidden": "true" }, h("th", { colspan: span }))),
+      Array.from({ length: L - 1 + (leafTie ? 1 : 0) }, () => h("tr", { class: "gap", "aria-hidden": "true" }, h("th", { colspan: span }))),
       h("tr", {}, p.rowFields.map((f) => h("th", { scope: "col" }, fieldTitle(f))))),
     h("tbody", {}, p.rows.map((r) => h("tr", {}, r.vals.map((x) => h("td", {}, x))))));
   const outer = [];
@@ -383,7 +395,9 @@ function heatMap(p) {
   const inner = h("tr", { class: "cg" }, (L > 1 ? spans(p, 1) : [{ i: 0, n: p.combos.length }]).map((s) =>
     h("th", { colspan: s.n, scope: "colgroup", class: gcls(s.i) }, L ? fieldTitle(p.levels[0]) : "Change")));
   const tiles = h("table", { class: "sp tiles", "data-ui": "Compare Heat Map" },
-    h("thead", {}, outer, inner, h("tr", {}, p.combos.map((t, i) => h("th", { scope: "col", class: gcls(i), title: where(t) || null }, L ? t[0] : "B against A")))),
+    h("thead", {}, outer, inner,
+      h("tr", { class: leafTie ? "lv" : null }, p.combos.map((t, i) => h("th", { scope: "col", class: gcls(i), title: where(t) || null }, L ? t[0] : "B against A"))),
+      leafTie ? h("tr", { class: "tie" }, p.combos.map((t, i) => h("th", { scope: "col", class: gcls(i) }, tiedText(p, t, 0)))) : null),
     h("tbody", {}, p.rows.map((r) => h("tr", {}, p.cols.map((col, i) => {
       const v = r.at.get(col);
       if (!v) return h("td", { class: gcls(i, "tile empty") }, "no data");

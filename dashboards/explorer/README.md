@@ -144,9 +144,11 @@ Every cell both rundefs hold is one tile, B against A in the tab's metric: the
 95% interval below against a flat 2% bar, so the class is the interval's alone.
 The left table holds the cell fields, the right one the tiles under the column
 fields. Columns is io-threads unless the reader picks another field, and each
-`+` adds an outer level over it; a field an outer level's values fix (clients
-follows pipeline) rides in that level's header, and rows carry every other
-field that varies. Each column level has a checkbox per value; an unchecked
+`+` adds an outer level over it; a field a level's values fix (clients follows
+pipeline, keyspace follows data size) rides in that level's header, and rows
+carry every other field that varies. The workload is a hand-written name, not a
+cell field: it is never a column, and is a row only where the cell fields leave
+two cells in one tile. Each column level has a checkbox per value; an unchecked
 value hides its tiles, a column or row left with no tile is dropped, and the
 counts read the tiles shown.
 

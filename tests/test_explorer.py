@@ -439,7 +439,8 @@ def test_compare_nests_columns_and_merges_rows(tmp_path):
         *files,
     )
     one = got["one"]
-    assert one["varying"] == ["workload", "pipeline", "clients", "io_threads"]
+    # the workload is no column; only it tells get from set here, so it stays a row field
+    assert one["varying"] == ["pipeline", "clients", "io_threads"]
     assert one["levels"] == ["io_threads"]
     assert one["rowFields"] == ["workload", "pipeline", "clients"]
     assert one["cols"] == [["1"], ["2"]]
@@ -464,6 +465,53 @@ def test_compare_nests_columns_and_merges_rows(tmp_path):
     assert got["bad"]["levels"] == ["io_threads"]
 
 
+# mixed-rw's shape: the workload names the access pattern and the data size, and the keyspace follows the
+# data size
+MIXED = (
+    "(() => { const vs = []; const ks = { 128: 6378837, 256: 5331565, 1024: 2726831 }; "
+    "for (const zipfian of ['uniform', 'zipfian']) for (const data_size of [128, 256, 1024]) "
+    "vs.push({ c: { scenario: 'mixed-rw', identity: { workload: `${zipfian.slice(0, 4)}80-v${data_size}`, "
+    "data_size, keyspace: ks[data_size], rw_mix: 80, zipfian } }, j: { status: 'slower', pct: -30, metric: 'server_ops' } }); "
+    "return vs; })()"
+)
+MIXED_PIVOT = (
+    "(() => { const p = pivot(%s, 'mixed-rw', %s, {}); return { levels: p.levels, rowFields: p.rowFields, "
+    "varying: p.varying, cols: p.cols.map((c) => c.split(SEP)), rows: p.rows.map((r) => [r.vals, r.at.size]), "
+    "tied: p.tied, under: p.combos.map((t) => tiedText(p, t, 0)) }; })()"
+)
+
+
+@node
+def test_compare_rows_are_cell_fields_and_a_column_carries_what_it_fixes(tmp_path):
+    """The workload is a name, not a cell field: where the cell fields tell every cell apart it is neither a row
+    nor a column. A field the Columns values fix (keyspace follows data size) rides under each value's header, so
+    the cells sit two rows by three columns, not on a diagonal."""
+    files, fp, cell, docs = published(tmp_path)
+    got = harness(
+        "compare",
+        {
+            "size": MIXED_PIVOT % (MIXED, "['data_size']"),
+            "workload": MIXED_PIVOT % (MIXED, "['workload']"),
+        },
+        *files,
+    )
+    size = got["size"]
+    assert size["varying"] == ["data_size", "keyspace", "zipfian"]
+    assert size["levels"] == ["data_size"]
+    assert size["tied"] == ["keyspace"]
+    assert size["rowFields"] == ["zipfian"]
+    assert size["cols"] == [["128"], ["256"], ["1,024"]]
+    assert size["rows"] == [[["uniform"], 3], [["zipfian"], 3]]
+    assert size["under"] == [
+        "Keyspace 6,378,837",
+        "Keyspace 5,331,565",
+        "Keyspace 2,726,831",
+    ]
+    # an address that names the workload as the Columns falls back to the default
+    assert got["workload"]["levels"] == ["zipfian"]
+    assert "workload" not in got["workload"]["rowFields"]
+
+
 @node
 def test_compare_filters_values_and_drops_what_is_left_empty(tmp_path):
     """An unchecked value hides its readings in every table that uses the field; a column or row left with no
@@ -476,7 +524,7 @@ def test_compare_filters_values_and_drops_what_is_left_empty(tmp_path):
             "p16": PIVOT % (GRID, "['io_threads', 'pipeline']", "{ pipeline: ['16'] }"),
             "iot1": PIVOT % (GRID, "[]", "{ io_threads: ['1'] }"),
             "none": PIVOT % (GRID, "[]", "{ io_threads: ['1', '2'] }"),
-            "rows": PIVOT % (GRID, "['workload']", "{ io_threads: ['2'] }"),
+            "rows": PIVOT % (GRID, "['pipeline']", "{ io_threads: ['2'] }"),
         },
         *files,
     )
@@ -506,7 +554,7 @@ def test_compare_filters_values_and_drops_what_is_left_empty(tmp_path):
         == "0 faster · 0 slower · 0 within bar · 0 unclear of 0 cells"
     )
     # the checkboxes are a column level's: a value unchecked on a field that is no longer a level hides nothing
-    assert got["rows"]["levels"] == ["workload"]
+    assert got["rows"]["levels"] == ["pipeline"]
     assert got["rows"]["counts"].endswith("of 6 cells")
 
 
